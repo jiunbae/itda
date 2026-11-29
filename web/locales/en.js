@@ -1342,6 +1342,7 @@ I18N.add('en', {
   'files.job.dismiss': 'Dismiss transfer notice',
   'files.job.delta': 'Delta',
   'files.job.file': 'File',
+  'files.job.resumed': 'Resumed from {bytes}',
   'files.job.none': 'No recent transfers',
   'files.drag.move': { one: 'Move · {count} item', other: 'Move · {count} items' },
   'files.drag.copy': { one: 'Copy · {count} item', other: 'Copy · {count} items' },

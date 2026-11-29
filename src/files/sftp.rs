@@ -452,8 +452,23 @@ impl Sftp {
         size: u64,
         out: &mut impl Write,
         control: &Control,
+        progress: impl FnMut(u64),
+    ) -> io::Result<()> {
+        self.download_from(p, size, 0, out, control, progress)
+    }
+    /// Download the remaining suffix. Progress is the absolute file offset.
+    pub(super) fn download_from(
+        &mut self,
+        p: &str,
+        size: u64,
+        start: u64,
+        out: &mut impl Write,
+        control: &Control,
         mut progress: impl FnMut(u64),
     ) -> io::Result<()> {
+        if start > size {
+            return Err(err(tr!("fx.sftp.changed")));
+        }
         let h = self.open(p, 1)?;
         // A sliding window: up to WINDOW reads stay outstanding, a new one goes out as each
         // reply is written (rather than 64 at a time, each batch waiting for its slowest), and
@@ -461,7 +476,7 @@ impl Sftp {
         // for the rest at once, first in line.
         let mut queue: std::collections::VecDeque<(u32, u64, u32)> = Default::default();
         let mut got: std::collections::HashMap<u32, Vec<u8>> = Default::default();
-        let (mut offset, mut done) = (0u64, 0u64);
+        let (mut offset, mut done) = (start, start);
         let read = |s: &mut Self, at: u64, n: u32| -> io::Result<u32> {
             let mut b = Vec::new();
             string(&mut b, &h);

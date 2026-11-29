@@ -2,8 +2,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, Write},
     process::{Command, Stdio},
     sync::atomic::AtomicUsize,
     time::{Duration, Instant},
@@ -166,6 +166,158 @@ impl Drop for Temp {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DownloadCheckpoint {
+    size: u64,
+    modified: u64,
+    bytes: u64,
+    hash: [u8; 32],
+}
+
+/// A download owns a private work directory next to its destination. Claiming and
+/// publishing a checkpoint move the whole directory atomically, so two jobs cannot
+/// append to the same file and a checkpoint never presents mismatched data and metadata.
+struct DownloadStage {
+    work: PathBuf,
+    checkpoint: PathBuf,
+}
+
+impl DownloadStage {
+    fn new(cfg: &SshCfg, from: &str, to: &str) -> io::Result<Self> {
+        let parent = Path::new(to).parent().ok_or_else(|| error(tr!("fx.transfer.noTargetFolder")))?;
+        // No credentials in the key, including key paths and passphrases.
+        let identity = serde_json::to_vec(&(&cfg.host, cfg.port, &cfg.user, &cfg.key_alias, from, Path::new(to).file_name()))
+            .map_err(io::Error::other)?;
+        let digest = Sha256::digest(identity);
+        let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let work = parent.join(format!(".itda-download-{}.work", crate::store::new_id()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&work)?;
+        Ok(Self { work, checkpoint: parent.join(format!(".itda-download-{key}.partial")) })
+    }
+
+    fn data(&self) -> PathBuf { self.work.join("data") }
+
+    fn restore(&self, out: &mut DownloadWriter, source: &Entry, control: &Control) -> io::Result<()> {
+        let claimed = self.work.join("previous");
+        if rename_local(&self.checkpoint.to_string_lossy(), &claimed.to_string_lossy(), false).is_err() {
+            return Ok(());
+        }
+        let valid = (|| -> io::Result<bool> {
+            let directory = fs::symlink_metadata(&claimed)?;
+            if !directory.is_dir() {
+                return Ok(false);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if directory.uid() != self.work.metadata()?.uid() || directory.mode() & 0o077 != 0 {
+                    return Ok(false);
+                }
+            }
+            let metadata = claimed.join("source.json");
+            if !fs::symlink_metadata(&metadata)?.is_file() {
+                return Ok(false);
+            }
+            let checkpoint: DownloadCheckpoint = serde_json::from_reader(File::open(metadata)?.take(2048))?;
+            let data = claimed.join("data");
+            let attrs = fs::symlink_metadata(&data)?;
+            if !attrs.is_file() || attrs.len() != checkpoint.bytes || checkpoint.bytes == 0
+                || checkpoint.bytes > source.size || checkpoint.size != source.size || checkpoint.modified != source.modified
+            {
+                return Ok(false);
+            }
+            let mut prefix = File::open(data)?.take(checkpoint.bytes);
+            let mut buf = vec![0; 128 << 10];
+            loop {
+                control.check()?;
+                let n = prefix.read(&mut buf)?;
+                if n == 0 { break; }
+                out.write_all(&buf[..n])?;
+            }
+            Ok(out.bytes == checkpoint.bytes && out.digest() == checkpoint.hash)
+        })();
+        control.check()?;
+        if !matches!(valid, Ok(true)) {
+            out.file.set_len(0)?;
+            out.file.rewind()?;
+            out.bytes = 0;
+            out.hash = Sha256::new();
+        }
+        if fs::symlink_metadata(&claimed)?.is_dir() {
+            fs::remove_dir_all(&claimed)?;
+        } else {
+            fs::remove_file(&claimed)?;
+        }
+        Ok(())
+    }
+
+    fn copy(&self, sftp: &mut Sftp, from: &str, source: &Entry, control: &Control, mut progress: impl FnMut(u64, u64)) -> io::Result<[u8; 32]> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut out = DownloadWriter { file: opts.open(self.data())?, hash: Sha256::new(), bytes: 0 };
+        self.restore(&mut out, source, control)?;
+        let offset = out.bytes;
+        if offset != 0 {
+            progress(offset, offset);
+        }
+        if let Err(e) = sftp.download_from(from, source.size, offset, &mut out, control, |n| progress(n, offset)) {
+            // A connection failure keeps the contiguous prefix. Explicit cancellation
+            // discards it. If another job already published a checkpoint, leave theirs.
+            if out.bytes > 0 && control.check().is_ok() && out.file.sync_all().is_ok() {
+                let checkpoint = DownloadCheckpoint { size: source.size, modified: source.modified, bytes: out.bytes, hash: out.digest() };
+                drop(out);
+                if let Ok(metadata) = serde_json::to_vec(&checkpoint) {
+                    if fs::write(self.work.join("source.json"), metadata).is_ok() && control.check().is_ok() {
+                        let _ = rename_local(&self.work.to_string_lossy(), &self.checkpoint.to_string_lossy(), false);
+                    }
+                }
+            }
+            return Err(e);
+        }
+        out.file.sync_all()?;
+        out.file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(source.modified)))?;
+        Ok(out.digest())
+    }
+}
+
+impl Drop for DownloadStage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+struct DownloadWriter {
+    file: File,
+    hash: Sha256,
+    bytes: u64,
+}
+
+impl DownloadWriter {
+    fn digest(&self) -> [u8; 32] { self.hash.clone().finalize().into() }
+}
+
+impl Write for DownloadWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(data)?;
+        self.hash.update(&data[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> { self.file.flush() }
+}
 fn unique_target(dst: &mut Endpoint, to: &str, dir: bool) -> io::Result<String> {
     let separator = to.rfind(['/', '\\']);
     let (parent, leaf) = separator.map_or(("", to), |i| (&to[..=i], &to[i + 1..]));
@@ -203,12 +355,15 @@ struct Context {
 }
 impl Context {
     fn progress(&mut self, n: u64, total: u64, file: &str) {
-        if self.last.elapsed() < Duration::from_millis(100) && n < total {
+        self.download_progress(n, total, file, 0);
+    }
+    fn download_progress(&mut self, n: u64, total: u64, file: &str, resumed: u64) {
+        if self.last.elapsed() < Duration::from_millis(100) && n < total && (resumed == 0 || n != resumed) {
             return;
         }
         self.last = Instant::now();
         (self.emit)(
-            json!({"type":"files_job","id":self.id,"job":self.job,"state":"running","file":file,"bytes":n,"total":total,"files":self.done,"engine":"sftp"}),
+            json!({"type":"files_job","id":self.id,"job":self.job,"state":"running","file":file,"bytes":n,"total":total,"resumed_bytes":resumed,"files":self.done,"engine":"sftp"}),
         );
     }
     fn copy(
@@ -293,10 +448,20 @@ impl Context {
                 return Err(error(tr!("fx.transfer.fileExists", name = before.name)));
             }
         }
-        // Stage to a unique name in the destination directory. Cancellation never destroys
-        // the old destination or removes the source. No --inplace writes.
+        // Only a regular managed SFTP download can reuse a checkpoint. Moves and Finder
+        // exports keep their existing staging and deletion rules.
+        let download = if dst.sftp.is_none() && src.sftp.is_some() && !self.moving
+            && self.policy != "exclusive" && before.size >= 8 << 20 && before.modified != 0
+        {
+            src.cfg.as_ref().and_then(|cfg| DownloadStage::new(cfg, from, &to).ok())
+        } else {
+            None
+        };
+        // Stage beside the destination. Cancellation never changes the old destination.
         let temporary = format!(".itda-{}.partial", crate::store::new_id());
-        let staging = if dst.sftp.is_some() {
+        let staging = if let Some(download) = &download {
+            download.data().to_string_lossy().into_owned()
+        } else if dst.sftp.is_some() {
             let parent = to.rsplit_once('/').map_or("", |p| p.0);
             join(parent, &temporary)?
         } else {
@@ -309,6 +474,7 @@ impl Context {
         };
         let control = self.control.clone();
         let result = (|| -> io::Result<()> {
+            let mut expected_hash = None;
             if let Some(s) = &mut dst.sftp {
                 if let Some(source) = &mut src.sftp {
                     if !self.same_fs {
@@ -328,7 +494,6 @@ impl Context {
                         source.download(from, before.size, &mut f, &control, |n| {
                             self.progress(n, before.size, &before.name)
                         })?;
-                        use std::io::Seek;
                         f.rewind()?;
                         s.upload(&staging, &mut f, &control, |n| {
                             self.progress(n, before.size, &before.name)
@@ -341,6 +506,11 @@ impl Context {
                     })?;
                 }
                 s.set_time(&staging, before.modified)?;
+            } else if let Some(download) = &download {
+                let sftp = src.sftp.as_mut().expect("an SFTP download");
+                expected_hash = Some(download.copy(sftp, from, &before, &control, |n, offset| {
+                    self.download_progress(n, before.size, &before.name, offset);
+                })?);
             } else {
                 let mut opts = OpenOptions::new();
                 opts.write(true).create_new(true);
@@ -387,6 +557,11 @@ impl Context {
             {
                 return Err(error(tr!("fx.transfer.changed")));
             }
+            if let Some(expected) = expected_hash {
+                if dst.hash(&staging, before.size, &control)? != expected {
+                    return Err(error(tr!("fx.transfer.hash")));
+                }
+            }
             if self.moving
                 && src.hash(from, before.size, &control)?
                     != dst.hash(&staging, before.size, &control)?
@@ -421,7 +596,7 @@ impl Context {
             self.done += 1;
             Ok(())
         })();
-        if result.is_err() {
+        if result.is_err() && download.is_none() {
             dst.discard(&staging, self.control.cancel.load(Ordering::Relaxed));
         }
         result
@@ -974,6 +1149,87 @@ mod tests {
         assert!(windows_tree(&mut src,&root.join("from").to_string_lossy(),"source",0,&cx.control).is_err());
         assert_eq!(std::fs::read_dir(root.join("to")).unwrap().count(),0);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_sftp_download_reuses_only_a_verified_prefix() {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return; }
+        let (root, _, mut dst, mut cx) = fixture();
+        cx.policy = "replace".into();
+        let from = root.join("from/source.bin");
+        let to = root.join("to/target.bin");
+        let payload: Vec<u8> = (0..((8 << 20) + 19)).map(|i| (i % 239) as u8).collect();
+        let mut changed = payload.clone();
+        changed[0] ^= 1;
+        let log = root.join("sftp.log");
+        let source = |transport: &Control| {
+            let cfg = SshCfg { host: "fixture".into(), port: 22, user: "fixture".into(), pass: String::new(),
+                vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() };
+            let child = Command::new(&server).args(["-e", "-l", "INFO"])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(File::create(&log).unwrap()).spawn().unwrap();
+            Endpoint { sftp: Some(Sftp::start(child, transport).unwrap()), cfg: Some(cfg) }
+        };
+        let write_source = |bytes: &[u8], seconds| {
+            fs::write(&from, bytes).unwrap();
+            OpenOptions::new().write(true).open(&from).unwrap()
+                .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds))).unwrap();
+            fs::write(&to, b"existing destination").unwrap();
+        };
+        let copy = |cx: &mut Context, src: &mut Endpoint, dst: &mut Endpoint| {
+            cx.last = Instant::now() - Duration::from_secs(1);
+            cx.copy(src, dst, from.to_str().unwrap(), to.to_str().unwrap(), 0)
+        };
+        let saved = || -> DownloadCheckpoint {
+            let dir = fs::read_dir(to.parent().unwrap()).unwrap().flatten()
+                .find(|e| e.file_name().to_string_lossy().ends_with(".partial")).expect("checkpoint directory");
+            serde_json::from_reader(File::open(dir.path().join("source.json")).unwrap()).unwrap()
+        };
+        let recorded_reads = || -> u64 {
+            let text = fs::read_to_string(&log).unwrap();
+            text.lines().filter_map(|line| line.split_once("bytes read ")
+                .and_then(|(_, suffix)| suffix.split_whitespace().next()?.parse::<u64>().ok()))
+                .sum()
+        };
+        for (index, change) in [false, true].into_iter().enumerate() {
+            let seconds = 1_780_000_000 + index as u64 * 10;
+            write_source(&payload, seconds);
+            let transport = Arc::new(Control::default());
+            let stop = transport.clone();
+            cx.emit = Arc::new(move |e| { if e["bytes"].as_u64().unwrap_or(0) > 0 { stop.stop(); } });
+            assert!(copy(&mut cx, &mut source(&transport), &mut dst).is_err());
+            assert_eq!(fs::read(&to).unwrap(), b"existing destination");
+            let checkpoint = saved();
+            assert_eq!((checkpoint.size, checkpoint.modified), (payload.len() as u64, seconds));
+            assert!((1..payload.len() as u64).contains(&checkpoint.bytes));
+
+            let expected = if change {
+                write_source(&changed, seconds + 1);
+                &changed
+            } else {
+                &payload
+            };
+            let resumed = Arc::new(Mutex::new(Vec::new()));
+            let events = resumed.clone();
+            cx.emit = Arc::new(move |e| events.lock().unwrap().push(e));
+            let control = cx.control.clone();
+            copy(&mut cx, &mut source(&control), &mut dst).unwrap();
+            let offset = if change { 0 } else { checkpoint.bytes };
+            assert_eq!(recorded_reads(), expected.len() as u64 - offset, "SFTP server byte count");
+            assert_eq!(Sha256::digest(fs::read(&to).unwrap()), Sha256::digest(expected));
+            let events = resumed.lock().unwrap();
+            assert!(!events.is_empty() && events.iter().all(|e| e["resumed_bytes"].as_u64() == Some(offset)));
+            assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
+        }
+
+        write_source(&payload, 1_780_000_030);
+        let control = cx.control.clone();
+        let stop = control.clone();
+        cx.emit = Arc::new(move |e| { if e["bytes"].as_u64().unwrap_or(0) > 0 { stop.stop(); } });
+        assert!(copy(&mut cx, &mut source(&control), &mut dst).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"existing destination");
+        assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1, "cancel left staging");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

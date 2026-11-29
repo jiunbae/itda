@@ -1342,6 +1342,7 @@ I18N.add('ko', {
   'files.job.dismiss': '전송 알림 닫기',
   'files.job.delta': '증분',
   'files.job.file': '파일',
+  'files.job.resumed': '{bytes}부터 이어받는 중',
   'files.job.none': '최근 전송 내역이 없습니다',
   'files.drag.move': { other: '이동 · {count}개' },
   'files.drag.copy': { other: '복사 · {count}개' },
