@@ -1894,7 +1894,7 @@ function showError(id, kind, msg, canForgetSsh = true) {
     tips = (OTHER[kind] && OTHER[kind][k]) || tips.map((t) => t.replace(I18N.lang === 'ko' ? /Mac/g : /\bMac\b/g, w));
   }
   const screenFailure = ['refused', 'rfb_refused', 'reset'].includes(kind);
-  const showGuide = k === 'mac' && (screenFailure || ['auth', 'need_user', 'ssh_auth', 'ssh_refused'].includes(kind));
+  const showGuide = k === 'mac' && (screenFailure || sshHint || ['auth', 'need_user', 'ssh_auth', 'ssh_refused'].includes(kind));
   if (k === 'mac' && screenFailure && h && advertisedMacScreen(h)) {
     lead = T(kind === 'reset' ? 'error.advertisedMac.closed' : 'error.advertisedMac.refused');
   }

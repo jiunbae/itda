@@ -19,7 +19,9 @@ try {
   const c=await browser.newContext({locale:'ko-KR',viewport:{width:1100,height:900},userAgent:platform==='mac'?'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)':'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'});
   await c.addInitScript(()=>{window.packets=[];window.ipc={postMessage:raw=>packets.push(JSON.parse(raw))};});
   const p=await c.newPage(),errors=[];p.on('pageerror',e=>errors.push(e.message));
+  await p.route('**/web/files.js', route => route.abort());
   await p.goto(`http://127.0.0.1:${server.address().port}/web/`);
+  assert(await p.evaluate(()=>!window.ItdaFiles),'the setup fixture must run without the file browser script');
   await p.evaluate(()=>{
    S.hosts=[{id:'studio',name:'Studio <Mac>',host:'studio.local:5900',user:'alex',ssh:{port:2222},os:'mac',kind:'vnc',account:'work',files:{account:'other'}},{id:'private',name:'Private profile',host:'private.local',os:'mac'}];
    S.accounts=[{id:'work',name:'Work',user:'alex'},{id:'other',name:'Other',user:'sam'}];

@@ -36,11 +36,9 @@ Re-render after UI changes to the home, nearby devices, viewer toolbar, files wi
 
 ## Check the result
 
-Serve the repository root (the site is under `/docs/`):
+Run the layout check against the checkout:
 
 ```sh
-python3 -m http.server 4186 --bind 127.0.0.1
-# In another terminal:
 node scripts/site-check.mjs
 ```
 

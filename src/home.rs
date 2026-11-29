@@ -370,6 +370,7 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "help.css" => HELP_CSS,
         "hp-setup.css" => include_str!("../web/hp-setup.css"),
         "hp-setup.js" => include_str!("../web/hp-setup.js"),
+        "ssh-address.js" => include_str!("../web/ssh-address.js"),
         "remote-setup.js" => include_str!("../web/remote-setup.js"),
         "remote-setup.css" => include_str!("../web/remote-setup.css"),
         "permissions.html" => include_str!("../web/permissions.html"),
