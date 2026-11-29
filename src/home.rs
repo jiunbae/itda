@@ -5,12 +5,13 @@
 //! web viewer).
 
 use crate::store::{self, Host, Settings};
+use crate::tunnel::{HostKey, HostKeyError, SshCfg};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -64,6 +65,7 @@ enum Event {
     Session(String, Value),
     /// A session ended.
     Exit(String),
+    SshChecked(Box<SshStart>, String, SshCheckResult),
     Online(HashMap<String, bool>),
     Found(Vec<crate::mdns::Found>),
     Tailnet(crate::tailscale::Status, Option<u16>),
@@ -103,12 +105,60 @@ struct Sess {
     save_pw: Option<String>,
 }
 
+struct ScreenStart {
+    host: Host,
+    login: store::Login,
+    pass: String,
+    settings: Settings,
+    hp: Option<Host>,
+    save_pw: Option<String>,
+}
+
+struct SshStart {
+    id: String,
+    address: String,
+    targets: VecDeque<SshTarget>,
+    operation: SshOperation,
+}
+
+enum SshOperation {
+    Screen(ScreenStart),
+    HighPerformance { cfg: SshCfg, action: HpAction },
+}
+
+enum HpAction {
+    Upgrade,
+    Status(String),
+    Permissions(Option<String>),
+    Quality(bool),
+    Curtain(bool),
+}
+
+struct SshTarget {
+    cfg: SshCfg,
+    fallback: bool,
+}
+
+enum SshCheckResult {
+    Ready,
+    Confirm(HostKey),
+    Failed(std::io::Error, Option<String>),
+}
+
+struct SshCheck {
+    token: String,
+    cancelled: Arc<AtomicBool>,
+    waiting: Option<(Box<SshStart>, HostKey)>,
+}
+
 #[derive(Default)]
 struct Home {
     hosts: Vec<Host>,
     accounts: Vec<store::Account>,
     settings: Settings,
     sessions: HashMap<String, Sess>,
+    ssh_checks: HashMap<String, SshCheck>,
+    changed_screen_key: HashMap<String, String>,
     online: HashMap<String, bool>,
     found: Vec<crate::mdns::Found>,
     /// Address passed on the command line: offer to connect once the page is up.
@@ -889,7 +939,7 @@ fn drain_jobs(limit: std::time::Duration, stopping: Option<(QuitReason, u64)>) -
 /// device-less window's, or deleted since. Who may stop what is decided by files::dispatch
 /// (a page its own transfers; any page those whose window closed).
 fn files_control(v: &Value, id: &str, emit: crate::files::Emit) -> bool {
-    if !["cancel", "cancel_background", "dismiss_background"].contains(&v["op"].as_str().unwrap_or("")) { return false; }
+    if !["cancel", "cancel_background", "dismiss_background", "ssh_answer"].contains(&v["op"].as_str().unwrap_or("")) { return false; }
     crate::files::dispatch(v.clone(), Host { id: id.to_string(), ..Default::default() }, store::Login::default(), emit);
     true
 }
@@ -906,6 +956,7 @@ fn on_ipc(v: Value) {
             let save = v.get("save").and_then(Value::as_bool).unwrap_or(false);
             connect(&id, pass, save);
         }
+        "ssh_screen_answer" => answer_screen_key(&id, &s(&v, "token"), v["approved"] == true),
         #[cfg(target_os = "macos")]
         "files_native_copy" => plat::native_file_copy(v),
         #[cfg(target_os = "macos")]
@@ -974,14 +1025,14 @@ fn on_ipc(v: Value) {
             if v["op"] == "connect" {
                 let options = match serde_json::from_value::<crate::files::Options>(v["options"].clone()) {
                     Ok(o) if ["auto", "sftp", "smb"].contains(&o.method.as_str()) => o,
-                    _ => { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","ok":false,"error":tr!("app.files.checkConnection")})); return; }
+                    _ => { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("app.files.checkConnection")})); return; }
                 };
                 {
                     host.files = options;
                     let saved = commit(HOSTS, |m| { if let Some(h) = m.hosts.iter_mut().find(|h| h.id == id) { h.files = host.files.clone(); } });
                     if let Err(e) = saved {
                         save_failed(&e);
-                        send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","ok":false,"error":tr!("store.saveFailed", error = e)}));
+                        send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("store.saveFailed", error = e)}));
                         return;
                     }
                     send_hosts();
@@ -1005,7 +1056,7 @@ fn on_ipc(v: Value) {
                     Some(store::resolve(&selected, &m.accounts))
                 } else { None }
             });
-            let Some(login) = login else { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","ok":false,"error":tr!("app.files.accountDeleted")})); return; };
+            let Some(login) = login else { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("app.files.accountDeleted")})); return; };
             crate::files::dispatch(v, host, login, std::sync::Arc::new(|v| post(Event::Page(v))));
         }
         "cancel" | "disconnect" => stop_session(&id),
@@ -1117,8 +1168,11 @@ fn on_ipc(v: Value) {
         "trust_new_key" => {
             // The person confirmed the Mac's SSH key legitimately changed.
             if let Some(h) = home(|m| m.hosts.iter().find(|x| x.id == id).cloned()) {
-                let (host, _) = crate::tunnel::split_host(&h.host, 5900);
-                crate::tunnel::forget_host_key(&host, if h.ssh.port == 0 { 22 } else { h.ssh.port });
+                let name = home(|m| m.changed_screen_key.remove(&id)).unwrap_or_else(|| {
+                    let (host, _) = crate::tunnel::split_host(&h.host, 5900);
+                    crate::tunnel::host_key_name(&host, if h.ssh.port == 0 { 22 } else { h.ssh.port })
+                });
+                crate::tunnel::forget_host_key(&name);
                 connect(&id, None, false);
             }
         }
@@ -1303,7 +1357,7 @@ fn on_ipc(v: Value) {
         "share_kick" => crate::share::kick_all(),
         // "고성능 모드": set up Itda's own sharing on this Mac over SSH; the next connection
         // uses it. Progress and the outcome go to the pages as {type:"hp"}.
-        "hp_upgrade" => hp_upgrade(&id),
+        "hp_upgrade" => hp_request(&id, HpAction::Upgrade),
         "update_check" => update_check(),
         "forget_rdp_key" => {
             store::forget_rdp_key(&id);
@@ -1334,8 +1388,8 @@ fn on_ipc(v: Value) {
             }
         }
         "remote_setup_discard"=>crate::remote_setup::discard(&s(&v,"token")),
-        "hp_status" => hp_status(&id, s(&v, "req")),
-        "hp_permissions" => hp_permissions(&id,v["permission"].as_str().map(str::to_string)),
+        "hp_status" => hp_request(&id, HpAction::Status(s(&v, "req"))),
+        "hp_permissions" => hp_request(&id, HpAction::Permissions(v["permission"].as_str().map(str::to_string))),
         #[cfg(target_os = "macos")]
         "permission_helper" => plat::permission_helper(None),
         "hp_ready" | "hp_off" => {
@@ -1493,6 +1547,9 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
     if home(|m| m.sessions.contains_key(id)) {
         return focus_session(id);
     }
+    if home(|m| m.ssh_checks.contains_key(id)) {
+        return;
+    }
     let Some(host) = home(|m| m.hosts.iter().find(|x| x.id == id).cloned()) else { return };
     // No screen there: opening it opens its files.
     if host.is_files() {
@@ -1527,6 +1584,149 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
     if let Some(route) = hp.as_ref().filter(|route| route.id != host.id) {
         crate::log!("{}: high-performance sharing through the connection saved as {}", host.label(), route.label());
     }
+    let needs_ssh_check = host.ssh.on || (host.hp.on && store::get_password(&crate::hp_upgrade::password_key(id)).is_some());
+    let start = ScreenStart { host, login, pass, settings, hp, save_pw: if save { typed } else { None } };
+    if !needs_ssh_check {
+        return start_screen(start);
+    }
+
+    home(|m| { m.changed_screen_key.remove(id); });
+    let (token, cancelled) = begin_ssh_check(id);
+    std::thread::spawn(move || {
+        let mut targets = VecDeque::new();
+        // The macOS viewer uses the gateway's saved-or-LAN route. A LAN alias must already
+        // be trusted. The Windows session uses the saved address.
+        #[cfg(target_os = "macos")]
+        let target = start.host.reachable();
+        #[cfg(windows)]
+        let target = &start.host;
+        if target.hp.on && store::get_password(&crate::hp_upgrade::password_key(&target.id)).is_some() {
+            let cfg = crate::hp_upgrade::ssh_cfg_with(&target, &start.login, String::new());
+            targets.push_back(SshTarget { cfg, fallback: true });
+        }
+        if target.ssh.on {
+            let cfg = SshCfg::screen(&target.host, &target.ssh, &start.login, String::new(), target.key_alias.clone());
+            if !targets.iter().any(|t| t.cfg.host == cfg.host && t.cfg.port == cfg.port
+                && t.cfg.key_alias == cfg.key_alias && t.cfg.user == cfg.user)
+            {
+                targets.push_back(SshTarget { cfg, fallback: false });
+            } else if let Some(target) = targets.front_mut() {
+                target.fallback = false;
+            }
+        }
+        let pending = SshStart { id: start.host.id.clone(), address: start.host.host.clone(), targets, operation: SshOperation::Screen(start) };
+        check_ssh_keys(Box::new(pending), token, &cancelled, None);
+    });
+}
+
+fn begin_ssh_check(id: &str) -> (String, Arc<AtomicBool>) {
+    let token = store::new_id();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    home(|m| {
+        m.ssh_checks.insert(id.to_string(), SshCheck { token: token.clone(), cancelled: cancelled.clone(), waiting: None });
+    });
+    (token, cancelled)
+}
+
+fn check_ssh_keys(mut start: Box<SshStart>, token: String, cancelled: &AtomicBool, mut approval: Option<HostKey>) {
+    let check = || {
+        if cancelled.load(Relaxed) {
+            Err(std::io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    };
+    while let Some(route) = start.targets.front() {
+        let approved = approval.take();
+        let result = match crate::tunnel::verify_host_key(&route.cfg, approved.as_ref(), check) {
+            Ok(()) => {
+                start.targets.pop_front();
+                continue;
+            }
+            Err(HostKeyError::Unconfirmed(key)) => SshCheckResult::Confirm(key),
+            Err(HostKeyError::Changed { name, error }) => SshCheckResult::Failed(error, name),
+            // Keep the existing fallback for an unavailable high-performance route.
+            Err(HostKeyError::Failed(e)) if route.fallback && approved.is_none()
+                && crate::rfb::classify(&e) != "ssh_hostkey" && !cancelled.load(Relaxed) =>
+            {
+                start.targets.pop_front();
+                continue;
+            }
+            Err(HostKeyError::Failed(e)) => SshCheckResult::Failed(e, None),
+        };
+        return post(Event::SshChecked(start, token, result));
+    }
+    post(Event::SshChecked(start, token, SshCheckResult::Ready));
+}
+
+fn finish_ssh_check(start: Box<SshStart>, token: String, result: SshCheckResult) {
+    let id = start.id.clone();
+    if !home(|m| m.ssh_checks.get(&id).is_some_and(|entry| entry.token == token)) {
+        return;
+    }
+    match result {
+        SshCheckResult::Ready => {
+            home(|m| m.ssh_checks.remove(&id));
+            match start.operation {
+                SshOperation::Screen(screen) => start_screen(screen),
+                SshOperation::HighPerformance { cfg, action } => {
+                    std::thread::spawn(move || run_hp(id, cfg, action));
+                }
+            }
+        }
+        SshCheckResult::Confirm(key) => {
+            let cfg = &start.targets.front().expect("the pending SSH target").cfg;
+            let screen = matches!(start.operation, SshOperation::Screen(_));
+            let token = store::new_id();
+            let msg = json!({"type":"ssh_screen_challenge","id":id,"token":token,"screen":screen,
+                "key":crate::tunnel::host_key_prompt(&key, &start.address, cfg)});
+            home(|m| {
+                let entry = m.ssh_checks.get_mut(&id).unwrap();
+                entry.token = token;
+                entry.waiting = Some((start, key));
+            });
+            if !screen { plat::show_home(); }
+            send(msg);
+        }
+        SshCheckResult::Failed(e, name) => {
+            home(|m| { m.ssh_checks.remove(&id); });
+            match start.operation {
+                SshOperation::Screen(_) => {
+                    let kind = crate::rfb::classify(&e);
+                    let can_forget = name.is_some();
+                    if let Some(name) = name {
+                        home(|m| { m.changed_screen_key.insert(id.clone(), name); });
+                    }
+                    send(json!({"type":"error","id":id,"kind":kind,"msg":e.to_string(),"can_forget_ssh":can_forget}));
+                }
+                SshOperation::HighPerformance { action, .. } => hp_error(&id, &action, e.to_string()),
+            }
+        }
+    }
+}
+
+fn answer_screen_key(id: &str, token: &str, approved: bool) {
+    let pending = home(|m| {
+        let entry = m.ssh_checks.get_mut(id)?;
+        if entry.token != token { return None; }
+        let waiting = entry.waiting.take()?;
+        let cancelled = entry.cancelled.clone();
+        if !approved { m.ssh_checks.remove(id); }
+        Some((waiting, cancelled))
+    });
+    if let Some(((start, key), cancelled)) = pending {
+        if approved {
+            let token = token.to_string();
+            std::thread::spawn(move || check_ssh_keys(start, token, &cancelled, Some(key)));
+        } else if let SshOperation::HighPerformance { action, .. } = start.operation {
+            hp_error(id, &action, tr!("ssh.hostKeyDeclined").into());
+        }
+    }
+}
+
+fn start_screen(start: ScreenStart) {
+    let ScreenStart { host, login, pass, settings, hp, save_pw, .. } = start;
+    let id = host.id.as_str();
     let proc = match plat::spawn_session(&host, &login, pass, &settings, hp.as_ref()) {
         Ok(p) => p,
         Err(e) => {
@@ -1534,7 +1734,6 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
             return;
         }
     };
-    let save_pw = if save { typed } else { None };
     home(|m| {
         m.sessions.insert(id.to_string(), Sess { proc, state: "connecting".into(), stage: "start".into(), save_pw });
     });
@@ -1542,6 +1741,9 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
 }
 
 fn stop_session(id: &str) {
+    if let Some(entry) = home(|m| m.ssh_checks.remove(id)) {
+        entry.cancelled.store(true, Relaxed);
+    }
     home(|m| {
         if let Some(s) = m.sessions.get_mut(id) {
             plat::stop_session(&mut s.proc);
@@ -1575,27 +1777,64 @@ fn save_thumb(id: &str, url: &str) -> bool {
     home(|m| m.settings.thumbnails) && thumb_png(id, url).is_some_and(|png| std::fs::write(store::thumb_path(id), png).is_ok())
 }
 
-/// "고성능 모드" for host `id`: set up Itda's own sharing on that Mac over SSH (a worker
-/// thread); progress and the outcome go to the pages and the connection's window as
-/// {type:"hp"}, and the host remembers it (hp_ready).
-fn hp_upgrade(id: &str) {
+/// All desktop high-performance actions share the screen connection's SSH trust prompt.
+fn hp_request(id: &str, action: HpAction) {
     let Some((host, login)) = home(|m| m.hosts.iter().find(|h| h.id == id).map(|h| (h.clone(), store::resolve(h, &m.accounts)))) else { return };
-    std::thread::spawn(move || {
-        use crate::hp_upgrade::{password_key, upgrade, Source};
-        let id = host.id.clone();
-        let source = std::env::var("ITDA_HP_BUNDLE").map(|p| Source::Bundle(p.into())).unwrap_or_else(|_| Source::Release(VERSION.into()));
-        let progress = |stage: &str| post(Event::Page(json!({"type":"hp","id":id,"stage":stage})));
-        // A password typed for this connection signs in to SSH first (a saved one may be stale).
-        let pass = crate::gateway::typed(&id).or_else(|| login.pass.clone()).unwrap_or_default();
-        match upgrade(&crate::hp_upgrade::ssh_cfg_with(&host, &login, pass), &source, &progress) {
-            Ok(r) => {
-                store::set_password(&password_key(&id), Some(&r.password));
+    if home(|m| m.ssh_checks.contains_key(id)) {
+        return hp_error(id, &action, tr!("ssh.hostKeyPending").into());
+    }
+    let pass = crate::gateway::typed(id).or_else(|| login.pass.clone()).unwrap_or_default();
+    let cfg = crate::hp_upgrade::ssh_cfg_with(&host, &login, pass);
+    let address = crate::tunnel::host_key_name(&cfg.host, cfg.port);
+    let targets = VecDeque::from([SshTarget { cfg: cfg.clone(), fallback: false }]);
+    let start = SshStart { id: id.to_string(), address, targets, operation: SshOperation::HighPerformance { cfg, action } };
+    let (token, cancelled) = begin_ssh_check(id);
+    std::thread::spawn(move || check_ssh_keys(Box::new(start), token, &cancelled, None));
+}
+
+fn hp_error(id: &str, action: &HpAction, error: String) {
+    let mut msg = match action {
+        HpAction::Upgrade => json!({}),
+        HpAction::Status(req) => json!({"req":req,"status":true}),
+        HpAction::Permissions(_) => json!({"helper":true}),
+        HpAction::Quality(native) => json!({"quality":native,"ok":false}),
+        HpAction::Curtain(on) => json!({"curtain":on,"ok":false}),
+    };
+    msg["type"] = json!("hp");
+    msg["id"] = json!(id);
+    msg["error"] = json!(error);
+    post(Event::Page(msg));
+}
+
+fn run_hp(id: String, cfg: SshCfg, action: HpAction) {
+    use crate::hp_upgrade::{self, Source};
+    let result = match &action {
+        HpAction::Upgrade => {
+            let source = std::env::var("ITDA_HP_BUNDLE").map(|p| Source::Bundle(p.into())).unwrap_or_else(|_| Source::Release(VERSION.into()));
+            let progress = |stage: &str| post(Event::Page(json!({"type":"hp","id":id,"stage":stage})));
+            hp_upgrade::upgrade(&cfg, &source, &progress).map(|r| {
+                store::set_password(&hp_upgrade::password_key(&id), Some(&r.password));
                 post(Event::Session("__ipc".into(), json!({"cmd":"hp_ready","id":id,"port":r.port})));
-                post(Event::Page(json!({"type":"hp","id":id,"ready":true,"screen":r.screen,"access":r.access,"installed":r.installed,"helper_error":r.helper_error})));
-            }
-            Err(e) => post(Event::Page(json!({"type":"hp","id":id,"error":e.to_string()}))),
+                json!({"ready":true,"screen":r.screen,"access":r.access,"installed":r.installed,"helper_error":r.helper_error})
+            })
         }
-    });
+        HpAction::Status(req) => hp_upgrade::status(&cfg).map(|status| {
+            json!({"req":req,"status":true,"screen":status.screen,"access":status.access,"running":status.running,"quality":status.quality,
+                "quality_active":status.quality_active,"capture_width":status.capture.0,"capture_height":status.capture.1,
+                "actions":status.actions,"curtain":status.curtain,"curtain_error":status.curtain_error})
+        }),
+        HpAction::Permissions(permission) => hp_upgrade::show_permissions(&cfg, permission.as_deref()).map(|()| json!({"helper":true})),
+        HpAction::Quality(native) => hp_upgrade::set_quality(&cfg, *native).map(|()| json!({"quality":native,"ok":true})),
+        HpAction::Curtain(on) => hp_upgrade::set_curtain(&cfg, *on).map(|()| json!({"curtain":on,"ok":true})),
+    };
+    match result {
+        Ok(mut msg) => {
+            msg["type"] = json!("hp");
+            msg["id"] = json!(id);
+            post(Event::Page(msg));
+        }
+        Err(e) => hp_error(&id, &action, e.to_string()),
+    }
 }
 
 fn remote_setup_probe(v:Value) {
@@ -1629,57 +1868,13 @@ fn remote_setup_probe(v:Value) {
     }
 }
 
-/// Whether that Mac's Itda can show its screen yet (the viewer waits for the permission).
-/// `req`: the viewer's token for this request, echoed so it can drop a late answer.
-fn hp_status(id: &str, req: String) {
-    let Some((host, login)) = home(|m| m.hosts.iter().find(|h| h.id == id).map(|h| (h.clone(), store::resolve(h, &m.accounts)))) else { return };
-    std::thread::spawn(move || {
-        let pass = crate::gateway::typed(&host.id).or_else(|| login.pass.clone()).unwrap_or_default();
-        let r = crate::hp_upgrade::status(&crate::hp_upgrade::ssh_cfg_with(&host, &login, pass));
-        post(Event::Page(match r {
-            Ok(status) => json!({"type":"hp","id":host.id,"req":req,"status":true,"screen":status.screen,"access":status.access,"running":status.running,"quality":status.quality,"quality_active":status.quality_active,"capture_width":status.capture.0,"capture_height":status.capture.1,"actions":status.actions,"curtain":status.curtain,"curtain_error":status.curtain_error}),
-            Err(e) => json!({"type":"hp","id":host.id,"req":req,"status":true,"error":e.to_string()}),
-        }));
-    });
-}
-
-fn hp_permissions(id: &str, permission: Option<String>) {
-    let Some((host,login))=home(|m|m.hosts.iter().find(|h|h.id==id).map(|h|(h.clone(),store::resolve(h,&m.accounts)))) else{return};
-    std::thread::spawn(move||{
-        let pass=crate::gateway::typed(&host.id).or_else(||login.pass.clone()).unwrap_or_default();
-        let result=crate::hp_upgrade::show_permissions(&crate::hp_upgrade::ssh_cfg_with(&host,&login,pass),permission.as_deref());
-        post(Event::Page(json!({"type":"hp","id":host.id,"helper":true,"error":result.err().map(|e|e.to_string())})));
-    });
-}
-
-/// Sharper (native pixels) or faster (points) high-performance picture on that Mac: its Itda
-/// reads the choice when the capture next starts, so the viewer reconnects after.
-fn hp_quality(id: &str, native: bool) {
-    let Some((host, login)) = home(|m| m.hosts.iter().find(|h| h.id == id).map(|h| (h.clone(), store::resolve(h, &m.accounts)))) else { return };
-    std::thread::spawn(move || {
-        let pass = crate::gateway::typed(&host.id).or_else(|| login.pass.clone()).unwrap_or_default();
-        let r = crate::hp_upgrade::set_quality(&crate::hp_upgrade::ssh_cfg_with(&host, &login, pass), native);
-        post(Event::Page(json!({"type": "hp", "id": host.id, "quality": native, "ok": r.is_ok(), "error": r.err().map(|e| e.to_string())})));
-    });
-}
-
-/// Cover (or uncover) that Mac's screens while this device is connected.
-fn hp_curtain(id: &str, on: bool) {
-    let Some((host, login)) = home(|m| m.hosts.iter().find(|h| h.id == id).map(|h| (h.clone(), store::resolve(h, &m.accounts)))) else { return };
-    std::thread::spawn(move || {
-        let pass = crate::gateway::typed(&host.id).or_else(|| login.pass.clone()).unwrap_or_default();
-        let r = crate::hp_upgrade::set_curtain(&crate::hp_upgrade::ssh_cfg_with(&host, &login, pass), on);
-        post(Event::Page(json!({"type": "hp", "id": host.id, "curtain": on, "ok": r.is_ok(), "error": r.err().map(|e| e.to_string())})));
-    });
-}
-
 fn on_session(id: &str, v: Value) {
     match s(&v, "ev").as_str() {
-        "hp-upgrade" => hp_upgrade(id),
-        "hp-status" => hp_status(id, v["req"].as_str().unwrap_or("").to_string()),
-        "hp-permissions" => hp_permissions(id,v["permission"].as_str().map(str::to_string)),
-        "hp-quality" => hp_quality(id, v["native"] == true),
-        "hp-curtain" => hp_curtain(id, v["on"] == true),
+        "hp-upgrade" => hp_request(id, HpAction::Upgrade),
+        "hp-status" => hp_request(id, HpAction::Status(s(&v, "req"))),
+        "hp-permissions" => hp_request(id, HpAction::Permissions(v["permission"].as_str().map(str::to_string))),
+        "hp-quality" => hp_request(id, HpAction::Quality(v["native"] == true)),
+        "hp-curtain" => hp_request(id, HpAction::Curtain(v["on"] == true)),
         "hp-off" => on_ipc(json!({"cmd":"hp_off","id":id})),
         "stage" => {
             home(|m| {
@@ -1789,6 +1984,7 @@ fn drain() {
             Event::Session(id, v) if id == "__ipc" => on_ipc(v),
             Event::Session(id, v) => on_session(&id, v),
             Event::Exit(id) => on_exit(&id),
+            Event::SshChecked(start, token, result) => finish_ssh_check(start, token, result),
             Event::Online(map) => {
                 let changed = home(|m| {
                     let mut c = false;

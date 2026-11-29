@@ -692,6 +692,12 @@
     if (devices.length === 1) launch(devices[0]);
     else document.querySelector('.files-home [data-device]')?.focus();
   }
+  function startFileConnect(payload) {
+    const attempt = { ...payload, seq: ++sequence };
+    setup.connectSeq = attempt.seq;
+    call("connect", attempt);
+  }
+
   function open(h, reuse = false) {
     if (!h) return;
     if (host && host.id !== h.id) {
@@ -714,7 +720,7 @@
       setup.querySelector("[data-connect]").disabled = true;
       setup.classList.add("is-connecting");
       setup.querySelector("[data-close]").focus();
-      call("connect", { options: { ...f, method: f.method || "auto" }, reuse: true });
+      startFileConnect({ options: { ...f, method: f.method || "auto" }, reuse: true });
     }
   }
   function showSetup(error = "") {
@@ -798,7 +804,7 @@
       setup.classList.add("is-connecting");
       setup.querySelector("[data-close]").focus();
       setup.querySelector(".files-dialog-error").textContent = "";
-      call("connect", {
+      startFileConnect({
         options: host.files,
         password: setup.querySelector('[name="password"]').value,
         save_password: setup.querySelector('[name="save_password"]').checked,
@@ -2226,7 +2232,7 @@
       if (!window.ITDA_FILE_HOST && m.count) toast(T("files.background", { count: m.count }), "E8B7");
       return true;
     }
-    if (["files_result", "files_job", "files_native_paste", "files_native_drag_end"].includes(m.type) && m.window !== pageToken) return true;
+    if (["files_result", "files_job", "files_native_paste", "files_native_drag_end", "files_ssh_challenge"].includes(m.type) && m.window !== pageToken) return true;
     if (m.type === "files_sort") {
       const s = m.sort || {};
       if (sortKeys.includes(s.key)) setSort(s.key, s.desc === true, true);
@@ -2342,6 +2348,24 @@
       } else importPaths(m.paths,side,destination);
       return true;
     }
+    if (m.type === "files_ssh_challenge") {
+      const dialog = setup;
+      const answer = approved => send("files", {
+        id: m.id, window: pageToken, op: "ssh_answer", token: m.challenge.token, approved,
+      });
+      if (m.id !== host?.id || dialog?.connectSeq !== m.seq) {
+        answer(false);
+        return true;
+      }
+      prompt(T("ssh.verify.title"), sshFingerprint(m.challenge.key), [
+        ["cancel", T("common.cancel")], ["trust-ssh", T("ssh.verify.confirm"), true],
+      ]).then(({ choice }) => {
+        const approved = setup === dialog && dialog.connectSeq === m.seq && choice === "trust-ssh";
+        if (!approved && setup === dialog) dialog.querySelector('[name="password"]').value = "";
+        answer(approved);
+      });
+      return true;
+    }
     if (m.type !== "files_result") return false;
     if (m.op === "local_home" && m.ok) {
       if (!layer) return true;
@@ -2373,6 +2397,10 @@
       folderCache.set(request.key, m.ok ? m.data.entries : []);
       if (view === "columns") renderPanes();
       return true;
+    }
+    if (m.op === "connect" && m.seq != null && setup?.connectSeq != null) {
+      if (m.seq !== setup.connectSeq) return true;
+      delete setup.connectSeq;
     }
     if (!m.ok) {
       if (m.op === "list") {
