@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod pin;
+
 const INDEX: &str = include_str!("../web/viewer/index.html");
 const CSS: &str = include_str!("../web/viewer/viewer.css");
 const JS: &str = include_str!("../web/viewer/viewer.js");
@@ -31,8 +33,6 @@ const ICON_PNG_512: &[u8] = include_bytes!("../assets/itda-512.png");
 const SW: &str = include_str!("../web/viewer/sw.js");
 
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
-const MAX_FAILS: u32 = 5;
-const LOCKOUT: Duration = Duration::from_secs(60);
 
 struct Running {
     port: u16,
@@ -51,17 +51,9 @@ struct SessionToken {
     secure: bool,
 }
 static TOKENS: Mutex<Vec<SessionToken>> = Mutex::new(Vec::new());
-/// Wrong PINs per source (address): (count, locked until). One device guessing locks only
-/// itself out; ALL_FAILS bounds guessing from many addresses at once.
-static FAILS: Mutex<Option<Fails>> = Mutex::new(None);
-const MAX_ALL_FAILS: u32 = 50;
-const MAX_SOURCES: usize = 1024;
+// Survives viewer restarts and settings changes within the process.
+static PIN_LIMITER: Mutex<Option<pin::Limiter>> = Mutex::new(None);
 
-#[derive(Default)]
-struct Fails {
-    per: HashMap<std::net::IpAddr, (u32, Option<Instant>)>,
-    all: (u32, Option<Instant>),
-}
 /// Open browser sessions of the web viewer, closed when it stops.
 /// Each entry leaves with its connection (`LiveConn`), so remote viewers don't pile up sockets.
 static LIVE: Mutex<Vec<(u64, TcpStream)>> = Mutex::new(Vec::new());
@@ -230,7 +222,6 @@ pub fn stop() {
         let _ = s.shutdown(Shutdown::Both);
     }
     TOKENS.lock().unwrap().retain(|t| t.local);
-    *FAILS.lock().unwrap() = None;
 }
 
 /// Addresses other devices can use: every LAN IPv4 (Tailscale's 100.x included).
@@ -463,52 +454,41 @@ fn same_origin(req: &Req) -> bool {
 /// Who is signing in, for counting wrong PINs: the peer, or behind `tailscale serve` (which
 /// connects from this machine) the address it forwards for.
 fn source(req: &Req, peer: SocketAddr) -> std::net::IpAddr {
-    let fwd = || req.headers.get("x-forwarded-for").and_then(|v| v.split(',').next()).and_then(|v| v.trim().parse().ok());
+    let fwd = || req.headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse().ok());
     if peer.ip().is_loopback() { fwd().unwrap_or(peer.ip()) } else { peer.ip() }
 }
 
 fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, stop: &AtomicBool) -> io::Result<()> {
     let from = source(req, peer);
-    // (A lock that has run out starts the count afresh.)
-    let locked = |f: &mut (u32, Option<Instant>)| match f.1 {
-        Some(until) if Instant::now() < until => true,
-        Some(_) => { *f = (0, None); false }
-        None => false,
-    };
-    {
-        let mut g = FAILS.lock().unwrap();
-        let f = g.get_or_insert_with(Fails::default);
-        if locked(&mut f.all) || f.per.get_mut(&from).is_some_and(locked) {
-            return json_resp(c, "429 Too Many Requests", api_error("srv.pinLocked", tr!("gw.pinLocked")));
-        }
-    }
     let pin = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v["pin"].as_str().map(str::to_string)).unwrap_or_default();
-    if !eq_ct(pin.trim().as_bytes(), store::web_pin(false).as_bytes()) {
-        let mut g = FAILS.lock().unwrap();
-        let f = g.get_or_insert_with(Fails::default);
-        if !f.per.contains_key(&from) && f.per.len() >= MAX_SOURCES {
-            // Bounded memory: keep the sources still locked out; past that, only the total counts.
-            f.per.retain(|_, x| x.1.is_some_and(|u| Instant::now() < u));
+    let decision = {
+        let mut limiter = PIN_LIMITER.lock().unwrap();
+        if stop.load(Relaxed) {
+            return Ok(());
         }
-        let n = if f.per.contains_key(&from) || f.per.len() < MAX_SOURCES {
-            let mine = f.per.entry(from).or_insert((0, None));
-            mine.0 += 1;
-            if mine.0 >= MAX_FAILS {
-                mine.1 = Some(Instant::now() + LOCKOUT);
+        let now = Instant::now();
+        limiter.get_or_insert_with(|| pin::Limiter::new(now)).check(now, from, || {
+            eq_ct(pin.trim().as_bytes(), store::web_pin(false).as_bytes())
+        })
+    };
+    match decision {
+        pin::Decision::Accepted => {}
+        pin::Decision::Wrong { source_delay, budget_exhausted } => {
+            if !source_delay.is_zero() {
+                crate::log!("web: PIN attempts from {from} paused for {} s", source_delay.as_secs());
             }
-            mine.0
-        } else {
-            0
-        };
-        f.all.0 += 1;
-        if f.all.0 >= MAX_ALL_FAILS {
-            f.all.1 = Some(Instant::now() + LOCKOUT);
+            if budget_exhausted {
+                crate::log!("web: a PIN attempt budget is depleted; waiting for refill");
+            }
+            return json_resp(c, "401 Unauthorized", api_error("srv.pinWrong", tr!("gw.pinWrong")));
         }
-        crate::log!("web: wrong PIN from {from} ({n})");
-        return json_resp(c, "401 Unauthorized", api_error("srv.pinWrong", tr!("gw.pinWrong")));
-    }
-    if let Some(f) = FAILS.lock().unwrap().as_mut() {
-        f.per.remove(&from);
+        pin::Decision::RetryAfter(wait) => {
+            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() != 0);
+            let mut body = api_error("srv.pinLocked", tr!("gw.pinLocked"));
+            body["retry_after"] = json!(seconds);
+            return respond(c, "429 Too Many Requests", "application/json; charset=utf-8",
+                &format!("Retry-After: {seconds}\r\n"), body.to_string().as_bytes());
+        }
     }
     let cookie = new_session(false, secure, Some(stop))?;
     respond(c, "200 OK", "application/json; charset=utf-8", &cookie, b"{\"ok\":true}")
@@ -1617,8 +1597,35 @@ mod tests {
         // Direct clients can't pick their own source with a header.
         assert_eq!(super::source(&req(Some("10.9.9.9")), lan), lan.ip());
         // Behind tailscale serve (from this machine): the address it forwards for.
-        assert_eq!(super::source(&req(Some("100.64.1.2, 127.0.0.1")), local).to_string(), "100.64.1.2");
+        assert_eq!(super::source(&req(Some("10.9.9.9, 100.64.1.2")), local).to_string(), "100.64.1.2");
+        assert_eq!(super::source(&req(Some("100.64.1.2, invalid")), local), local.ip());
         assert_eq!(super::source(&req(None), local), local.ip());
+    }
+
+    #[test]
+    fn proxy_prefixes_do_not_bypass_source_backoff() {
+        use super::{pin, source, Req};
+        let now = std::time::Instant::now();
+        let mut limiter = pin::Limiter::new(now);
+        let peer = "127.0.0.1:5000".parse().unwrap();
+        let mut verified = 0;
+        for n in 1..=12 {
+            let req = Req {
+                method: "POST".into(),
+                path: "/api/login".into(),
+                query: String::new(),
+                headers: [("x-forwarded-for".into(), format!("192.0.2.{n}, 100.64.1.2"))].into(),
+                body: Vec::new(),
+            };
+            let decision = limiter.check(now, source(&req, peer), || {
+                verified += 1;
+                false
+            });
+            if n > 5 {
+                assert!(matches!(decision, pin::Decision::RetryAfter(_)));
+            }
+        }
+        assert_eq!(verified, 5);
     }
 
     #[test]

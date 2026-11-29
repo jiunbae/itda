@@ -12,7 +12,7 @@ const shots = process.env.SCREENSHOT_DIR;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const assert = (c, m) => { if (!c) throw new Error(m); };
 
-// The gateway's state: one session, wrong PINs (5 → 429 like src/gateway.rs), saved devices.
+// The gateway's state: one session, wrong PINs (5 → 429 with the gateway's retry delay), saved devices.
 const st = { authed: false, wrong: 0, edits: [], holdMe: false, held: [], hosts: [
   { id: "mom", label: "엄마의 iMac", host: "mom-imac.local", user: "younghee", own_user: "younghee", os: "mac", kind: "vnc", has_pw: true, account: "" },
   { id: "pc", label: "거실 PC", host: "192.168.0.40", os: "windows", kind: "vnc", has_pw: false, account: "" },
@@ -26,7 +26,7 @@ const server = http.createServer(async (req, res) => {
   if (p === "/api/me") return json(res, st.authed ? 200 : 401, { ok: st.authed, local: false });
   if (p === "/api/login") {
     const { pin } = await body(req);
-    if (st.wrong >= 5) return json(res, 429, { error: "잠시 후 다시 시도하세요 (PIN을 여러 번 틀렸습니다)" });
+    if (st.wrong >= 5) return json(res, 429, { error: "잠시 후 다시 시도하세요 (PIN을 여러 번 틀렸습니다)", retry_after: 120 });
     if (pin === "123456") { st.authed = true; st.wrong = 0; return json(res, 200, { ok: true }); }
     st.wrong++;
     return json(res, 401, { error: "PIN이 맞지 않습니다" });
@@ -110,12 +110,13 @@ try {
   }
   await page.waitForFunction(() => /초 뒤/.test(document.querySelector("#loginError").textContent), null, { timeout: 5000 });
   const locked = await text("#loginError");
-  assert(/(\d+)초 뒤/.test(locked) && Number(locked.match(/(\d+)초/)[1]) <= 60, `lockout gives a bounded time: ${locked}`);
+  const seconds = Number(locked.match(/(\d+)초 뒤/)?.[1]);
+  assert(seconds > 60 && seconds <= 120, `lockout uses the gateway countdown: ${locked}`);
   assert(await page.locator("#loginForm button").isDisabled(), "sign-in button waits out the lockout");
   await shot("02-locked");
   // Fast-forward the lockout: the button comes back with no extra request.
   const before = st.wrong;
-  await page.evaluate(() => { const n = Date.now; Date.now = () => n() + 61000; });
+  await page.evaluate(() => { const n = Date.now; Date.now = () => n() + 121000; });
   await page.waitForFunction(() => !document.querySelector("#loginForm button").disabled, null, { timeout: 3000 });
   assert(/다시 입력할 수 있습니다/.test(await text("#loginError")) && st.wrong === before, "lockout ends on time");
   await page.evaluate(() => location.reload());
