@@ -330,6 +330,9 @@ try {
   for (const [tailnet, state, words] of [
     [null, "missing", "Tailscale이 없습니다"],
     [{ installed: true, running: false, state: "NeedsLogin", me: { name: "" }, peers: [] }, "login", "로그인되어 있지 않습니다"],
+    [{ installed: true, running: false, state: "NeedsMachineAuth", me: { name: "" }, peers: [] }, "approval", "관리자 승인"],
+    [{ installed: true, running: false, state: "Starting", me: { name: "" }, peers: [] }, "starting", "연결하는 중"],
+    [{ installed: true, running: false, state: "NoState", me: { name: "" }, peers: [] }, "checking", "확인하고 있습니다"],
     [{ installed: true, running: false, state: "Stopped", me: { name: "" }, peers: [] }, "off", "꺼져 있습니다"],
     [{ installed: true, running: true, state: "Running", me: { name: "helper-mac", dns: "helper-mac.tail.ts.net" }, peers: [] }, "running", "‘helper-mac’"],
   ]) {
@@ -339,8 +342,11 @@ try {
     if (state !== "running") assert((await page.locator('[data-away-step="add"]').innerText()).includes("켜지면"), `add step before Tailscale is on (${state})`);
   }
   const guideText = await page.locator(".mac-setup-guide").inputValue();
-  assert(/Tailscale을 설치/.test(guideText) && /같은|알려 드린 계정/.test(guideText) && /공유 초대/.test(guideText) && /화면 공유를 켜/.test(guideText), `helper guide lacks a step: ${guideText}`);
-  assert((await page.locator('[data-away-step="add"]').innerText()).includes("아직 보이지 않습니다"), "waiting step missing");
+  assert(/Tailscale을 설치/.test(guideText) && /본인 계정으로 로그인/.test(guideText) && /초대 링크로 제 Tailscale 네트워크/.test(guideText)
+    && /이 Mac을 선택해 ‘공유’로 제 이메일에 공유/.test(guideText) && /화면 공유를 켜/.test(guideText), `helper guide lacks a step: ${guideText}`);
+  assert(!/공유 초대를 보냈다면/.test(guideText), "the guide still tells the other side to accept the helper's share");
+  const waitingText = await page.locator('[data-away-step="add"]').innerText();
+  assert(waitingText.includes("아직 보이지 않습니다") && waitingText.includes("화면 공유가 켜져"), `waiting step: ${waitingText}`);
   // The other Mac signs in: the open guide offers it, and adding opens its editor.
   await page.evaluate(() => itda.recv({ type: "tailnet", tailnet: { installed: true, running: true, state: "Running", me: { name: "helper-mac" },
     peers: [{ name: "mom-mac", dns: "mom-mac.tail.ts.net", ip: "100.64.0.20", os: "macOS", online: true }] } }));

@@ -727,7 +727,7 @@ function renderNearby() {
   const ts = (!t
     ? `<p class="note-line">${T('nearby.ts.install')} <a href="https://tailscale.com/download" data-ext>${T('nearby.ts.get')}</a></p>`
     : !t.running
-      ? `<p class="note-line">${T(tailscaleState() === 'login' ? 'away.here.login' : 'nearby.ts.off')}</p>`
+      ? `<p class="note-line">${T({ login: 'away.here.login', approval: 'away.here.approval', starting: 'away.here.starting', checking: 'away.here.checking' }[tailscaleState()] || 'nearby.ts.off')}</p>`
       : peers.length
         ? `<div class="found-list">${peers.map(peerRow).join('')}</div>`
         : all.length
@@ -1844,7 +1844,9 @@ function tailscaleState() {
   const t = S.tailnet;
   if (!t) return 'missing';
   if (t.running) return 'running';
-  return ['NeedsLogin', 'NeedsMachineAuth'].includes(t.state) ? 'login' : 'off';
+  // Tailscale's BackendState: signed out, waiting for the tailnet admin to approve this
+  // device, connecting, still being read, or turned off.
+  return { NeedsLogin: 'login', NeedsMachineAuth: 'approval', Starting: 'starting', NoState: 'checking', '': 'checking' }[t.state || ''] || 'off';
 }
 
 // Copy a guide's text, or select it for copying by hand.
@@ -1872,6 +1874,9 @@ function awayGuideBody() {
   const here = {
     missing: `${T('away.here.missing')} <a href="https://tailscale.com/download" data-ext>${T('nearby.ts.get')}</a>`,
     login: T('away.here.login'),
+    approval: T('away.here.approval'),
+    starting: T('away.here.starting'),
+    checking: T('away.here.checking'),
     off: T('away.here.off'),
     running: T('away.here.running', { name: esc(S.tailnet?.me?.name || '') }),
   }[state];
