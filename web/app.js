@@ -369,6 +369,11 @@ function onMessage(m) {
       S.web = m;
       if (S.page === 'share') render();
       break;
+    case 'web_sessions':
+      if (!S.web) break;
+      S.web = { ...S.web, sessions: m.sessions || [] };
+      if (S.page === 'share') render();
+      break;
     case 'system_theme':
       S.sysDark = !!m.dark;
       applyTheme();
@@ -833,11 +838,25 @@ function webPanel(w) {
           <button class="btn sm subtle" data-act="pin-reset">${I('E72C')}${T('share.web.newPin')}</button></div>
         <span>${MAC ? T('share.web.safety.mac') : T('share.web.safety.pc')}</span>
       </div></div>
+    ${webSessions(info.sessions || [])}
     ${setting('E8D7', T('share.web.restrictDevices'), T('share.web.restrictDevices.desc'), toggle('restrict_devices', w.restrict_devices, 'web'))}
     ${deviceList}
     ${w.restrict_devices ? '' : setting('E8D7', T('share.web.allowEdits'), T('share.web.allowEdits.desc'), toggle('allow_edits', w.allow_edits !== false, 'web'))}
     <div class="setting last">${I('E968')}<div class="txt"><b>${T('share.port')}</b><span>${T('share.web.port.desc')}</span></div>
       <input class="input port" id="web-port" value="${esc(w.port)}" inputmode="numeric" aria-label="${T('share.port')}"></div>`;
+}
+
+// Browsers signed in to the web viewer: what kind, from where, since when, and a way to sign
+// each one (or all) out. (No tokens reach this page.)
+function webSessions(list) {
+  const time = (secs) => secs ? new Date(secs * 1000).toLocaleString(I18N.lang || undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  const rows = list.map((b) => `<li class="web-session" data-web-session="${esc(b.id)}">
+      <div class="txt"><b>${esc(b.agent || T('share.web.sessions.unknownBrowser'))}${b.known ? ` <span class="pill mute">${T('share.web.sessions.known')}</span>` : ''}${b.viewing ? ` <span class="pill ok">${T('share.web.sessions.viewing', { n: b.viewing })}</span>` : ''}${b.expired ? ` <span class="pill mute">${T('share.web.sessions.expired')}</span>` : ''}</b>
+      <span>${esc(b.source || '')} · ${T('share.web.sessions.since', { time: time(b.signed_in) })} · ${T('share.web.sessions.seen', { time: time(b.last_seen) })}</span></div>
+      <button class="btn sm" data-act="web-revoke" data-session="${esc(b.id)}" aria-label="${esc(T('share.web.sessions.revokeOne', { name: b.agent || T('share.web.sessions.unknownBrowser') }))}">${T('share.web.sessions.revoke')}</button></li>`).join('');
+  return `<section class="setting web-sessions" aria-label="${T('share.web.sessions.title')}">${I('E77B')}<div class="txt"><b>${T('share.web.sessions.title')}</b>
+      ${list.length ? `<ul class="web-session-list">${rows}</ul>` : `<span>${T('share.web.sessions.none')}</span>`}</div>
+      ${list.length > 1 ? `<button class="btn sm subtle" data-act="web-revoke-all">${T('share.web.sessions.revokeAll')}</button>` : ''}</section>`;
 }
 
 // One place for everything other devices use: the web viewer (browsers) and this PC's
@@ -2092,6 +2111,11 @@ function act(a, el) {
       const os = el.dataset.os;
       return openEdit(os === 'rdp' ? { kind: 'rdp', os: 'windows' } : { os });
     }
+    case 'web-revoke':
+      send('web_revoke', { session: el.dataset.session });
+      return toast(T('share.web.sessions.revoked'), 'E8D7');
+    case 'web-revoke-all':
+      return confirmDialog(T('share.web.sessions.revokeAll'), T('share.web.sessions.revokeAllText'), T('share.web.sessions.revokeAll'), true, () => { send('web_revoke_all'); toast(T('share.web.sessions.revoked'), 'E8D7'); });
     case 'pin-reset':
       return confirmDialog(T('share.resetPin.title'), T('share.resetPin.text'), T('share.resetPin.ok'), false, () => { S.web = {}; send('web_reset_pin'); toast(T('share.resetPin.done'), 'E72C'); });
   }
