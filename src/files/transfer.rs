@@ -1433,7 +1433,9 @@ mod tests {
                 assert_eq!(saved().bytes, checkpoint.bytes);
                 DownloadStage::discard(&stage.checkpoint);
             } else {
-                assert!(!events.is_empty() && events.iter().filter(|e| e["bytes"].is_number()).all(|e| e["resumed_bytes"].as_u64() == Some(offset) && e["resume_mode"] == "sftp"));
+                let mut progress = events.iter().filter(|e| e["bytes"].is_number()).peekable();
+                assert!(progress.peek().is_some());
+                assert!(progress.all(|e| e["resumed_bytes"].as_u64() == Some(offset) && e["resume_mode"] == "sftp"));
             }
             assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
         }
@@ -1502,7 +1504,8 @@ mod tests {
         copy(&mut cx, &mut src, &mut dst).unwrap();
         assert_eq!(Sha256::digest(fs::read(&to).unwrap()), Sha256::digest(&payload));
         let written: u64 = fs::read_to_string(&log).unwrap().lines().filter_map(|line| {
-            line.split_once("bytes written ")?.1.split_whitespace().next()?.parse::<u64>().ok()
+            let (_, written) = line.strip_prefix("close ")?.rsplit_once(" written ")?;
+            written.trim().parse::<u64>().ok()
         }).sum();
         assert_eq!(written, payload.len() as u64, "retry did not upload the entire file");
         let events = events.lock().unwrap();
