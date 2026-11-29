@@ -762,7 +762,7 @@ function webPanel(w) {
     <button data-act="qr-ts" class="${useTs ? 'on' : ''}" aria-pressed="${useTs}">${T(httpsReady ? 'share.web.qr.tsHttpsTab' : 'share.web.qr.tsHttpTab')}</button>
     <button data-act="qr-lan" class="${useTs ? '' : 'on'}" aria-pressed="${!useTs}">LAN HTTP</button>
     </div>` : '';
-  const tsError = info.tailscale_error;
+  const tsError = httpsReady ? '' : info.tailscale_error;
   const tsState = T(httpsReady ? 'share.web.ts.serving' : tsError ? 'share.web.ts.failed' : 'share.web.ts.stopped');
   const tsBlock = !ts ? '' : `<div class="ts-box">
       <div class="url-row"><code class="url">${esc(ts.url)}</code><span class="pill mute">${T('share.pill.tsAnywhere')}</span></div>
@@ -778,7 +778,7 @@ function webPanel(w) {
         <div class="qr" aria-label="${T('share.web.qr')}">${qr || ''}</div>
         ${qrSwitch}
         ${qr ? `<p class="qr-transport">${qrDescription}</p>` : ''}
-        <p class="qr-serve-status" role="status">${tsState}${tsError ? ` <span class="warn-text">${esc(tsError)}</span>` : ''}</p>
+        ${ts || tsError ? `<p class="qr-serve-status" role="status">${tsState}${tsError ? ` <span class="warn-text">${esc(tsError)}</span>` : ''}</p>` : ''}
       </div>
       <div class="txt">
         <b>${T('share.web.scan')}</b>

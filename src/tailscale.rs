@@ -155,7 +155,9 @@ fn serves_web_viewer(status: &str, port: u16, dns: &str) -> bool {
     let host = format!("{dns}:443");
     let target = format!("http://127.0.0.1:{port}");
     config["TCP"]["443"]["HTTPS"] == true
-        && config["Web"][&host]["Handlers"]["/"]["Proxy"].as_str()
+        && config["Web"].as_object()
+            .and_then(|web| web.iter().find(|(name, _)| name.eq_ignore_ascii_case(&host)))
+            .and_then(|(_, config)| config["Handlers"]["/"]["Proxy"].as_str())
             .is_some_and(|proxy| proxy.trim_end_matches('/') == target)
 }
 
@@ -191,6 +193,7 @@ mod tests {
         });
         let ready = |status: &serde_json::Value| super::serves_web_viewer(&status.to_string(), 8780, "pc.example.ts.net");
         assert!(ready(&status));
+        assert!(super::serves_web_viewer(&status.to_string(), 8780, "PC.Example.TS.net"));
         assert!(!super::serves_web_viewer(&status.to_string(), 878, "pc.example.ts.net"));
         assert!(!super::serves_web_viewer(&status.to_string(), 8780, "other.example.ts.net"));
         status["TCP"]["443"] = serde_json::json!({"TCPForward": "127.0.0.1:8780"});

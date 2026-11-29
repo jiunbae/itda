@@ -126,13 +126,17 @@ try {
   const transport = () => home.locator(".qr-transport").innerText();
   const status = () => home.locator(".qr-serve-status").innerText();
   await report(null);
+  assert(await home.locator(".qr-serve-status").count() === 0, "LAN-only sharing should hide Tailscale status");
   assert(await shownQr() === "lan" && /Same Wi-Fi only.*not encrypted/.test(await transport()), "LAN-only sharing is not clearly labeled");
   await report(ts);
   assert(await shownQr() === "lan" && /HTTPS is stopped/.test(await status()), "stopped Serve should leave the LAN QR available");
   await report(ts, "Fixture Serve failure");
   assert(await shownQr() === "lan" && /HTTPS failed.*Fixture Serve failure/.test(await status()), "Serve failure is missing beside the LAN QR");
+  await report(null, "Fixture Serve failure");
+  assert(/HTTPS failed.*Fixture Serve failure/.test(await status()), "Serve failure disappeared when Tailscale went offline");
   const ready = { ...ts, serving: true, url: "https://pc.example.ts.net/", qr: httpsQr };
-  await report(ready);
+  await report(ready, "Fixture Serve failure");
+  assert(!(await status()).includes("Fixture Serve failure"), "ready Serve still shows a stale failure");
   assert(await shownQr() === "https" && /HTTPS is ready/.test(await status()) && /encrypted/.test(await transport()), "ready Serve did not make HTTPS the first QR");
   assert(await home.locator(".web-panel .url").first().innerText() === ready.url, "HTTPS address should appear first");
   await home.getByRole("button", { name: "LAN HTTP", exact: true }).click();
