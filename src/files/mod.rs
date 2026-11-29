@@ -119,6 +119,9 @@ struct Connection {
     options: Options,
     /// The remote is Windows: names it can't store are refused before anything is written.
     windows: bool,
+    /// Signed in with a password typed for this connection only (not saved): it serves this
+    /// window, and a copied selection doesn't keep it for later SFTP sessions elsewhere.
+    one_time: bool,
 }
 /// One connection's previews: the idle session kept between them, and the preview working
 /// now with its selection's number. Starting, finishing and stopping all change both under one
@@ -501,6 +504,14 @@ fn local_list(p: &str) -> io::Result<Vec<Entry>> {
 fn get(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").into()
 }
+/// The device's own password, typed in its editor and not saved, for its first file
+/// connection: only for a files-only device whose files follow the device's own address,
+/// port and login. A separate file host, port or account never gets it.
+fn one_time_device_password(h: &Host, v: &Value) -> Option<String> {
+    let o = &h.files;
+    let follows = h.is_files() && o.host.is_empty() && o.port == 0 && o.account.is_empty() && o.user.is_empty() && h.account.is_empty();
+    v["device_password"].as_str().filter(|p| follows && !p.is_empty()).map(str::to_string)
+}
 pub fn password_key(h: &Host) -> String {
     if h.files.account.is_empty() {
         format!("files-{}", h.id)
@@ -597,7 +608,8 @@ pub fn remember_clipboard_source(clip: &Value) {
     let mut kept = CLIPBOARD_SOURCE.lock().unwrap();
     if let Some((cid, key)) = candidate {
         if kept.as_ref().is_some_and(|k| k.cid == cid && k.key == key) { return; }
-        *kept = connection(&key).ok().map(|connection| ClipboardSource { cid, key, connection });
+        // A one-time password stays with its window: pasting after that asks for a sign-in again.
+        *kept = connection(&key).ok().filter(|c| !c.one_time).map(|connection| ClipboardSource { cid, key, connection });
     } else { *kept = None; }
 }
 fn transfer_source(key: &str, clipboard: Option<&str>, drag_token: Option<&str>) -> io::Result<Arc<Connection>> {
@@ -610,7 +622,17 @@ fn transfer_source(key: &str, clipboard: Option<&str>, drag_token: Option<&str>)
             return Ok(kept.connection.clone());
         }
     }
-    connection(key)
+    lendable(key)
+}
+/// Another page's open connection, for a new transfer or export from it. A closed window's
+/// connection signed in with a one-time password may still be registered for the transfers it
+/// already accepted; it is never lent to new ones (they would reuse that password).
+fn lendable(key: &str) -> io::Result<Arc<Connection>> {
+    let c = connection(key)?;
+    if c.one_time && retired().lock().unwrap().contains(key) {
+        return Err(error(tr!("fx.transfer.sourceClosed")));
+    }
+    Ok(c)
 }
 
 /// Isolate browsing, cancellation and transfer jobs for each file-browser page.
@@ -638,7 +660,11 @@ pub(super) fn cleanup_retired(key: &str) {
         disconnect(key); retired.remove(key);
     }
 }
+/// A page let this connection go (its window closed, or its last tab there moved on): drags
+/// from it stop lending a one-time-password connection, even while jobs keep it alive.
 fn retire(key: String) {
+    #[cfg(any(target_os = "macos", windows))]
+    drag::revoke_one_time(|k| k == key);
     retired().lock().unwrap().insert(key.clone()); cleanup_retired(&key);
 }
 pub fn release_page(page: &str) {
@@ -648,6 +674,8 @@ pub fn release_page(page: &str) {
     // Its transfers keep running, now the app's (shown and cancellable from any Itda page).
     background::adopt(page);
     let suffix = format!("\x1f{page}");
+    #[cfg(any(target_os = "macos", windows))]
+    drag::revoke_one_time(|key| key.ends_with(&suffix));
     let mut keys: Vec<String> = connections().lock().unwrap().keys().chain(connecting().lock().unwrap().keys()).filter(|key| key.ends_with(&suffix)).cloned().collect();
     keys.extend(jobs().lock().unwrap().values().filter(|(key,_)| key.ends_with(&suffix)).map(|(key,_)| key.clone()));
     keys.sort(); keys.dedup(); for key in keys { retire(key); }
@@ -655,6 +683,10 @@ pub fn release_page(page: &str) {
 pub fn disconnect(id: &str) {
     preview::revoke_connection(id);
     preview_cache::invalidate(id);
+    // Every "this connection is gone" path ends here (or in `retire`): a one-time-password
+    // connection is no longer lent through a pending drag, for one page or a whole device.
+    #[cfg(any(target_os = "macos", windows))]
+    drag::revoke_one_time(|key| key == id || key.strip_prefix(id).is_some_and(|rest| rest.starts_with('\x1f')));
     if !id.contains('\x1f') {
         let prefix = format!("{id}\x1f");
         // The device itself is going (deleted, or its files disconnected): a copied selection
@@ -756,7 +788,11 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
     }
     let emit: Emit = Arc::new(move |mut m| { m["window"] = window.clone(); emit(m); });
     if op == "release" { retire(key); return; }
-    if op == "connect" { retired().lock().unwrap().remove(&key); }
+    // A connection this page had let go stays registered only for the jobs still running on
+    // it. One signed in with a one-time password is not revived by opening the page again:
+    // those jobs keep their own reference, and this connect signs in afresh.
+    let stale_one_time = op == "connect" && retired().lock().unwrap().remove(&key)
+        && connection(&key).is_ok_and(|c| c.one_time);
     if op == "cancel" {
         if let Some((owner, c)) = jobs().lock().unwrap().get(&get(&v, "job")) {
             if owner == &key { c.stop(); }
@@ -775,7 +811,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
         let result = (|| -> io::Result<Value> {
             match op.as_str() {
                 "connect" => {
-                    if v["reuse"] == true {
+                    if v["reuse"] == true && !stale_one_time {
                         if let Ok(c) = connection(&key) {
                             if c.options == host.files && c.control.check().is_ok() {
                                 let entries = c.browse.lock().unwrap().list(&c.home)?;
@@ -786,20 +822,20 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                             }
                         }
                     }
-                    disconnect(&key);
+                    if stale_one_time {
+                        // Let it go without stopping its jobs; it closes when they finish.
+                        connections().lock().unwrap().remove(&key);
+                    } else {
+                        disconnect(&key);
+                    }
                     let control = Arc::new(Control::default());
                     connecting()
                         .lock()
                         .unwrap()
                         .insert(key.clone(), control.clone());
-                    let c = cfg(
-                        &host,
-                        &login,
-                        v["password"]
-                            .as_str()
-                            .filter(|p| !p.is_empty())
-                            .map(str::to_string),
-                    )?;
+                    let typed = v["password"].as_str().filter(|p| !p.is_empty()).map(str::to_string);
+                    let one_time = (typed.is_some() && v["save_password"] != true) || (typed.is_none() && one_time_device_password(&host, &v).is_some());
+                    let c = cfg(&host, &login, typed.or_else(|| one_time_device_password(&host, &v)))?;
                     let address = if host.files.host.is_empty() { &host.host } else { &host.files.host };
                     let prompt = (!v["seq"].is_null()).then_some(|challenge| {
                         emit(json!({"type":"files_ssh_challenge","id":id,"seq":v["seq"],"challenge":challenge}));
@@ -832,6 +868,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                             windows: host.os == "windows" || windows_root(&root),
                             home: root.clone(),
                             options: host.files.clone(),
+                            one_time,
                         }),
                     );
                     drop(sessions);
@@ -1720,6 +1757,221 @@ mod tests {
         assert!(defaults.account.is_empty());
     }
     #[test]
+    fn a_one_time_device_password_only_reaches_the_devices_own_login() {
+        let v = json!({"device_password": "typed"});
+        let mut h = Host { id: "nas".into(), host: "nas.local:2222".into(), kind: "files".into(), os: "linux".into(), ..Default::default() };
+        assert_eq!(super::one_time_device_password(&h, &v).as_deref(), Some("typed"));
+        assert_eq!(super::one_time_device_password(&h, &json!({"device_password": ""})), None);
+        // Files with a host, port or account of their own are another login: never sent there.
+        for change in [
+            (|h: &mut Host| h.files.host = "backup.example".into()) as fn(&mut Host),
+            |h| h.files.port = 2200,
+            |h| h.files.user = "root".into(),
+            |h| h.files.account = "acct".into(),
+            |h| h.account = "shared".into(),
+            |h| h.kind.clear(),
+        ] {
+            let mut other = h.clone();
+            change(&mut other);
+            assert_eq!(super::one_time_device_password(&other, &v), None, "{:?}", (&other.files.host, other.files.port, &other.files.user, &other.files.account, &other.account, &other.kind));
+        }
+        h.files.method = "sftp".into();
+        assert!(super::one_time_device_password(&h, &v).is_some());
+    }
+    /// A copied selection from a window signed in with a one-time password doesn't keep that
+    /// connection (and its password) for SFTP sessions after the window closes.
+    #[test]
+    fn a_one_time_password_is_not_lent_to_the_clipboard() {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(std::path::PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return; }
+        let control = Arc::new(Control::default());
+        let open = || { use std::process::Stdio; Sftp::start(std::process::Command::new(&server).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap(), &control).unwrap() };
+        let cfg = SshCfg { host: "nas.local".into(), port: 22, user: "pi".into(), pass: "typed".into(), vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() };
+        let id = format!("test-{}", crate::store::new_id());
+        for (one_time, page) in [(true, "page-a"), (false, "page-b")] {
+            let key = super::scoped_id(&id, &json!(page));
+            super::connections().lock().unwrap().insert(key.clone(), Arc::new(Connection {
+                cfg: cfg.clone(), browse: Mutex::new(open()), previews: PreviewSlot::default(), control: control.clone(),
+                home: "/".into(), options: Options::default(), windows: false, one_time,
+            }));
+            let cid = format!("cid-{page}");
+            super::remember_clipboard_source(&json!({"side": "remote", "cid": cid, "host": id, "window": page}));
+            let kept = super::CLIPBOARD_SOURCE.lock().unwrap().as_ref().is_some_and(|k| k.cid == cid);
+            assert_eq!(kept, !one_time, "one_time={one_time}");
+            super::connections().lock().unwrap().remove(&key);
+        }
+        super::disconnect(&id);
+        assert!(super::CLIPBOARD_SOURCE.lock().unwrap().as_ref().is_none_or(|k| !k.key.starts_with(&id)));
+    }
+    /// A window signed in with a one-time password closes while one of its transfers still runs:
+    /// its connection stays registered for that transfer, but a new paste or export from it
+    /// gets no connection (and so never reuses the password). A saved-password one still lends.
+    #[test]
+    fn a_closed_windows_one_time_connection_is_not_lent_to_new_transfers() {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(std::path::PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return; }
+        let open = |control: &Control| { use std::process::Stdio; Sftp::start(std::process::Command::new(&server).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap(), control).unwrap() };
+        let cfg = SshCfg { host: "nas.local".into(), port: 22, user: "pi".into(), pass: "typed".into(), vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() };
+        let id = format!("test-{}", crate::store::new_id());
+        for one_time in [true, false] {
+            let page = crate::store::new_id();
+            let key = super::scoped_id(&id, &json!(page));
+            let control = Arc::new(Control::default());
+            super::connections().lock().unwrap().insert(key.clone(), Arc::new(Connection {
+                cfg: cfg.clone(), browse: Mutex::new(open(&control)), previews: PreviewSlot::default(), control: control.clone(),
+                home: "/".into(), options: Options::default(), windows: false, one_time,
+            }));
+            // A transfer it accepted holds the connection, then its window closes.
+            let job = crate::store::new_id();
+            let running = Arc::new(Control::default());
+            super::jobs().lock().unwrap().insert(job.clone(), (key.clone(), running.clone()));
+            let accepted = super::transfer_source(&key, None, None).unwrap();
+            super::release_page(&page);
+            assert!(super::retired().lock().unwrap().contains(&key) && super::connection(&key).is_ok(), "the running transfer lost its connection");
+            assert!(running.check().is_ok() && accepted.cfg.pass == "typed");
+            // A new paste from the closed window (nothing kept on the clipboard for it).
+            let lent = super::transfer_source(&key, Some("no-such-clip"), None);
+            assert_eq!(lent.is_ok(), !one_time, "one_time={one_time}: a closed window's connection lent to a new transfer");
+            super::jobs().lock().unwrap().remove(&job);
+            super::cleanup_retired(&key);
+            assert!(super::connection(&key).is_err());
+        }
+    }
+    /// A test connection over a local sftp-server (None when there is none here).
+    fn test_connection(one_time: bool, cfg: SshCfg) -> Option<Arc<Connection>> {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(std::path::PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return None; }
+        let control = Arc::new(Control::default());
+        use std::process::Stdio;
+        let browse = Sftp::start(std::process::Command::new(&server).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap(), &control).unwrap();
+        Some(Arc::new(Connection { cfg, browse: Mutex::new(browse), previews: PreviewSlot::default(), control, home: "/".into(), options: Options::default(), windows: false, one_time }))
+    }
+    fn test_cfg(host: &str, port: u16) -> SshCfg {
+        SshCfg { host: host.into(), port, user: "pi".into(), pass: "typed".into(), vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() }
+    }
+    /// A drop from a window signed in with a one-time password waits for its confirmation; the
+    /// window closes; the person confirms. The drag no longer lends that connection.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn closing_the_source_window_revokes_a_one_time_drag_lease() {
+        let id = format!("test-{}", crate::store::new_id());
+        for one_time in [true, false] {
+            let page = crate::store::new_id();
+            let key = super::scoped_id(&id, &json!(page));
+            let Some(c) = test_connection(one_time, test_cfg("nas.local", 22)) else { return };
+            super::connections().lock().unwrap().insert(key.clone(), c);
+            let v = json!({"id": id, "window": page, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+            let token = super::drag::begin(&v, &super::export::selection(&v).unwrap()).unwrap();
+            assert!(super::drag::accept(&token).is_some());
+            // A job accepted before the window closed holds its own reference.
+            let accepted = super::transfer_source(&key, None, Some(&token)).unwrap();
+            super::release_page(&page);
+            assert_eq!(accepted.cfg.pass, "typed");
+            let lent = super::transfer_source(&key, None, Some(&token));
+            assert_eq!(lent.is_ok(), !one_time, "one_time={one_time}: a closed window's drag lent its connection");
+            super::drag::release(&token);
+        }
+    }
+    /// The source device's last tab in a window that keeps other tabs closes ("release":
+    /// `retire` for that page's key), then its connection goes (`disconnect` of that key). A
+    /// drop still waiting for its confirmation elsewhere gets nothing lent either way.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn closing_the_source_tab_revokes_a_one_time_drag_lease() {
+        let id = format!("test-{}", crate::store::new_id());
+        for (one_time, with_job) in [(true, true), (true, false), (false, true)] {
+            let page = crate::store::new_id();
+            let key = super::scoped_id(&id, &json!(page));
+            let Some(c) = test_connection(one_time, test_cfg("nas.local", 22)) else { return };
+            super::connections().lock().unwrap().insert(key.clone(), c);
+            let v = json!({"id": id, "window": page, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+            let token = super::drag::begin(&v, &super::export::selection(&v).unwrap()).unwrap();
+            assert!(super::drag::accept(&token).is_some());
+            let accepted = super::transfer_source(&key, None, Some(&token)).unwrap();
+            // A running job keeps the page's connection registered after the tab closes.
+            let job = crate::store::new_id();
+            if with_job { super::jobs().lock().unwrap().insert(job.clone(), (key.clone(), Arc::new(Control::default()))); }
+            super::retire(key.clone());
+            assert_eq!(super::connection(&key).is_ok(), with_job);
+            assert_eq!(accepted.cfg.pass, "typed", "an accepted job lost its connection");
+            let lent = super::transfer_source(&key, None, Some(&token));
+            assert_eq!(lent.is_ok(), !one_time, "one_time={one_time} with_job={with_job}: the closed tab's drag lent its connection");
+            super::jobs().lock().unwrap().remove(&job);
+            super::cleanup_retired(&key);
+            super::drag::release(&token);
+        }
+        // A page-scoped disconnect alone (a reconnect of that tab) revokes it too.
+        let page = crate::store::new_id();
+        let key = super::scoped_id(&id, &json!(page));
+        let Some(c) = test_connection(true, test_cfg("nas.local", 22)) else { return };
+        super::connections().lock().unwrap().insert(key.clone(), c);
+        let v = json!({"id": id, "window": page, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+        let token = super::drag::begin(&v, &super::export::selection(&v).unwrap()).unwrap();
+        assert!(super::drag::accept(&token).is_some());
+        super::disconnect(&key);
+        assert!(super::transfer_source(&key, None, Some(&token)).is_err(), "a disconnected tab's drag lent its connection");
+        super::drag::release(&token);
+    }
+    /// A one-time-password connection kept only by a running download after its last tab
+    /// closed is not revived by opening that page again: the new connect signs in afresh,
+    /// the download keeps its own reference, and nothing of the old one is left registered.
+    #[test]
+    fn reopening_a_page_does_not_revive_its_retired_one_time_connection() {
+        if crate::tunnel::ssh_exe().is_none() { return; }
+        let id = format!("test-{}", crate::store::new_id());
+        let page = crate::store::new_id();
+        let key = super::scoped_id(&id, &json!(page));
+        // Nothing listens on port 1: a fresh sign-in fails at once; only a revival succeeds.
+        let options: Options = serde_json::from_value(json!({"method": "sftp", "host": "127.0.0.1", "port": 1, "user": "pi"})).unwrap();
+        let Some(c) = test_connection(true, test_cfg("127.0.0.1", 1)) else { return };
+        let c = Arc::new(Connection { options: options.clone(), ..Arc::try_unwrap(c).ok().unwrap() });
+        super::connections().lock().unwrap().insert(key.clone(), c);
+        // A download running on it holds the connection; then the tab closes.
+        let download = super::connection(&key).unwrap();
+        let job = crate::store::new_id();
+        let running = Arc::new(Control::default());
+        super::jobs().lock().unwrap().insert(job.clone(), (key.clone(), running.clone()));
+        super::retire(key.clone());
+        assert!(super::connection(&key).is_ok());
+        // The same window opens that device again.
+        let host = Host { id: id.clone(), host: "127.0.0.1".into(), os: "linux".into(), files: options, ..Default::default() };
+        let (send, receive) = std::sync::mpsc::channel();
+        let send = Mutex::new(send);
+        super::dispatch(json!({"op": "connect", "window": page, "reuse": true}), host, Login::default(),
+            Arc::new(move |m| { if m["op"] == "connect" { let _ = send.lock().unwrap().send(m); } }));
+        let result = receive.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(result["ok"], false, "the retired one-time connection was revived: {result}");
+        assert!(super::connection(&key).is_err(), "the old connection is still registered");
+        // The download is unaffected and still has its session.
+        assert!(running.check().is_ok());
+        assert!(download.browse.lock().unwrap().list("/").is_ok());
+        super::jobs().lock().unwrap().remove(&job);
+        super::cleanup_retired(&key);
+        assert!(super::connection(&key).is_err() && !super::retired().lock().unwrap().contains(&key));
+    }
+    /// A Finder export accepted while its window was open keeps the source it took, even when
+    /// the window closes while the export waits for a slot (here: before it runs).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_accepted_one_time_export_keeps_its_source_after_the_window_closes() {
+        if crate::tunnel::ssh_exe().is_none() { return; }
+        let id = format!("test-{}", crate::store::new_id());
+        let page = crate::store::new_id();
+        let key = super::scoped_id(&id, &json!(page));
+        // Nothing listens on port 1: the export gets as far as signing in, and fails there.
+        let Some(c) = test_connection(true, test_cfg("127.0.0.1", 1)) else { return };
+        super::connections().lock().unwrap().insert(key.clone(), c);
+        let v = json!({"id": key, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+        let files = super::export::selection(&v).unwrap();
+        let held = Some(super::lendable(&key).unwrap());
+        super::release_page(&page);
+        assert!(super::lendable(&key).is_err(), "the closed window's connection is still lendable");
+        let target = std::env::temp_dir().join(format!("itda-export-{}", crate::store::new_id()));
+        let e = super::transfer::export_held(held, &files, &[target.clone()], Arc::new(|_| {})).unwrap_err().to_string();
+        assert!(e != tr!("fx.transfer.sourceClosed") && e != tr!("fx.openFirst"), "the accepted export looked its source up again: {e}");
+        assert!(!target.exists());
+    }
+    #[test]
     fn a_linux_screens_vnc_password_is_not_sent_over_ssh() {
         let login = Login { user: "pi".into(), pass: Some("device-pass".into()), ..Default::default() };
         let id = format!("test-{}", crate::store::new_id());
@@ -1729,6 +1981,20 @@ mod tests {
         host.kind = "files".into();
         let c = cfg(&host, &login, None).unwrap();
         assert_eq!((c.pass.as_str(), c.port), ("device-pass", 5901));
+        // A password typed for this connection (not saved) comes first.
+        assert_eq!(cfg(&host, &login, Some("typed".into())).unwrap().pass, "typed");
+        // An unbracketed IPv6 address stays whole, on the SSH port; a bracketed one keeps its port.
+        host.host = "2001:db8::1".into();
+        let c = cfg(&host, &login, None).unwrap();
+        assert_eq!((c.host.as_str(), c.port), ("2001:db8::1", 22));
+        host.host = "[2001:db8::1]:2222".into();
+        let c = cfg(&host, &login, None).unwrap();
+        assert_eq!((c.host.as_str(), c.port), ("2001:db8::1", 2222));
+        // An explicit files port wins over the address's.
+        host.files.port = 2022;
+        assert_eq!(cfg(&host, &login, None).unwrap().port, 2022);
+        host.files.port = 0;
+        host.host = "pi.local:5901".into();
         // A Mac's own password is its account's.
         host.kind.clear();
         host.os = "mac".into();

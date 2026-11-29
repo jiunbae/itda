@@ -431,6 +431,14 @@ impl Context {
 pub(super) fn export_batch(files: &[super::export::File], targets: &[PathBuf], emit: Emit) -> io::Result<()> {
     let file=files.first().ok_or_else(||error(tr!("fx.chooseFile")))?;
     if files.len()!=targets.len() || files.iter().any(|f|f.id!=file.id||f.remote!=file.remote){return Err(error(tr!("fx.transfer.copyPlace")));}
+    // Take the source before the export queues, as a cross-device copy does: closing its
+    // window while this waits for a slot must not fail an export already accepted.
+    let held=if file.remote { Some(super::lendable(&file.id)?) } else { None };
+    export_held(held, files, targets, emit)
+}
+#[cfg(target_os = "macos")]
+pub(super) fn export_held(held: Option<Arc<Connection>>, files: &[super::export::File], targets: &[PathBuf], emit: Emit) -> io::Result<()> {
+    let file=files.first().ok_or_else(||error(tr!("fx.chooseFile")))?;
     let control=Arc::new(Control::default());
     // A Finder promise's write: its queue counts it (and keeps counting after this job).
     control.promise.store(super::PROMISE_WRITE.with(|p| p.get()), Ordering::Relaxed);
@@ -439,7 +447,7 @@ pub(super) fn export_batch(files: &[super::export::File], targets: &[PathBuf], e
     emit(json!({"type":"files_job","id":file.id,"job":job,"state":"queued","kind":"export","file":file.name}));
     let result: io::Result<()>=(|| {
         let _slot=slot(&control)?;
-        let mut src=if file.remote { Endpoint::new(Some(&*connection(&file.id)?),&control)? } else { Endpoint{sftp:None,cfg:None} };
+        let mut src=Endpoint::new(held.as_deref(),&control)?;
         let mut dst=Endpoint{sftp:None,cfg:None};
         let mut cx=Context{control:control.clone(),emit:emit.clone(),id:file.id.clone(),job:job.clone(),
             policy:"exclusive".into(),moving:false,modes:true,same_fs:false,target_windows:false,normalizing_tree:false,done:0,last:Instant::now()-Duration::from_secs(1)};

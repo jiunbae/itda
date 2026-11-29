@@ -1060,6 +1060,20 @@ mod tests {
         assert_eq!(h.probe_addr(&h.at_lan().host), "192.168.0.30:2222");
         h.files.port = 2022;
         assert_eq!(h.files_port(), 2022);
+        // Precedence: the files' own port, the address's, the SSH setting's, then 22.
+        h.files.port = 0;
+        assert_eq!(h.files_port(), 2222, "a port written with the address was lost");
+        h.host = "nas.local".into();
+        assert_eq!(h.files_port(), 2200);
+        h.ssh.port = 0;
+        assert_eq!(h.files_port(), 22);
+        // An unbracketed IPv6 address has no port; a bracketed one keeps it.
+        for (addr, port) in [("2001:db8::1", 22), ("2001:db8:1::0", 22), ("fe80::", 22), ("[2001:db8::1]:2222", 2222), ("[2001:db8::1]", 22)] {
+            h.host = addr.into();
+            assert_eq!(h.files_port(), port, "{addr}");
+        }
+        h.host = "nas.local:2222".into();
+        h.files.port = 2022;
         // Not a Mac: never routed through high-performance sharing.
         assert!(h.hp_route(std::slice::from_ref(&h)).is_none());
         // Kept as written by versions that don't know it.

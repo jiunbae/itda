@@ -55,7 +55,7 @@ impl Remote {
     /// The drag's source: the open file connection of `files[0].id`.
     pub fn of(files: &[export::File]) -> io::Result<Arc<Remote>> {
         let first = files.first().ok_or_else(|| error(tr!("fx.chooseFile")))?;
-        let cfg = connection(&first.id)?.cfg.clone();
+        let cfg = super::lendable(&first.id)?.cfg.clone();
         let remote = Self::new(Box::new(move |c| Sftp::connect(&cfg, c)));
         // Admitted and registered in one step: a quit that closed admissions counts it, or
         // it doesn't start.

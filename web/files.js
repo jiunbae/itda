@@ -692,13 +692,34 @@
     if (devices.length === 1) launch(devices[0]);
     else document.querySelector('.files-home [data-device]')?.focus();
   }
+  // `host[:port]` → [host, port], as `split_host` in src/tunnel.rs: brackets keep an IPv6
+  // address whole, and an unbracketed one (more than one colon) carries no port.
+  // A port that isn't one (out of range, not a number) counts as none, as it does there.
+  function splitAddress(address) {
+    const s = (address || "").trim();
+    const port = (p) => (p != null && /^\+?\d+$/.test(p) && +p < 65536 ? +p : 0);
+    const bracketed = s.match(/^\[([^\]]*)\](.*)$/);
+    if (bracketed) return [bracketed[1], bracketed[2].startsWith(":") ? port(bracketed[2].slice(1)) : 0];
+    const i = s.lastIndexOf(":");
+    if (i < 0 || s.slice(0, i).includes(":")) return [s, 0];
+    return [s.slice(0, i), port(s.slice(i + 1))];
+  }
+  // The SSH port a device's files use when none is set for them (src/store.rs files_port and
+  // src/files/mod.rs cfg): a files-only device's address port, else its SSH one, else 22.
+  function defaultFilesPort(h) {
+    const written = h.kind === "files" ? splitAddress(h.host)[1] : 0;
+    return written || h.ssh?.port || 22;
+  }
   function startFileConnect(payload) {
     const attempt = { ...payload, seq: ++sequence };
     setup.connectSeq = attempt.seq;
     call("connect", attempt);
   }
 
-  function open(h, reuse = false) {
+  // `password`: the device's own, typed in its editor but not saved. It goes with this first
+  // automatic connection only, and only when the files sign in as the device does (the app
+  // checks that again); a failed attempt or a separate file login asks for one in the form.
+  function open(h, reuse = false, password = "") {
     if (!h) return;
     if (host && host.id !== h.id) {
       if (layer) {
@@ -720,7 +741,8 @@
       setup.querySelector("[data-connect]").disabled = true;
       setup.classList.add("is-connecting");
       setup.querySelector("[data-close]").focus();
-      startFileConnect({ options: { ...f, method: f.method || "auto" }, reuse: true });
+      const own = password && h.kind === "files" && !f.host && !f.port && !f.user && !f.account && !h.account;
+      startFileConnect({ options: { ...f, method: f.method || "auto" }, reuse: true, ...(own ? { device_password: password } : {}) });
     }
   }
   function showSetup(error = "") {
@@ -732,12 +754,15 @@
     setup.className = "files-prompt";
     setup.style.cssText =
       "position:fixed;inset:0;z-index:3700;background:#0004;display:flex;align-items:center;justify-content:center";
-    const address = f.host || host.host.replace(/:\d+$/, "");
+    // Shown as the device's own address and port until the files get their own.
+    const [deviceAddress] = splitAddress(host.host);
+    const address = f.host || deviceAddress;
+    const shownPort = f.port || defaultFilesPort(host);
     setup.innerHTML = `<div class="dialog files-setup"><div class="body"><h2>${icon(true)} ${T("files.setup.title", { name: esc(label(host)) })}</h2><p class="lead">${T("files.setup.lead")}</p>
       <div class="field"><label>${T("files.setup.account")}</label><select class="input" name="account"><option value="">${T("files.setup.deviceAccount")}${host.login_user ? ` · ${esc(host.login_user)}` : ""}</option>${S.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.user)} · ${esc(a.user)}</option>`).join("")}<option value="custom">${T("files.setup.custom")}</option></select></div>
       <div class="field files-custom" style="margin-top:12px"><label>${T("files.setup.user")}</label><input class="input" name="user" value="${esc(f.user || "")}" autocomplete="username"></div>
       <details class="files-password"><summary>${T("files.setup.password")}</summary><div class="field"><label>${T("files.setup.passwordLabel")}</label><input class="input" name="password" type="password" autocomplete="current-password" placeholder="${T("files.setup.passwordPh")}"></div><label class="check"><input name="save_password" type="checkbox" checked>${MAC ? T("files.setup.savePassword.mac") : T("files.setup.savePassword.win")}</label></details>
-      <details class="files-advanced"><summary>${T("files.connectionSettings")}</summary><div class="field"><label>${T("files.setup.method")}</label><select class="input" name="method"><option value="auto">${T("files.setup.auto")}</option><option value="sftp">SSH / SFTP</option><option value="smb">${T("files.setup.smb", { app: nativeName() })}</option></select></div><div class="row"><div class="field" style="flex:1"><label>${T("files.setup.host")}</label><input class="input" name="host" value="${esc(address)}"></div><div class="field" style="width:90px"><label>${T("share.port")}</label><input class="input" name="port" type="number" min="1" max="65535" value="${f.port || host.ssh?.port || 22}"></div></div><div class="field"><label>${T("files.setup.path")}</label><input class="input" name="path" value="${esc(f.path || "")}" placeholder="${T("files.setup.pathPh")}"></div><div class="field"><label>${T("files.setup.share")}</label><input class="input" name="share" value="${esc(f.share || "")}" placeholder="${T("files.setup.sharePh")}"></div><p class="hint">${T("files.setup.autoHint", { app: nativeName() })}</p></details>
+      <details class="files-advanced"><summary>${T("files.connectionSettings")}</summary><div class="field"><label>${T("files.setup.method")}</label><select class="input" name="method"><option value="auto">${T("files.setup.auto")}</option><option value="sftp">SSH / SFTP</option><option value="smb">${T("files.setup.smb", { app: nativeName() })}</option></select></div><div class="row"><div class="field" style="flex:1"><label>${T("files.setup.host")}</label><input class="input" name="host" value="${esc(address)}"></div><div class="field" style="width:90px"><label>${T("share.port")}</label><input class="input" name="port" type="number" min="1" max="65535" value="${shownPort}"></div></div><div class="field"><label>${T("files.setup.path")}</label><input class="input" name="path" value="${esc(f.path || "")}" placeholder="${T("files.setup.pathPh")}"></div><div class="field"><label>${T("files.setup.share")}</label><input class="input" name="share" value="${esc(f.share || "")}" placeholder="${T("files.setup.sharePh")}"></div><p class="hint">${T("files.setup.autoHint", { app: nativeName() })}</p></details>
       <p class="hint">${T("files.setup.hint")}</p><div class="files-dialog-error" role="alert">${esc(error)}</div></div><div class="foot"><button class="btn" data-close>${T("common.cancel")}</button><button class="btn primary" data-connect>${T("files.openFiles")}</button></div></div>`;
     document.body.append(setup);
     const progress = document.createElement("div");
@@ -792,8 +817,10 @@
       host.files = {
         method: value("method"),
         account: value("account"),
-        host: value("host"),
-        port,
+        // Left as shown, the address and port keep following the device's (so a port written
+        // with its address still counts); only a change becomes the files' own.
+        host: !f.host && value("host") === deviceAddress ? "" : value("host"),
+        port: !f.port && port === shownPort ? 0 : port,
         user: value("account") === "custom" ? value("user") : "",
         path: value("path"),
         share: value("share"),
@@ -833,14 +860,14 @@
     pendingFolder = window.ITDA_FILE_PATH || null;
     open(h, true);
   }
-  function launch(h, newWindow = false, path = null) {
+  function launch(h, newWindow = false, path = null, password = "") {
     if (!h) return;
     if (newWindow) return send("files_window", { id: h.id, new: true, path: path || (host?.id === h.id && layer && !networkMode && active === "remote" ? panes.remote.path : null) });
     if (host?.id === h.id && layer) {
       active = "remote"; networkMode = false; if (path) nav("remote", path); else renderPanes(); return;
     }
     pendingFolder = path;
-    open(h, true);
+    open(h, true, password);
   }
   // A connection opened inside an existing window fills the current tab only.
   function adopt(data) {

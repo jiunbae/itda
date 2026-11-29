@@ -76,6 +76,16 @@ pub fn finish(token: &str) -> bool {
 pub fn release(token: &str) {
     leases().lock().unwrap().remove(token);
 }
+/// The source page (or device) of these drags went: a one-time-password connection a drag
+/// still lends is dropped, so approving that drop later asks for the drag again. Jobs already
+/// accepted keep the connection they hold; saved-password connections are kept as before.
+pub(super) fn revoke_one_time(gone: impl Fn(&str) -> bool) {
+    for lease in leases().lock().unwrap().values_mut() {
+        if gone(&lease.key) && lease.source.as_ref().is_some_and(|c| c.one_time) {
+            lease.source = None;
+        }
+    }
+}
 pub(super) fn source(key: &str, token: &str) -> Option<Arc<Connection>> {
     let mut table = leases().lock().unwrap();
     prune(&mut table);
