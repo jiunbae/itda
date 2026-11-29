@@ -267,20 +267,7 @@ try {
   assert(stored.status === 0 && stored.stdout.split(/\s+/)[1] === fingerprint("server"), "known_hosts did not record the approved key");
   await page.close();
 
-  serverLog = await startServer("replacement");
-  const changed = await browser.newPage();
-  await changed.goto(`http://127.0.0.1:${appPort}/`);
-  await changed.locator('.card[data-id="files-fixture"]').waitFor();
-  await changed.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
-  await changed.locator('[data-key="error"] [data-x="trust"]').waitFor();
-  await changed.locator('[data-key="error"] [data-x="close"]').click();
-  await askForFiles(changed);
-  await changed.locator(".files-dialog-error").filter({ hasText: "호스트 키가 바뀌었습니다" }).waitFor();
-  assert(await changed.locator(".ssh-fingerprint").count() === 0, "A changed host key was offered as new");
-  assert(fs.readFileSync(keyFile, "utf8") === known && !serverLog().includes("Accepted publickey"), "A changed host key altered trust or signed in");
-  await changed.close();
   // Keep the trusted server identity, but authorize a different login key.
-  serverLog = await startServer("server");
   const goodKey = fs.readFileSync(authorized);
   fs.copyFileSync(path.join(root, "replacement.pub"), authorized);
   try {
@@ -297,6 +284,19 @@ try {
   } finally {
     fs.writeFileSync(authorized, goodKey);
   }
+
+  serverLog = await startServer("replacement");
+  const changed = await browser.newPage();
+  await changed.goto(`http://127.0.0.1:${appPort}/`);
+  await changed.locator('.card[data-id="files-fixture"]').waitFor();
+  await changed.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
+  await changed.locator('[data-key="error"] [data-x="trust"]').waitFor();
+  await changed.locator('[data-key="error"] [data-x="close"]').click();
+  await askForFiles(changed);
+  await changed.locator(".files-dialog-error").filter({ hasText: "호스트 키가 바뀌었습니다" }).waitFor();
+  assert(await changed.locator(".ssh-fingerprint").count() === 0, "A changed host key was offered as new");
+  assert(fs.readFileSync(keyFile, "utf8") === known && !serverLog().includes("Accepted publickey"), "A changed host key altered trust or signed in");
+  await changed.close();
   if (smokeOnly) {
     // A fresh trust file exercises the screen dialog's own approval path. The bridge reports
     // when the viewer is launched, while the SFTP path above verifies authenticated I/O.
