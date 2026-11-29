@@ -395,6 +395,9 @@ fieldset.web-devices { display: flex; flex-wrap: wrap; gap: 8px 16px; min-inline
 .pin { font-size: 16px; letter-spacing: .25em; min-width: 92px; text-align: center; }
 .qr-col { display: flex; flex-direction: column; gap: 8px; align-items: center; flex: none; }
 .qr-seg button { min-width: 84px; }
+.qr-transport, .qr-serve-status { width: 100%; max-width: 220px; margin: 0; text-align: center; font-size: 12px; }
+.qr-transport { font-weight: 600; }
+.qr-serve-status { color: var(--text-2); overflow-wrap: anywhere; }
 .ts-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); }
 .ts-box .err { color: var(--danger); font-size: 12.5px; }
 .warn-text { color: var(--danger); font-style: normal; }

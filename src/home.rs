@@ -66,9 +66,9 @@ enum Event {
     Exit(String),
     Online(HashMap<String, bool>),
     Found(crate::mdns::Browse),
-    Tailnet(crate::tailscale::Status, bool),
+    Tailnet(crate::tailscale::Status, Option<u16>),
     /// Result of turning `tailscale serve` on/off.
-    TsServe(Result<(), String>),
+    TsServe(bool, Result<(), String>),
     /// Someone started or stopped viewing this PC.
     #[cfg_attr(not(windows), allow(dead_code))]
     Share,
@@ -1350,8 +1350,9 @@ fn on_ipc(v: Value) {
             }
         }
         "web_tailscale" => {
-            let (on, port) = (v["on"].as_bool().unwrap_or(false), home_web_port());
-            std::thread::spawn(move || post(Event::TsServe(crate::tailscale::serve(port, on))));
+            let Some(port) = crate::gateway::running() else { return };
+            let on = v["on"].as_bool().unwrap_or(false);
+            std::thread::spawn(move || post(Event::TsServe(on, crate::tailscale::serve(port, on))));
         }
         "web_reset_pin" => {
             crate::gateway::stop(); // sign everyone out before replacing the credentials
@@ -1448,11 +1449,10 @@ fn share_info() -> Value {
 static WEB_ERR: Mutex<String> = Mutex::new(String::new());
 static TS_ERR: Mutex<String> = Mutex::new(String::new());
 static TAILNET: Mutex<Option<crate::tailscale::Status>> = Mutex::new(None);
-static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SERVING_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
 /// Start/stop the gateway to match the settings, then tell the page.
 fn apply_web(w: &store::Web) {
-    WEB_PORT.store(w.port, Relaxed);
     let r = if w.on { crate::gateway::start(w) } else { crate::gateway::stop(); Ok(()) };
     *WEB_ERR.lock().unwrap() = r.err().map(|e| e.to_string()).unwrap_or_default();
     send(web_info());
@@ -1465,14 +1465,14 @@ fn web_info() -> Value {
         let code = qrcode::QrCode::new(u.as_bytes()).ok()?;
         Some(code.render::<qrcode::render::svg::Color>().min_dimensions(176, 176).quiet_zone(true).build())
     };
-    let qr = urls.first().and_then(|u| qr_of(&u.url));
+    let qr = urls.iter().find(|u| u.kind == "lan").or_else(|| urls.first()).and_then(|u| qr_of(&u.url));
     // Over Tailscale: the MagicDNS name works from anywhere the phone runs Tailscale.
     let ts = TAILNET.lock().unwrap().clone().filter(|t| t.running);
-    let serving = SERVING.load(Relaxed);
+    let serving = port.is_some_and(|p| p == SERVING_PORT.load(Relaxed));
     let tailscale = match (&ts, port) {
         (Some(t), Some(p)) if !t.me.dns.is_empty() => {
             let url = if serving { format!("https://{}/", t.me.dns) } else { format!("http://{}:{p}/", t.me.dns) };
-            json!({"url": url, "qr": qr_of(&url), "https": t.https, "serving": serving, "error": *TS_ERR.lock().unwrap()})
+            json!({"url": url, "qr": qr_of(&url), "https": t.https, "serving": serving})
         }
         _ => Value::Null,
     };
@@ -1485,6 +1485,7 @@ fn web_info() -> Value {
         "pin": crate::gateway::access_pin(),
         "error": *WEB_ERR.lock().unwrap(),
         "tailscale": tailscale,
+        "tailscale_error": *TS_ERR.lock().unwrap(),
     })
 }
 
@@ -1813,7 +1814,7 @@ fn drain() {
                 send(json!({"type": "found", "found": scan.found, "scan_status": scan.status}));
             }
             Event::Tailnet(st, serving) => {
-                SERVING.store(serving, Relaxed);
+                SERVING_PORT.store(serving.unwrap_or(0), Relaxed);
                 if home(|m| learn_lan(&mut m.hosts, &st.peers)) {
                     save_hosts();
                     send_hosts();
@@ -1837,7 +1838,10 @@ fn drain() {
             }
             #[cfg(not(windows))]
             Event::Share => {}
-            Event::TsServe(r) => {
+            Event::TsServe(on, r) => {
+                if !on && r.is_ok() {
+                    SERVING_PORT.store(0, Relaxed);
+                }
                 *TS_ERR.lock().unwrap() = r.err().unwrap_or_default();
                 scan_tailnet();
                 send(web_info());
@@ -2130,22 +2134,16 @@ fn scan_tailnet() {
         if !st.installed {
             return;
         }
-        let port = home_web_port();
-        let serving = st.running && crate::tailscale::serving(port);
+        let serving = crate::gateway::running()
+            .filter(|&port| st.running && crate::tailscale::serving(port, &st.me.dns));
         static LAST: Mutex<String> = Mutex::new(String::new());
-        let line = format!("tailscale: running={} peers={} https={} serving={serving}", st.running, st.peers.len(), st.https);
+        let line = format!("tailscale: running={} peers={} https={} serving={}", st.running, st.peers.len(), st.https, serving.is_some());
         if *LAST.lock().unwrap() != line {
             crate::log!("{line}");
             *LAST.lock().unwrap() = line;
         }
         post(Event::Tailnet(st, serving));
     });
-}
-
-static WEB_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(8780);
-
-fn home_web_port() -> u16 {
-    WEB_PORT.load(Relaxed)
 }
 
 /// Test-only stand-in for the webview (`ITDA_TEST_HTTP=<port>`): serves the same page on

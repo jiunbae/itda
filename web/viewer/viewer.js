@@ -206,6 +206,7 @@ async function boot() {
   const me = await api('/api/me');
   // Local mode: this page is the Mac app's own window (no PIN, nothing to install).
   S.local = !!(me.data && me.data.local);
+  $('#loginTransport').hidden = S.local || location.protocol === 'https:' || me.data?.secure === true;
   if (me.data && me.data.scroll) S.macScroll = me.data.scroll.mac;
   if (S.local) {
     document.body.classList.add('local');

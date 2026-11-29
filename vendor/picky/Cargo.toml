@@ -187,7 +187,7 @@ version = "0.10"
 optional = true
 
 [dependencies.curve25519-dalek]
-version = "=5.0.0-rc.1"
+version = "5.1.0"
 
 [dependencies.des]
 version = "0.9"
@@ -200,7 +200,7 @@ version = "0.11"
 version = "=0.17.0-rc.22"
 
 [dependencies.ed25519-dalek]
-version = "=3.0.0-rc.1"
+version = "3.0.0"
 features = [
     "hazmat",
     "rand_core",
@@ -322,7 +322,7 @@ version = "0.3"
 optional = true
 
 [dependencies.x25519-dalek]
-version = "=3.0.0-rc.1"
+version = "3.0.0"
 features = ["static_secrets"]
 
 [dependencies.zeroize]

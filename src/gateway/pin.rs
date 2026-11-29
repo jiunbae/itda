@@ -92,6 +92,33 @@ impl Limiter {
         }
     }
 
+    /// A recognized browser: its own limits until it reaches the daily cap, then the same
+    /// path as an unrecognized one from its address (per-source backoff and the shared
+    /// budgets). A cookie, even a stolen one, never makes that browser wait longer than an
+    /// unrecognized browser would.
+    pub(super) fn check_known(
+        &mut self,
+        now: Instant,
+        id: super::known::Id,
+        address: Source,
+        verify: impl FnOnce() -> bool,
+    ) -> Decision {
+        let source = if self.device_capped(now, id) { address } else { Source::Device(id) };
+        self.check(now, source, verify)
+    }
+
+    /// Forget failures older than the window; is this browser at its daily cap?
+    fn device_capped(&mut self, now: Instant, id: super::known::Id) -> bool {
+        self.device_failures.retain(|_, failures| {
+            failures.back().is_some_and(|last| now.duration_since(*last) < DEVICE_WINDOW)
+        });
+        let Some(failures) = self.device_failures.get_mut(&id) else { return false };
+        while failures.front().is_some_and(|first| now.duration_since(*first) >= DEVICE_WINDOW) {
+            failures.pop_front();
+        }
+        failures.len() >= DEVICE_FAILURE_CAP
+    }
+
     pub(super) fn check(
         &mut self,
         now: Instant,
@@ -102,34 +129,23 @@ impl Limiter {
         // can create them only with a cookie issued after a successful PIN login.
         self.sources
             .retain(|_, f| now.duration_since(f.last) < FORGET_SOURCE);
-        let prior = self.sources.get(&source);
-        let source_wait = prior.map_or(Duration::ZERO, |f| {
-            f.delay.saturating_sub(now.duration_since(f.last))
-        });
         let device = match &source {
             Source::Device(id) => Some(*id),
             _ => None,
         };
+        // The daily history is independent of success and the shorter source backoff. Callers
+        // with an address use `check_known`, which falls back before this point; checked
+        // directly, a capped browser waits for its oldest failure to leave the window.
         let mut device_wait = Duration::ZERO;
         if let Some(id) = device {
-            // Keep the daily history independent of success and the shorter source backoff.
-            self.device_failures.retain(|_, failures| {
-                failures
-                    .back()
-                    .is_some_and(|last| now.duration_since(*last) < DEVICE_WINDOW)
-            });
-            if let Some(failures) = self.device_failures.get_mut(&id) {
-                while failures
-                    .front()
-                    .is_some_and(|first| now.duration_since(*first) >= DEVICE_WINDOW)
-                {
-                    failures.pop_front();
-                }
-                if failures.len() == DEVICE_FAILURE_CAP {
-                    device_wait = DEVICE_WINDOW - now.duration_since(failures[0]);
-                }
+            if self.device_capped(now, id) {
+                device_wait = DEVICE_WINDOW - now.duration_since(self.device_failures[&id][0]);
             }
         }
+        let prior = self.sources.get(&source);
+        let source_wait = prior.map_or(Duration::ZERO, |f| {
+            f.delay.saturating_sub(now.duration_since(f.last))
+        });
         let budget = if device.is_some() {
             None
         } else {
@@ -161,7 +177,7 @@ impl Limiter {
         let budget_exhausted = if let Some(id) = device {
             let failures = self.device_failures.entry(id).or_default();
             failures.push_back(now);
-            failures.len() == DEVICE_FAILURE_CAP
+            failures.len() >= DEVICE_FAILURE_CAP
         } else {
             budget.is_some_and(|budget| {
                 budget.spend();
@@ -395,6 +411,66 @@ mod tests {
             limiter.check(start + DEVICE_WINDOW, device, || panic!("more than one daily slot reopened")),
             Decision::RetryAfter(wait) if wait == FORGET_SOURCE
         ));
+    }
+
+    /// Spend a recognized browser's daily cap without tripping its short backoff.
+    fn cap(limiter: &mut Limiter, start: Instant, id: [u8; 16], from: Source) -> Instant {
+        for attempt in 0..DEVICE_FAILURE_CAP {
+            let now = start + FORGET_SOURCE * attempt as u32;
+            assert!(matches!(limiter.check_known(now, id, from.clone(), || false), Decision::Wrong { .. }));
+        }
+        assert!(limiter.device_capped(start + FORGET_SOURCE * DEVICE_FAILURE_CAP as u32, id));
+        start + FORGET_SOURCE * DEVICE_FAILURE_CAP as u32
+    }
+
+    #[test]
+    fn a_capped_recognized_browser_falls_back_to_its_address_and_the_shared_budgets() {
+        let start = Instant::now();
+        let mut limiter = Limiter::new(start);
+        let id = [3; 16];
+        let next = cap(&mut limiter, start, id, ip(9));
+        // Not a day's wait: the correct PIN is checked on the address path at once.
+        let mut checked = false;
+        assert!(matches!(limiter.check_known(next, id, ip(9), || { checked = true; true }), Decision::Accepted));
+        assert!(checked);
+        // Its failures now spend the shared budgets like any unrecognized browser's, so the
+        // 976-per-day total holds: 12 + 4 at once from fresh addresses, then a refill wait.
+        let mut verified = 0;
+        for n in 0..32 {
+            limiter.check_known(next, id, ip(100 + n), || { verified += 1; false });
+        }
+        assert_eq!(verified, 16);
+        assert!(matches!(
+            limiter.check_known(next, id, ip(200), || panic!("checked beyond the shared budgets")),
+            Decision::RetryAfter(_)
+        ));
+        // A day later the browser's own limit applies again.
+        let later = start + DEVICE_WINDOW + FORGET_SOURCE * DEVICE_FAILURE_CAP as u32;
+        assert!(!limiter.device_capped(later, id));
+    }
+
+    #[test]
+    fn a_stolen_cookie_cannot_hold_the_victim_browser_beyond_source_backoff() {
+        let start = Instant::now();
+        let mut limiter = Limiter::new(start);
+        let id = [4; 16];
+        let (attacker, victim) = (ip(66), ip(7));
+        // While the browser's own backoff runs, the wait is at most the usual 15 minutes.
+        for _ in 0..12 {
+            limiter.check_known(start, id, attacker.clone(), || false);
+        }
+        assert!(matches!(
+            limiter.check_known(start, id, victim.clone(), || panic!("verified during backoff")),
+            Decision::RetryAfter(wait) if wait <= MAX_BACKOFF
+        ));
+        // The attacker uses up the daily cap, then keeps guessing from its own address.
+        let mut limiter = Limiter::new(start);
+        let next = cap(&mut limiter, start, id, attacker.clone());
+        for _ in 0..12 {
+            limiter.check_known(next, id, attacker.clone(), || false);
+        }
+        // The victim, on another address, signs in right away with the same cookie.
+        assert!(matches!(limiter.check_known(next, id, victim, || true), Decision::Accepted));
     }
 
     #[test]
