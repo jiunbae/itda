@@ -276,7 +276,7 @@ Open **공유** in the sidebar → **웹 뷰어** (or **모두 켜기**). Open t
   - Chrome/Edge/Android: **Install app**. This needs the `https://…ts.net` Tailscale address.
 - **Security:**
   - HttpOnly cookie for 12 hours
-  - Five wrong PINs start a one-minute pause that grows with further failures. Previously signed-in browsers have a separate limit and still enter the PIN. Existing sessions stay active.
+  - Five wrong PINs start a one-minute pause that grows with further failures. Unrecognized browsers share a limit of 976 failures per 24 hours. Each recognized browser has a separate 20-failure limit per 24 hours and still enters the PIN. These limits apply per app process. Existing sessions stay active.
   - same-origin checks
   - a new PIN signs everyone out
   - The browser ↔ PC leg is plain HTTP, so use it on your own Wi-Fi or over Tailscale and **never forward the port to the internet**.
