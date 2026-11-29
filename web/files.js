@@ -694,14 +694,15 @@
   }
   // `host[:port]` → [host, port], as `split_host` in src/tunnel.rs: brackets keep an IPv6
   // address whole, and an unbracketed one (more than one colon) carries no port.
+  // A port that isn't one (out of range, not a number) counts as none, as it does there.
   function splitAddress(address) {
     const s = (address || "").trim();
-    const bracketed = s.match(/^\[([^\]]*)\](?::(\d+))?/);
-    if (bracketed) return [bracketed[1], Number(bracketed[2]) || 0];
+    const port = (p) => (p != null && /^\+?\d+$/.test(p) && +p < 65536 ? +p : 0);
+    const bracketed = s.match(/^\[([^\]]*)\](.*)$/);
+    if (bracketed) return [bracketed[1], bracketed[2].startsWith(":") ? port(bracketed[2].slice(1)) : 0];
     const i = s.lastIndexOf(":");
     if (i < 0 || s.slice(0, i).includes(":")) return [s, 0];
-    const port = s.slice(i + 1);
-    return [s.slice(0, i), /^\d+$/.test(port) && +port < 65536 ? +port : 0];
+    return [s.slice(0, i), port(s.slice(i + 1))];
   }
   // The SSH port a device's files use when none is set for them (src/store.rs files_port and
   // src/files/mod.rs cfg): a files-only device's address port, else its SSH one, else 22.
@@ -709,7 +710,9 @@
     const written = h.kind === "files" ? splitAddress(h.host)[1] : 0;
     return written || h.ssh?.port || 22;
   }
-  // `password`: typed in the editor but not saved; sent with this first connection only.
+  // `password`: the device's own, typed in its editor but not saved. It goes with this first
+  // automatic connection only, and only when the files sign in as the device does (the app
+  // checks that again); a failed attempt or a separate file login asks for one in the form.
   function open(h, reuse = false, password = "") {
     if (!h) return;
     if (host && host.id !== h.id) {
@@ -732,12 +735,8 @@
       setup.querySelector("[data-connect]").disabled = true;
       setup.classList.add("is-connecting");
       setup.querySelector("[data-close]").focus();
-      call("connect", { options: { ...f, method: f.method || "auto" }, reuse: true, ...(password ? { password, save_password: false } : {}) });
-    } else if (password) {
-      // Not connecting on its own: the form gets the password, still unsaved.
-      setup.querySelector(".files-password").open = true;
-      setup.querySelector('[name="password"]').value = password;
-      setup.querySelector('[name="save_password"]').checked = false;
+      const own = password && h.kind === "files" && !f.host && !f.port && !f.user && !f.account && !h.account;
+      call("connect", { options: { ...f, method: f.method || "auto" }, reuse: true, ...(own ? { device_password: password } : {}) });
     }
   }
   function showSetup(error = "") {

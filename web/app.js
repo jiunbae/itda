@@ -1348,6 +1348,8 @@ const devWord = (h) => (!h ? 'Mac' : { mac: 'Mac', windows: 'PC', rdp: 'PC', lin
 
 function openEdit(init = {}, mode = {}) {
   const existing = init.id ? hostById(init.id) : null;
+  // A password left from an earlier save of this device never outlives a new edit.
+  if (init.id) delete S.pendingPw[init.id];
   const h = existing ? JSON.parse(JSON.stringify(existing)) : { id: '', name: init.name || '', host: init.host || '', user: init.user || '', group: '', favorite: false, kind: init.kind || '', os: init.os || '', opts: { ...(S.settings.defaults || {}) } };
   const K0 = kindOf(h);
   const KD = KINDS[K0];
@@ -1622,7 +1624,10 @@ ${quick ? sshBox : ''}
     const pw = pass.value;
     const save = host.account ? null : m.querySelector('#f-save').checked;
     saveEditor(m, 'save_host', { host, password: pw || null, save_password: save, then }, ({ id }) => {
-      if (!save && pw) S.pendingPw[id] = pw;
+      // Only "save and connect/open" carries an unsaved password, to that connection; a plain
+      // save leaves none waiting (and replaces any left from before).
+      delete S.pendingPw[id];
+      if (!save && pw && then === 'connect') S.pendingPw[id] = pw;
       if (!then) toast(existing ? T('toast.host.saved') : T('toast.host.added', { name: label(host) }), 'E73E');
     });
   };

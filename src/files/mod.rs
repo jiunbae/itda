@@ -117,6 +117,9 @@ struct Connection {
     options: Options,
     /// The remote is Windows: names it can't store are refused before anything is written.
     windows: bool,
+    /// Signed in with a password typed for this connection only (not saved): it serves this
+    /// window, and a copied selection doesn't keep it for later SFTP sessions elsewhere.
+    one_time: bool,
 }
 /// One connection's previews: the idle session kept between them, and the preview working
 /// now with its selection's number. Starting, finishing and stopping all change both under one
@@ -499,6 +502,14 @@ fn local_list(p: &str) -> io::Result<Vec<Entry>> {
 fn get(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").into()
 }
+/// The device's own password, typed in its editor and not saved, for its first file
+/// connection: only for a files-only device whose files follow the device's own address,
+/// port and login. A separate file host, port or account never gets it.
+fn one_time_device_password(h: &Host, v: &Value) -> Option<String> {
+    let o = &h.files;
+    let follows = h.is_files() && o.host.is_empty() && o.port == 0 && o.account.is_empty() && o.user.is_empty() && h.account.is_empty();
+    v["device_password"].as_str().filter(|p| follows && !p.is_empty()).map(str::to_string)
+}
 pub fn password_key(h: &Host) -> String {
     if h.files.account.is_empty() {
         format!("files-{}", h.id)
@@ -595,7 +606,8 @@ pub fn remember_clipboard_source(clip: &Value) {
     let mut kept = CLIPBOARD_SOURCE.lock().unwrap();
     if let Some((cid, key)) = candidate {
         if kept.as_ref().is_some_and(|k| k.cid == cid && k.key == key) { return; }
-        *kept = connection(&key).ok().map(|connection| ClipboardSource { cid, key, connection });
+        // A one-time password stays with its window: pasting after that asks for a sign-in again.
+        *kept = connection(&key).ok().filter(|c| !c.one_time).map(|connection| ClipboardSource { cid, key, connection });
     } else { *kept = None; }
 }
 fn transfer_source(key: &str, clipboard: Option<&str>, drag_token: Option<&str>) -> io::Result<Arc<Connection>> {
@@ -745,14 +757,9 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                         .lock()
                         .unwrap()
                         .insert(key.clone(), control.clone());
-                    let c = cfg(
-                        &host,
-                        &login,
-                        v["password"]
-                            .as_str()
-                            .filter(|p| !p.is_empty())
-                            .map(str::to_string),
-                    )?;
+                    let typed = v["password"].as_str().filter(|p| !p.is_empty()).map(str::to_string);
+                    let one_time = (typed.is_some() && v["save_password"] != true) || (typed.is_none() && one_time_device_password(&host, &v).is_some());
+                    let c = cfg(&host, &login, typed.or_else(|| one_time_device_password(&host, &v)))?;
                     let mut s = Sftp::connect(&c, &control)?;
                     let root = s.realpath(&if host.files.path.is_empty() {
                         ".".to_string()
@@ -780,6 +787,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                             windows: host.os == "windows" || windows_root(&root),
                             home: root.clone(),
                             options: host.files.clone(),
+                            one_time,
                         }),
                     );
                     drop(sessions);
@@ -1666,6 +1674,53 @@ mod tests {
         let defaults: Options = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.method, "auto");
         assert!(defaults.account.is_empty());
+    }
+    #[test]
+    fn a_one_time_device_password_only_reaches_the_devices_own_login() {
+        let v = json!({"device_password": "typed"});
+        let mut h = Host { id: "nas".into(), host: "nas.local:2222".into(), kind: "files".into(), os: "linux".into(), ..Default::default() };
+        assert_eq!(super::one_time_device_password(&h, &v).as_deref(), Some("typed"));
+        assert_eq!(super::one_time_device_password(&h, &json!({"device_password": ""})), None);
+        // Files with a host, port or account of their own are another login: never sent there.
+        for change in [
+            (|h: &mut Host| h.files.host = "backup.example".into()) as fn(&mut Host),
+            |h| h.files.port = 2200,
+            |h| h.files.user = "root".into(),
+            |h| h.files.account = "acct".into(),
+            |h| h.account = "shared".into(),
+            |h| h.kind.clear(),
+        ] {
+            let mut other = h.clone();
+            change(&mut other);
+            assert_eq!(super::one_time_device_password(&other, &v), None, "{:?}", (&other.files.host, other.files.port, &other.files.user, &other.files.account, &other.account, &other.kind));
+        }
+        h.files.method = "sftp".into();
+        assert!(super::one_time_device_password(&h, &v).is_some());
+    }
+    /// A copied selection from a window signed in with a one-time password doesn't keep that
+    /// connection (and its password) for SFTP sessions after the window closes.
+    #[test]
+    fn a_one_time_password_is_not_lent_to_the_clipboard() {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(std::path::PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return; }
+        let control = Arc::new(Control::default());
+        let open = || { use std::process::Stdio; Sftp::start(std::process::Command::new(&server).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap(), &control).unwrap() };
+        let cfg = SshCfg { host: "nas.local".into(), port: 22, user: "pi".into(), pass: "typed".into(), vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() };
+        let id = format!("test-{}", crate::store::new_id());
+        for (one_time, page) in [(true, "page-a"), (false, "page-b")] {
+            let key = super::scoped_id(&id, &json!(page));
+            super::connections().lock().unwrap().insert(key.clone(), Arc::new(Connection {
+                cfg: cfg.clone(), browse: Mutex::new(open()), previews: PreviewSlot::default(), control: control.clone(),
+                home: "/".into(), options: Options::default(), windows: false, one_time,
+            }));
+            let cid = format!("cid-{page}");
+            super::remember_clipboard_source(&json!({"side": "remote", "cid": cid, "host": id, "window": page}));
+            let kept = super::CLIPBOARD_SOURCE.lock().unwrap().as_ref().is_some_and(|k| k.cid == cid);
+            assert_eq!(kept, !one_time, "one_time={one_time}");
+            super::connections().lock().unwrap().remove(&key);
+        }
+        super::disconnect(&id);
+        assert!(super::CLIPBOARD_SOURCE.lock().unwrap().as_ref().is_none_or(|k| !k.key.starts_with(&id)));
     }
     #[test]
     fn a_linux_screens_vnc_password_is_not_sent_over_ssh() {
