@@ -500,7 +500,7 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
     let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
     let signed_devices = credentials.known_devices.as_ref().zip(wall);
     let known_id = signed_devices.and_then(|(key, now)| key.validate(cookie_of(req, known::COOKIE)?, now, secure));
-    let from = known_id.map_or_else(|| source(req, peer), pin::Source::Device);
+    let address = source(req, peer);
     let pin = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v["pin"].as_str().map(str::to_string)).unwrap_or_default();
     let decision = {
         let mut limiter = PIN_LIMITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -508,9 +508,12 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
             return Ok(());
         }
         let now = Instant::now();
-        limiter.get_or_insert_with(|| pin::Limiter::new(now)).check(now, from, || {
-            eq_ct(pin.trim().as_bytes(), credentials.pin.as_bytes())
-        })
+        let limiter = limiter.get_or_insert_with(|| pin::Limiter::new(now));
+        let verify = || eq_ct(pin.trim().as_bytes(), credentials.pin.as_bytes());
+        match known_id {
+            Some(id) => limiter.check_known(now, id, address, verify),
+            None => limiter.check(now, address, verify),
+        }
     };
     match decision {
         pin::Decision::Accepted => {}
