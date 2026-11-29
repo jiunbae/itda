@@ -172,6 +172,7 @@ body.local .bar { padding-top: 10px; }
   transition: opacity .2s, transform .2s;
 }
 .tools.dim { opacity: .28; }
+.tools:focus-within { opacity: 1; }
 .tools button { border: 0; background: transparent; color: #f2f1fb; min-width: 48px; height: 50px; padding: 4px 4px 3px; border-radius: 10px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; flex: none; position: relative; }
 .tools .tl { font-size: 10.5px; line-height: 1.2; white-space: nowrap; color: #c9c7df; }
@@ -179,6 +180,14 @@ body.local .bar { padding-top: 10px; }
 /* The Mac app's window has tooltips and a pointer: icons only, as before. */
 body.app .tools button { min-width: 42px; height: 40px; padding: 0; }
 body.app .tools .tl { display: none; }
+body.app .tools [data-t="hp-info"] { padding-inline: 8px; flex-direction: row; gap: 5px; }
+body.app .tools [data-t="hp-info"] .tl { display: inline; }
+.sheet[data-kind="hp-info"] p { margin: 8px 0; line-height: 1.45; overflow-wrap: anywhere; }
+.sheet[data-kind="hp-info"] .row { flex-wrap: wrap; }
+.sheet[data-kind="hp-info"] button:disabled { opacity: .55; }
+.hp-quality-details { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 12px 0 4px; }
+.hp-quality-details dt { color: #c9c7df; }
+.hp-quality-details dd { margin: 0; }
 .tools button.on { color: #33d1c2; }
 .tools button.on::after { content: ""; position: absolute; bottom: 2px; left: 14px; right: 14px; height: 2px; border-radius: 2px; background: #33d1c2; }
 .tools button:active { background: rgba(255,255,255,.12); }

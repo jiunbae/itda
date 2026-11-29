@@ -51,11 +51,15 @@ try{
  await p.evaluate(()=>fixtureRfb.dispatchEvent(Object.assign(new Event('clipboard'),{detail:{text:'fixture'}})));
  assert(await p.evaluate(()=>ipcEvents.every(e=>e.ev!=='clip')),'disabled clipboard forwarded content');
  await p.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/api/mode/lan?')));
+ await p.locator('[data-t=hp-info]').filter({hasText:'고성능'}).waitFor();
  assert(modes.length>0&&modes.every(m=>m==='lan'),'mode asked of the wrong profile: '+modes);
  const named=await browser.newPage({locale:'ko-KR'});named.on('pageerror',e=>errors.push(e.message));
  await named.addInitScript(()=>{window.ipc={postMessage:()=>{}};window.WebSocket=class extends EventTarget {constructor(url){super();this.url=url;}close(){}send(){}};});
  await named.goto(`http://127.0.0.1:${server.address().port}/?open=shared`);
  await named.waitForFunction(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('june')),null,{timeout:10000});
+ await named.locator('[data-t=hp-info]').click();
+ const detail = await named.locator('#sheet[data-kind=hp-info]').innerText();
+ assert(detail.includes('june') && detail.includes('화면으로 돌아오면'),'persistent other-account state did not say who and when it switches');
  assert(errors.length===0,errors.join('\n'));
  console.log('PASS: high-performance alias preserves profile identity, settings and diagnostic IDs; another account at the screen is named');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

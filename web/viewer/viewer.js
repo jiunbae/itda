@@ -700,6 +700,7 @@ function open(h, rdpKey = '') {
   const size = follow && scr.clientWidth ? `w=${Math.round(scr.clientWidth)}&h=${Math.round(scr.clientHeight)}&` : '';
   // This attempt's own token: its high-performance outcome, not another viewer's.
   const attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  S.hpPermissions = null; S.hpPermission = null;
   S.hpFallback = null; S.hpFallbackSetup = false; S.hpActual = false; S.hpActions = false; S.hpQuality = null; S.hpStatusReq = null; S.hpMode = null; S.hpModeContext = null; S.hpCurtain = undefined; S.hpCurtainAsked = false; S.hpQualityFailed = false; S.hpQualityPending = false; renderTools();
   const nohp = S.hpNoDecode === h.id ? 'nohp=1&' : '';
   const approved = rdpKey ? `rdp_key=${encodeURIComponent(rdpKey)}&` : '';
@@ -738,6 +739,10 @@ function open(h, rdpKey = '') {
     dimToolsSoon();
     // High-performance mode is the saved choice; say so when this connection didn't get it.
     if (APP && hpExpected(S.host)) refreshHpMode(h, rfb, attempt);
+    else if (APP && macHost(h) && h.kind !== 'rdp') {
+      S.hpMode = 'standard';
+      renderTools();
+    }
     // A browser has no mode button, but its keys still depend on what this connection got.
     // Screen Sharing standing in for a locked Mac switches to high-performance once it's
     // unlocked, as in the app.
@@ -952,15 +957,19 @@ function refreshHpMode(h, rfb, attempt) {
     S.hpFallback = m.hp ? null : srvText(m.reason, m.code) || T('viewer.hp.connectFailed');
     S.hpFallbackSetup = !m.hp && !!m.setup;
     S.hpQuality = null;
+    context.code = m.code;
+    context.reason = m.reason;
+    context.locked = !!m.locked;
+    context.otherUser = !!m.other_user;
+    context.otherUserName = m.other_user_name || '';
     renderTools();
     if (m.hp) {
-      if (hpCapable()) requestHpQuality();
+      if (hpCapable()) requestHpStatus();
     } else if (m.locked) {
-      context.otherUser = !!m.other_user;
-      context.otherUserName = m.other_user_name || '';
       toast(unavailableText(context));
       watchUnlock(context);
     } else {
+      if (hpCapable() && m.code === 'srv.hpScreenDenied') requestHpStatus();
       toast(T('viewer.hp.fellBack', { reason: S.hpFallback }));
     }
   }).catch(() => {
@@ -989,7 +998,7 @@ function watchUnlock(context, tries = 0) {
       S.hpFallback = null; S.hpFallbackSetup = false;
       toast(T(context.otherUser ? 'viewer.hp.screenBack' : 'viewer.hp.unlocked'));
       S.unlockSwitchAt = Date.now();
-      open(S.host);
+      reconnectWithHpInfo();
     }).catch(() => watchUnlock(context, tries + 1)).finally(() => clearTimeout(timeout));
   }, tries < 225 ? 4000 : 30000);
 }
@@ -997,8 +1006,8 @@ function unavailableText(context) {
   if (context.otherUser && context.otherUserName) return T('viewer.hp.otherUserNamed', { user: context.otherUserName });
   return T(context.otherUser ? 'viewer.hp.otherUser' : 'viewer.hp.locked');
 }
-function requestHpQuality() {
-  if (!S.rfb || !S.hpActual || !S.hpModeContext || (S.hpQualityPending && !S.hpQualityFailed)) return;
+function requestHpStatus() {
+  if (!S.rfb || !S.hpModeContext || (S.hpQualityPending && !S.hpQualityFailed)) return;
   S.hpQualityPending = true;
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   S.hpStatusReq = `${S.hpModeContext.attempt}:${nonce}`;
@@ -1006,7 +1015,7 @@ function requestHpQuality() {
   S.hpQualityFailed = false;
   S.hpStatusTries = 0;
   setTimeout(() => {
-    if (S.hpStatusReq === req && S.rfb && !S.hpQuality) { S.hpQualityFailed = true; S.hpQualityPending = false; renderTools(); }
+    if (S.hpStatusReq === req && S.rfb && S.hpQualityPending) { S.hpQualityFailed = true; S.hpQualityPending = false; renderTools(); }
   }, 13000);
   post({ ev: 'hp-status', req: S.hpStatusReq });
   renderTools();
@@ -1050,6 +1059,7 @@ function hpToggle() {
   if (S.host.hp?.on && !S.hpFallback) {
     return hpDisable();
   }
+  S.hpPermission = null;
   S.hpBusy = true; renderTools();
   const id=S.host.id;
   window.ItdaHpSetup.begin({id,name:S.host.label||S.host.name||S.host.remote_name||S.host.host,send:(op,extra={})=>post({ev:`hp-${op}`,...extra}),
@@ -1060,6 +1070,10 @@ function hpToggle() {
 }
 window.itdaHp = (m) => {
   if (S.host?.id !== m.id) return;
+  if (m.helper && S.hpPermission?.busy) {
+    S.hpPermission = { error: m.error || '' };
+    return renderTools();
+  }
   if (m.status && m.req && m.req === S.hpStatusReq && m.error) {
     S.hpQualityFailed = true; S.hpQualityPending = false; renderTools(); return;
   }
@@ -1069,9 +1083,14 @@ window.itdaHp = (m) => {
     // While connected the capture is active with a real size; a report saying otherwise is
     // stale or settling: unknown.
     // A Mac whose Itda takes screen actions itself (else the default shortcuts go as keys).
+    if (m.running === true) S.hpPermissions = { screen: m.screen, access: m.access };
+    if (!S.hpActual) {
+      S.hpQualityPending = false;
+      return renderTools();
+    }
     S.hpActions = !!m.actions;
     const real = m.quality === '' || (m.quality_active && m.capture_width > 0 && m.capture_height > 0);
-    S.hpQuality = real ? { quality: m.quality, active: !!m.quality_active, w: m.capture_width, h: m.capture_height } : null;
+    S.hpQuality = real ? { quality: m.quality, selected: m.quality_selected, w: m.capture_width, h: m.capture_height } : null;
     S.hpQualityFailed = !real && (S.hpStatusTries || 0) >= 4;
     if (real || S.hpQualityFailed) S.hpQualityPending = false;
     // The curtain there: true/false, or null from an Itda without it.
@@ -1106,21 +1125,97 @@ window.itdaHp = (m) => {
     if (!m.ok) { renderTools(); return toast(T('viewer.hp.qualityFailed', { reason: m.error || T('viewer.hp.noRemote') })); }
     S.host.hp = { ...(S.host.hp || {}), native: !!m.quality };
     toast(T(m.quality ? 'viewer.hp.toSharp' : 'viewer.hp.toFast'));
-    return open(S.host);
+    return reconnectWithHpInfo();
   }
   window.ItdaHpSetup?.message(m);
 };
-// The sharpness toggle: the saved choice for this Mac against what it actually serves now.
-function hpQualityShown() { return S.hpQuality?.quality === 'native'; }
+function reconnectWithHpInfo() {
+  const sheet = $('#sheet');
+  const reopen = !sheet.hidden && sheet.dataset.kind === 'hp-info';
+  open(S.host);
+  if (reopen) toggleSheet('hp-info');
+}
+
+const hpQualityShown = () => S.hpQuality?.quality === 'native';
+const hpQualitySelected = () => S.hpQuality?.selected || (S.host.hp?.native ? 'native' : 'points');
+const hpQualityName = (value) => T(value === 'native' ? 'viewer.hp.quality.retina' : 'viewer.hp.quality.fast');
+
 function hpQualityLabel() {
   if (S.hpQualityBusy) return T('viewer.hp.quality.busy');
-  const want = !!S.host.hp?.native, q = S.hpQuality?.quality;
+  const q = S.hpQuality?.quality;
   if (q === undefined) return T(S.hpQualityFailed ? 'viewer.hp.quality.unknown' : 'viewer.hp.quality.checking');
   if (q === '') return T('viewer.hp.quality.update');
-  if (want && q === 'native') return T('viewer.hp.quality.on', { w: S.hpQuality.w, h: S.hpQuality.h });
-  if (want) return T('viewer.hp.quality.pending');
-  if (q === 'native') return T('viewer.hp.quality.other');
-  return T('viewer.hp.quality.off');
+  return T('viewer.hp.quality.summary', { current: hpQualityName(q), selected: hpQualityName(hpQualitySelected()) });
+}
+
+function changeHpQuality() {
+  if (S.hpQualityBusy) return;
+  if (!S.hpQuality) return requestHpStatus();
+  if (!S.hpQuality.quality) return toast(T('viewer.hp.quality.update'));
+  S.hpQualityBusy = true;
+  renderTools();
+  post({ ev: 'hp-quality', native: hpQualitySelected() !== 'native' });
+}
+
+function hpInfoMode() {
+  if (S.hpMode === 'active') return T('viewer.hp.modeHigh');
+  if (S.hpMode === 'standard' || S.hpMode === 'fallback') return T('viewer.hp.modeStandard');
+  return T(S.hpMode === 'unknown' ? 'viewer.hp.modeUnverified' : 'viewer.hp.modeChecking');
+}
+
+function hpInfoSheet() {
+  const c = S.hpModeContext;
+  const fallback = S.hpMode === 'fallback';
+  const screen = c?.code === 'srv.hpScreenDenied' || S.hpPermissions?.screen === false;
+  const access = S.hpPermissions?.access === false;
+  let details = '';
+  if (S.hpMode === 'standard') {
+    details = T('viewer.hp.info.standard');
+  } else if (fallback && c?.code === 'srv.hpNoPassword') {
+    details = T('viewer.hp.info.notSetUp');
+  } else if (fallback) {
+    details = c?.locked ? unavailableText(c) : srvText(c?.reason, c?.code) || S.hpFallback;
+  } else if (S.hpMode === 'unknown') {
+    details = T('viewer.hp.modeUnknown');
+  }
+  const buttons = [];
+  if (hpCapable()) {
+    if (screen) buttons.push(['hp-screen', T('hpSetup.openScreen')]);
+    if (access) buttons.push(['hp-access', T('hpSetup.openAccess')]);
+    if (S.hpMode === 'standard') buttons.push(['hp-action', T('viewer.hp.info.setup')]);
+    if (S.hpMode === 'unknown') buttons.push(['hp-action', T('viewer.hp.info.check')]);
+    if (fallback && !c?.locked) buttons.push(['hp-action', T(S.hpFallbackSetup ? 'viewer.hp.info.setup' : 'viewer.hp.info.retry')]);
+    if (S.hpActual && S.hpQuality?.quality && (screen || access)) {
+      buttons.push(['hp-refresh', T('viewer.hp.info.check'), S.hpQualityPending]);
+    }
+    if (S.hpActual) buttons.push(['hp-quality', S.hpQuality?.quality
+      ? T('viewer.hp.quality.choose', { selected: hpQualityName(hpQualitySelected() === 'native' ? 'points' : 'native') })
+      : T('viewer.hp.info.check'), S.hpQualityBusy || S.hpQualityPending || S.hpQuality?.quality === '']);
+  }
+  const q = S.hpQuality?.quality;
+  const showQuality = S.hpActual && hpCapable();
+  const quality = q ? `<dl class="hp-quality-details">
+    <dt>${T('viewer.hp.quality.current')}</dt><dd>${hpQualityName(q)} · ${S.hpQuality.w}×${S.hpQuality.h}</dd>
+    <dt>${T('viewer.hp.quality.selected')}</dt><dd>${hpQualityName(hpQualitySelected())}</dd></dl>
+    ${q !== hpQualitySelected() ? `<p>${T('viewer.hp.quality.nextCapture')}</p>` : ''}` : `<p>${hpQualityLabel()}</p>`;
+  const permission = S.hpPermission?.busy ? T('viewer.hp.info.opening')
+    : S.hpPermission?.error || (S.hpPermission ? T('viewer.hp.info.opened') : '');
+  return `<h3>${T('viewer.hp.info.title')}</h3><strong class="hp-mode-name">${hpInfoMode()}</strong>
+    ${details ? `<p>${esc(details)}</p>` : ''}
+    ${access ? `<p>${T('viewer.hp.info.access')}</p>` : ''}
+    ${showQuality ? quality : ''}
+    ${permission ? `<p role="status">${esc(permission)}</p>` : ''}
+    ${buttons.length ? `<div class="row">${buttons.map(([id, label, disabled]) =>
+      `<button data-a="${id}"${disabled ? ' disabled' : ''}>${esc(label)}</button>`).join('')}</div>` : ''}`;
+}
+
+function renderHpInfo(sh) {
+  const html = hpInfoSheet();
+  if (sh.hpContent === html && sh.firstChild?.textContent === T('viewer.hp.info.title')) return;
+  const focus = sh.contains(document.activeElement) ? document.activeElement.dataset.a : null;
+  sh.hpContent = html;
+  sh.innerHTML = html;
+  if (focus) sh.querySelector(`[data-a="${focus}"]`)?.focus();
 }
 
 // Covering that Mac's own screens: the choice saved for this device.
@@ -1147,11 +1242,13 @@ const toolName = (t) => (typeof TOOL_NAME[t] === 'function' ? T(TOOL_NAME[t]()) 
 function renderTools() {
   const t = $('#tools');
   const focused = t.contains(document.activeElement) ? document.activeElement.dataset.t : null;
+  const sh = $('#sheet');
   t.innerHTML = [
     ...(APP ? [] : [['back', 'back', T('viewer.status.list')], 'sep', ['keyboard', 'keyboard', T('viewer.tool.keyboard')]]),
     ['keys', 'command', T(isWin(S.host) ? 'viewer.tip.keys.win' : 'viewer.tip.keys.mac')],
     ...(macHost(S.host) ? [['mac-actions', 'mission', T('viewer.tip.macActions')]] : []),
     ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'monitor', T('viewer.tip.appleScreenSharing')]] : []),
+    ...(APP && S.hpMode && macHost(S.host) ? [['hp-info', 'monitor', hpInfoMode()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-quality', 'sparkle', hpQualityLabel(), hpQualityShown()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-curtain', 'lock', hpCurtainLabel(), hpCurtainShown()]] : []),
     ...(hpCapable() ? [['hp', 'bolt', hpModeLabel(), !!S.hpActual]] : []),
@@ -1164,8 +1261,12 @@ function renderTools() {
     ['scale', S.fit ? 'fit' : 'actual', T(S.fit ? 'viewer.tip.actual' : 'viewer.tip.fit')],
     ['viewonly', 'eye', T('viewer.tool.viewonly'), S.viewOnly],
     ['full', 'full', T('viewer.tool.full')],
-  ].map((b) => (b === 'sep' ? '<span class="sep"></span>' : `<button data-t="${b[0]}" title="${esc(b[2])}" aria-label="${esc(b[2])}"${['viewonly', 'audio'].includes(b[0]) ? ` aria-pressed="${!!b[3]}"` : ''} class="${b[3] ? 'on' : ''}">${icon(b[1])}<span class="tl" aria-hidden="true">${toolName(b[0])}</span></button>`)).join('');
+  ].map((b) => (b === 'sep' ? '<span class="sep"></span>' : `<button data-t="${b[0]}" title="${esc(b[2])}" aria-label="${esc(b[2])}"${b[0] === 'hp-info' ? ` aria-controls="sheet" aria-expanded="${!sh.hidden && sh.dataset.kind === 'hp-info'}"` : ['viewonly', 'audio'].includes(b[0]) ? ` aria-pressed="${!!b[3]}"` : ''} class="${b[3] ? 'on' : ''}">${icon(b[1])}<span class="tl" aria-hidden="true">${b[0] === 'hp-info' ? esc(b[2]) : toolName(b[0])}</span></button>`)).join('');
   if (focused) t.querySelector(`[data-t="${focused}"]`)?.focus();
+  if (!sh.hidden && sh.dataset.kind === 'hp-info') {
+    if (S.rfb) renderHpInfo(sh);
+    else sh.hidden = true;
+  }
 }
 
 // Sheets open just below the toolbar, which wraps to two rows on a phone.
@@ -1196,12 +1297,8 @@ $('#tools').addEventListener('click', (e) => {
       return;
     case 'hp': return hpToggle();
     case 'hp-disable': return hpDisable();
-    case 'hp-quality':
-      if (S.hpQualityBusy) return;
-      if (!S.hpQuality) return requestHpQuality();
-      S.hpQualityBusy = true; renderTools();
-      // The opposite of what is on screen now (or of the saved choice while that is unknown).
-      return post({ ev: 'hp-quality', native: !(S.hpQuality ? hpQualityShown() : !!S.host.hp?.native) });
+    case 'hp-info': return toggleSheet('hp-info');
+    case 'hp-quality': return changeHpQuality();
     case 'hp-curtain':
       if (S.hpCurtainBusy) return;
       if (S.hpCurtain === null) return toast(T('viewer.hp.curtain.updateToast'));
@@ -1294,9 +1391,16 @@ function sendCombo(keys) {
 
 function toggleSheet(kind) {
   const sh = $('#sheet');
-  if (!sh.hidden && sh.dataset.kind === kind) { sh.hidden = true; return; }
+  const infoButton = $('#tools [data-t="hp-info"]');
+  if (!sh.hidden && sh.dataset.kind === kind) {
+    sh.hidden = true;
+    infoButton?.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  infoButton?.setAttribute('aria-expanded', String(kind === 'hp-info'));
   sh.dataset.kind = kind;
-  if (kind === 'mac-actions') { sh.innerHTML = macMenu(); } else if (kind === 'monitors') { sh.innerHTML = monitors.menu(); monitors.bindMenu(sh); } else if (kind === 'keys') {
+  if (kind === 'hp-info') { renderHpInfo(sh); }
+  else if (kind === 'mac-actions') { sh.innerHTML = macMenu(); } else if (kind === 'monitors') { sh.innerHTML = monitors.menu(); monitors.bindMenu(sh); } else if (kind === 'keys') {
     const mod = (k, label) => `<button data-mod="${k}" class="${S.mods.has(k) ? 'on' : ''}">${label}</button>`;
     const mods = isWin(S.host)
       ? mod('ctrl', 'Ctrl') + mod('alt', 'Alt') + mod('shift', '⇧') + mod('win', '⊞')
@@ -1331,6 +1435,15 @@ $('#sheet').addEventListener('click', async (e) => {
   }
   const a = e.target.closest('[data-a]');
   if (!a) return;
+  if (a.dataset.a === 'hp-action') return hpToggle();
+  if (a.dataset.a === 'hp-quality') return changeHpQuality();
+  if (a.dataset.a === 'hp-refresh') return requestHpStatus();
+  if (a.dataset.a === 'hp-screen' || a.dataset.a === 'hp-access') {
+    if (S.hpPermission?.busy) return;
+    S.hpPermission = { busy: true };
+    renderTools();
+    return post({ ev: 'hp-permissions', permission: a.dataset.a === 'hp-screen' ? 'screen' : 'access' });
+  }
   if (a.dataset.a === 'send') {
     const t = $('#clipOut').value;
     if (S.rfb && t && !S.viewOnly && opt('clipboard', true)) { S.rfb.clipboardPasteFrom(t); toast(T(isWin(S.host) ? 'viewer.toast.clipSent.pc' : 'viewer.toast.clipSent.mac')); }

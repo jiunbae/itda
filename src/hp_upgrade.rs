@@ -198,6 +198,8 @@ pub struct Status {
     pub running: bool,
     /// What its capture serves: "native" or "points" ("" from an Itda before the option).
     pub quality: String,
+    /// The setting the remote Mac will use for its next capture.
+    pub quality_selected: Option<&'static str>,
     pub quality_active: bool,
     /// It takes Mac screen actions as Itda's own keysyms (1.0.2+).
     pub actions: bool,
@@ -225,13 +227,39 @@ pub fn status(cfg: &SshCfg) -> io::Result<Status> {
     let out = run(cfg, &format!(r#"
 p="$HOME/Library/Application Support/Itda/hp-status"
 cat "$p" 2>/dev/null || true
+if [ "$(cat "${{p%/*}}/hp-quality" 2>/dev/null)" = native ]; then echo selected=native; else echo selected=points; fi
 age=$(( $(date +%s) - $(stat -f%m "$p" 2>/dev/null || echo 0) ))
 if [ "$age" -ge 0 ] && [ "$age" -le 15 ] && lsof -nP -a -c itda -iTCP:{port} -sTCP:LISTEN -t >/dev/null 2>&1; then echo running=1; else echo running=0; fi
 "#), None)?;
+    Ok(parse_status(&out))
+}
+
+fn parse_status(out: &str) -> Status {
     let yes = |k: &str| out.split_whitespace().any(|p| p == format!("{k}=1"));
     let val = |k: &str| out.split_whitespace().find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
     let quality = Some(val("quality")).filter(|q| matches!(*q, "native" | "points")).unwrap_or("").to_string();
-    Ok(Status {screen:yes("screen"),access:yes("access"),running:yes("running"),quality,quality_active:yes("quality_active"),actions:yes("actions"),capture:(val("capture_width").parse().unwrap_or(0),val("capture_height").parse().unwrap_or(0)),curtain:out.split_whitespace().any(|p| p.starts_with("curtain=")).then(|| yes("curtain")),curtain_error:val("curtain_error").to_string()})
+    let quality_selected = match (quality.as_str(), val("selected")) {
+        ("", _) => None, // Old remote server does not report or support quality.
+        (_, "native") => Some("native"),
+        (_, "points") => Some("points"),
+        _ => None,
+    };
+    Status {
+        screen: yes("screen"), access: yes("access"), running: yes("running"),
+        quality, quality_selected, quality_active: yes("quality_active"), actions: yes("actions"),
+        capture: (val("capture_width").parse().unwrap_or(0), val("capture_height").parse().unwrap_or(0)),
+        curtain: out.split_whitespace().any(|p| p.starts_with("curtain=")).then(|| yes("curtain")),
+        curtain_error: val("curtain_error").to_string(),
+    }
+}
+
+#[test]
+fn capture_quality_and_next_choice_are_independent() {
+    let capture = parse_status("quality=native quality_active=1 selected=points capture_width=2880 capture_height=1800");
+    assert_eq!(capture.quality, "native");
+    assert_eq!(capture.quality_selected, Some("points"));
+    assert_eq!(capture.capture, (2880, 1800));
+    assert_eq!(parse_status("screen=1 selected=native").quality_selected, None);
 }
 
 /// The guide and system settings open on the remote Mac, never on the viewer's computer.

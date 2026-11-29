@@ -35,6 +35,7 @@ try{
  const p=await browser.newPage({locale:'ko-KR'}),errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.addInitScript(()=>{
   window.ipcEvents=[];window.ipc={postMessage:m=>ipcEvents.push(JSON.parse(m))};
+  window.ItdaHpSetup = { begin() {}, close() {}, message() {} };
   window.WebSocket=class extends EventTarget {constructor(url){super();this.url=url;window.fixtureWs=this;}close(){}send(){}};
  });
  await p.clock.install();
@@ -128,13 +129,19 @@ try{
  mode={hp:false,locked:true,reason:'화면이 잠겨 있어 고성능 모드로 보여 줄 수 없습니다'};hpReady=false;readyRequests=0;
  await p.goto(before);
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('연결되지 않음'));
- assert(await p.evaluate(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('잠금을 풀면'))),'locked fallback did not say it will switch');
+ assert(await p.evaluate(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('자동으로 고성능 모드로 전환'))),'locked fallback did not say it will switch');
+ const info = p.locator('[data-t=hp-info]');
+ const panel = p.locator('#sheet[data-kind=hp-info]');
+ await info.click();
+ assert((await panel.innerText()).includes('로그인 화면') && (await panel.innerText()).includes('자동으로 고성능'), 'the persistent lock status did not explain automatic recovery');
+ assert(await panel.locator('[data-a=hp-action]').count() === 0, 'lock state offered setup instead of waiting for the screen');
  const lockedSessions=await p.evaluate(()=>fixtureSessions);
  await p.clock.runFor(4100);await p.waitForTimeout(50);await p.clock.runFor(4100);await p.waitForTimeout(50);
  assert(readyRequests>=2&&await p.evaluate(()=>fixtureSessions)===lockedSessions,'still-locked checks reconnected or never asked: '+readyRequests);
  hpReady=true;mode={hp:true};
  await p.clock.runFor(4100);await p.waitForTimeout(100);
  assert(await p.evaluate(()=>fixtureSessions)===lockedSessions+1,'unlock did not switch to high-performance');
+ await panel.locator('.hp-mode-name').filter({hasText:'고성능'}).waitFor();
  // A press meant as "try again" landing just after the switch must not turn it off.
  await hp.click();
  assert(!await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off')),'a press during the unlock switch turned high-performance off');
@@ -157,7 +164,7 @@ try{
   assert(now.sessions===base.sessions+1&&now.reconnecting===base.reconnecting&&now.errors===base.errors&&!now.status,'a lock during high-performance did not reconnect at once: '+JSON.stringify(now));
   assert(await p.evaluate(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('잠겨'))),'a lock during high-performance said nothing');
   await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('연결되지 않음'));
-  assert(await p.evaluate(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('잠금을 풀면'))),'the reconnect after a lock did not say it will switch back');
+  assert(await p.evaluate(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('자동으로 고성능 모드로 전환'))),'the reconnect after a lock did not say it will switch back');
   const locked=await p.evaluate(()=>fixtureSessions);
   hpReady=true;mode={hp:true};
   await p.clock.runFor(4100);await p.waitForTimeout(100);
@@ -185,7 +192,7 @@ try{
   const toasts=()=>p.evaluate(()=>[...document.querySelectorAll('.toast')].map(t=>t.textContent).join('|'));
   await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('연결되지 않음'));
   const said=await toasts();
-  assert(said.includes('다른 사용자가')&&said.includes('화면이 돌아오면')&&!said.includes('잠금을 풀면'),'another user taking the screen was explained as a lock: '+said);
+  assert(said.includes('다른 사용자가')&&said.includes('화면이 돌아오면')&&!said.includes('자동으로 고성능 모드로 전환'),'another user taking the screen was explained as a lock: '+said);
   const taken=await p.evaluate(()=>fixtureSessions);
   for(let i=0;i<230;i++){await p.clock.runFor(4100);await p.waitForTimeout(2);}
   const asked=readyRequests;
@@ -197,6 +204,57 @@ try{
   assert(await p.evaluate(()=>fixtureSessions)===taken+1,'did not switch back once the screen came back after 15 minutes');
   assert((await toasts()).includes('화면이 돌아와'),'the switch back did not say why');
  }
+ // Connection causes select recovery actions without guessing which permission is off.
+ async function showMode(report) {
+  mode = report;
+  await p.goto(before);
+  if (host.hp.on) await p.waitForFunction(() => !document.querySelector('[data-t=hp-info]')?.title.includes('확인 중') && !!document.querySelector('[data-t=hp-info]'));
+  await info.click();
+  await panel.waitFor();
+ }
+ host.hp.on = false;
+ await showMode(null);
+ assert((await panel.innerText()).includes('기본 화면 공유'),'the ordinary connection did not identify Screen Sharing');
+ assert(await panel.locator('[data-a=hp-action]').isVisible(),'ordinary Screen Sharing cannot open the setup');
+ host.hp.on = true;
+ await showMode({hp:false,code:'srv.hpNoPassword',setup:true});
+ assert((await panel.innerText()).includes('아직 설정되어 있지 않습니다'),'missing setup is indistinguishable from a connection failure');
+ await panel.locator('[data-a=hp-action]').click();
+ assert(await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-upgrade')),'not-configured state did not start setup');
+ await showMode({hp:false,code:'srv.hpSshRefused'});
+ assert((await panel.innerText()).includes('공유 → 원격 로그인'),'SSH refusal lacked the Remote Login remedy');
+ const prior = await p.evaluate(() => fixtureSessions);
+ await panel.locator('[data-a=hp-action]').click();
+ await p.waitForFunction(n => fixtureSessions === n + 1, prior);
+ assert(!await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-upgrade')),'Remote Login refusal restarted setup');
+ await showMode({hp:false,code:'srv.hpScreenDenied'});
+ const permissionReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1)?.req);
+ await sendStatus(permissionReq,{screen:false,access:false,running:true,quality_active:false});
+ assert((await panel.innerText()).includes('화면 기록 권한') && (await panel.innerText()).includes('손쉬운 사용 권한'),'remote permission diagnosis did not display both observed grants');
+ await panel.locator('[data-a=hp-screen]').click();
+ assert(await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-permissions' && m.permission==='screen')),'Screen Recording action did not open remote settings');
+ await p.evaluate(()=>itdaHp({id:'studio',helper:true}));
+ await panel.locator('[data-a=hp-access]').click();
+ assert(await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-permissions' && m.permission==='access')),'Accessibility action did not open remote settings');
+
+ await showMode({hp:true});
+ assert(await info.locator('.tl').isVisible() && (await info.innerText()).includes('고성능'),'actual mode is only in the tooltip');
+ let qualityReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
+ await sendStatus(qualityReq,{quality:'native',quality_selected:'points',capture_width:2880,capture_height:1800});
+ const values = () => panel.locator('dd').allTextContents();
+ assert((await values())[0].includes('Retina') && (await values())[1].includes('빠르게'),'pending Fast conflated selected and active capture');
+ assert((await panel.innerText()).includes('모두 연결을 끊고'),'pending change did not explain the last viewer');
+ await panel.locator('[data-a=hp-quality]').click();
+ assert(await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-quality' && m.native===true)),'pending Fast cannot be changed back to Retina');
+ await p.evaluate(()=>itdaHp({id:'studio',quality:true,ok:true}));
+ await panel.locator('.hp-mode-name').filter({hasText:'고성능'}).waitFor();
+ qualityReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
+ await sendStatus(qualityReq,{quality:'points',quality_selected:'native'});
+ assert((await values())[0].includes('빠르게') && (await values())[1].includes('Retina'),'pending Retina conflated selected and active capture');
+ await sendStatus(qualityReq,{quality:'native',quality_selected:'native',capture_width:2880,capture_height:1800});
+ assert(!(await panel.innerText()).includes('모두 연결을 끊고'),'applied Retina still shows pending');
+ await p.evaluate(() => I18N.setPref('en'));
+ assert((await panel.innerText()).includes('Current capture') && (await panel.innerText()).includes('Selected for next capture'), 'English quality detail lost the two values');
  assert(errors.length===0,errors.join('\n'));
- console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve session, settings and per-attempt token');
+ console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; mode panel explains recovery, remote permissions and both pending quality directions');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
