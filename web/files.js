@@ -380,7 +380,21 @@
         : n < 1073741824
           ? `${(n / 1048576).toFixed(1)} MB`
           : `${(n / 1073741824).toFixed(1)} GB`;
-  const resumedText = (job) => job.resumed_bytes > 0 ? T("files.job.resumed", { bytes: bytes(job.resumed_bytes) }) : "";
+  function resumeInfo(job) {
+    if (!["running", "failed", "cancelled"].includes(job.state)) return {};
+    const mode = job.state === "cancelled" && job.resume_mode === "sftp" ? "restart" : job.resume_mode;
+    if (mode === "sftp") return {
+      label: job.state === "running" && job.resumed_bytes > 0
+        ? T("files.job.resumed", { bytes: bytes(job.resumed_bytes) }) : T("files.job.resumePossible"),
+      tooltip: T("files.job.resumeLimit"),
+    };
+    if (mode === "restart") return { label: T("files.job.resumeRestart") };
+    if (mode === "rsync") return { label: T("files.job.resumeRsync"), tooltip: T("files.job.resumeRsyncHint") };
+    // Transfers started before these events had a resume mode may still report an offset.
+    return job.state === "running" && job.resumed_bytes > 0
+      ? { label: T("files.job.resumed", { bytes: bytes(job.resumed_bytes) }), tooltip: T("files.job.resumeLimit") }
+      : {};
+  }
   // This computer as a place of its own (a label: capitalized, unlike HERE in a sentence).
   const here = () => MAC ? T("files.here.mac") : T("files.here.pc");
   const nativeName = () => MAC ? "Finder" : T("files.explorer");
@@ -752,7 +766,7 @@
       <div class="field"><label>${T("files.setup.account")}</label><select class="input" name="account"><option value="">${T("files.setup.deviceAccount")}${host.login_user ? ` · ${esc(host.login_user)}` : ""}</option>${S.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.user)} · ${esc(a.user)}</option>`).join("")}<option value="custom">${T("files.setup.custom")}</option></select></div>
       <div class="field files-custom" style="margin-top:12px"><label>${T("files.setup.user")}</label><input class="input" name="user" value="${esc(f.user || "")}" autocomplete="username"></div>
       <details class="files-password"><summary>${T("files.setup.password")}</summary><div class="field"><label>${T("files.setup.passwordLabel")}</label><input class="input" name="password" type="password" autocomplete="current-password" placeholder="${T("files.setup.passwordPh")}"></div><label class="check"><input name="save_password" type="checkbox" checked>${MAC ? T("files.setup.savePassword.mac") : T("files.setup.savePassword.win")}</label></details>
-      <details class="files-advanced"><summary>${T("files.connectionSettings")}</summary><div class="field"><label>${T("files.setup.method")}</label><select class="input" name="method"><option value="auto">${T("files.setup.auto")}</option><option value="sftp">SSH / SFTP</option><option value="smb">${T("files.setup.smb", { app: nativeName() })}</option></select></div><div class="row"><div class="field" style="flex:1"><label>${T("files.setup.host")}</label><input class="input" name="host" value="${esc(address)}"></div><div class="field" style="width:90px"><label>${T("share.port")}</label><input class="input" name="port" type="number" min="1" max="65535" value="${shownPort}"></div></div><div class="field"><label>${T("files.setup.path")}</label><input class="input" name="path" value="${esc(f.path || "")}" placeholder="${T("files.setup.pathPh")}"></div><div class="field"><label>${T("files.setup.share")}</label><input class="input" name="share" value="${esc(f.share || "")}" placeholder="${T("files.setup.sharePh")}"></div><p class="hint">${T("files.setup.autoHint", { app: nativeName() })}</p></details>
+      <details class="files-advanced"><summary>${T("files.connectionSettings")}</summary><div class="field"><label>${T("files.setup.method")}</label><select class="input" name="method"><option value="auto">${T("files.setup.auto")}</option><option value="sftp">SSH / SFTP</option><option value="smb">${T("files.setup.smb", { app: nativeName() })}</option></select></div><div class="row"><div class="field" style="flex:1"><label>${T("files.setup.host")}</label><input class="input" name="host" value="${esc(address)}"></div><div class="field" style="width:90px"><label>${T("share.port")}</label><input class="input" name="port" type="number" min="1" max="65535" value="${shownPort}"></div></div><div class="field"><label>${T("files.setup.path")}</label><input class="input" name="path" value="${esc(f.path || "")}" placeholder="${T("files.setup.pathPh")}"></div><div class="field"><label>${T("files.setup.share")}</label><input class="input" name="share" value="${esc(f.share || "")}" placeholder="${T("files.setup.sharePh")}"></div><p class="hint">${T("files.setup.autoHint", { app: nativeName() })}</p><p class="hint">${T("files.setup.smbRetry", { app: nativeName() })}</p></details>
       <p class="hint">${T("files.setup.hint")}</p><div class="files-dialog-error" role="alert">${esc(error)}</div></div><div class="foot"><button class="btn" data-close>${T("common.cancel")}</button><button class="btn primary" data-connect>${T("files.openFiles")}</button></div></div>`;
     document.body.append(setup);
     const progress = document.createElement("div");
@@ -1686,7 +1700,7 @@
     const retryNote = retry ? `<div class="files-retry-note"><p>${retryLead}${retry.done ? ` ${T("files.retry.done", { count: retry.done })}` : ""}</p>${partialFolder ? `<p>${move ? T("files.retry.partialFolder.move", { name: esc(partialFolder) }) : T("files.retry.partialFolder.copy", { name: esc(partialFolder) })} ${names.length > 1 ? T("files.retry.mergeOthers") : T("files.retry.merge")} ${move ? T("files.retry.skipKeep.move") : T("files.retry.skipKeep.copy")}</p>` : ""}${partialFile ? `<p>${T("files.retry.partialFile", { name: esc(partialFile) })}</p>` : ""}<p class="hint">${move ? T("files.retry.check.move") : T("files.retry.check.copy")}</p></div>` : "";
     const r = await prompt(
       retry ? move ? T("files.transfer.retryMove") : T("files.transfer.retryCopy") : move ? T("files.transfer.move") : T("files.transfer.copy"),
-      `${retryNote}<p><b>${esc(names.length === 1 ? names[0] : T("files.items", { count: names.length }))}</b></p><p class="hint">${esc(where(from, source, cross ? origin.id : id))} → ${esc(where(to, destination, id))}</p>${collisions.length ? `<p>${T("files.transfer.collisions", { count: collisions.length })}</p>` : listed ? "" : `<p class="hint">${T("files.transfer.unlisted")}</p>`}${conflictField}<details><summary>${T("files.transfer.options")}</summary><div class="field"><label>${T("files.transfer.engine")}</label><select class="input" name="engine"><option value="auto">${T("files.engine.auto")}</option><option value="sftp" ${retry?.engine === "sftp" ? "selected" : ""}>${T("files.engine.sftp")}</option><option value="rsync" ${deltaEligible ? "" : "disabled"} ${retry?.engine === "rsync" && deltaEligible ? "selected" : ""}>${T("files.engine.rsync")}</option></select></div><p class="hint">${T("files.engine.hint")}</p></details>${move ? `<p class="hint">${T("files.transfer.moveHint")}</p>` : ""}`,
+      `${retryNote}<p><b>${esc(names.length === 1 ? names[0] : T("files.items", { count: names.length }))}</b></p><p class="hint">${esc(where(from, source, cross ? origin.id : id))} → ${esc(where(to, destination, id))}</p>${collisions.length ? `<p>${T("files.transfer.collisions", { count: collisions.length })}</p>` : listed ? "" : `<p class="hint">${T("files.transfer.unlisted")}</p>`}${conflictField}<details><summary>${T("files.transfer.options")}</summary><div class="field"><label>${T("files.transfer.engine")}</label><select class="input" name="engine"><option value="auto">${T("files.engine.auto")}</option><option value="sftp" ${retry?.engine === "sftp" ? "selected" : ""}>${T("files.engine.sftp")}</option><option value="rsync" ${deltaEligible ? "" : "disabled"} ${retry?.engine === "rsync" && deltaEligible ? "selected" : ""}>${T("files.engine.rsync")}</option></select></div><p class="hint">${T("files.engine.hint")}</p></details><p class="hint">${T(from === "remote" && to === "local" && !move ? "files.transfer.resumeDownload" : "files.transfer.resumeOther")}</p>${move ? `<p class="hint">${T("files.transfer.moveHint")}</p>` : ""}`,
       [
         ["cancel", T("common.cancel")],
         ["ok", retry ? move ? T("files.transfer.retryMoveButton") : T("files.transfer.retryCopyButton") : move ? T("transfers.move") : T("transfers.copy"), true],
@@ -1833,8 +1847,9 @@
         const actions = live
           ? `<progress ${j.total ? `max="${j.total}" value="${j.bytes || 0}"` : ""}></progress><button class="btn sm" data-id="file-job-cancel-${esc(j.job)}" data-cancel-job="${esc(j.job)}">${T("common.cancel")}</button>`
           : `${ended && j.request ? `<button class="btn sm" data-id="file-job-retry-${esc(j.job)}" data-retry-job="${esc(j.job)}">${j.source_closed ? T("files.job.openSource") : T("files.job.retry")}</button>` : ""}${device && tabOf(j.id) ? `<button class="btn sm" data-id="file-job-goto-${esc(j.job)}" data-goto-job="${esc(j.job)}">${T("files.job.gotoTab", { name: esc(label(device)) })}</button>` : ""}<button class="btn sm" data-id="file-job-dismiss-${esc(j.job)}" data-dismiss-job="${esc(j.job)}" aria-label="${T("files.job.dismiss")}">${T("common.close")}</button>`;
-        const resumed = live && resumedText(j);
-        return `<div class="files-job ${ended ? "ended" : ""}" data-id="file-job-${esc(j.job)}"><span>${j.engine === "rsync" ? T("files.job.delta") : T("files.job.file")}</span><span class="job-label" title="${esc(j.error || j.file || "")}">${device ? `${esc(label(device))} · ` : ""}${esc(what)} · ${esc(text)}${resumed ? ` · ${esc(resumed)}` : ""}${progress}${j.error ? ` · ${esc(j.error)}` : ""}${hint}</span>${actions}</div>`;
+        const resume = resumeInfo(j);
+        const tooltip = [j.error || j.file, resume.tooltip].filter(Boolean).join("\n");
+        return `<div class="files-job ${ended ? "ended" : ""}" data-id="file-job-${esc(j.job)}"><span>${j.engine === "rsync" ? T("files.job.delta") : T("files.job.file")}</span><span class="job-label" title="${esc(tooltip)}">${device ? `${esc(label(device))} · ` : ""}${esc(what)} · ${esc(text)}${resume.label ? ` · ${esc(resume.label)}` : ""}${progress}${j.error ? ` · ${esc(j.error)}` : ""}${hint}</span>${actions}</div>`;
       })
       .join(""));
     box.querySelectorAll("[data-cancel-job]").forEach(
@@ -2529,7 +2544,7 @@
     network,
     refreshNetwork,
     // The app's transfers (their file window closed), for the main window's list.
-    transfers: () => [...jobs.values()].filter(j => j.orphan).map(j => ({ ...j, resumeLabel: resumedText(j), name: transferName(j), device: hostById(j.id) ? label(hostById(j.id)) : T("files.thisComputer") })),
+    transfers: () => [...jobs.values()].filter(j => j.orphan).map(j => ({ ...j, resume: resumeInfo(j), name: transferName(j), device: hostById(j.id) ? label(hostById(j.id)) : T("files.thisComputer") })),
     cancelTransfer,
     dismissTransfer,
   };

@@ -45,11 +45,11 @@ impl Endpoint {
             cfg: remote.map(|c| c.cfg.clone()),
         })
     }
-    /// Remove a staged copy that didn't get its name. A cancel stops this side's SFTP session
+    /// Remove a staged copy that didn't get its name. A disconnect or cancel stops this side's SFTP session
     /// with the job, so a remote leftover is removed through a new session; the server may
     /// still hold the file open for a moment after the old one closed.
-    fn discard(&mut self, p: &str, cancelled: bool) {
-        if self.remove(p, false).is_ok() || !cancelled {
+    fn discard(&mut self, p: &str, reconnect: bool) {
+        if self.remove(p, false).is_ok() || !reconnect {
             return;
         }
         let Some(cfg) = &self.cfg else { return };
@@ -497,15 +497,15 @@ struct Context {
 }
 impl Context {
     fn progress(&mut self, n: u64, total: u64, file: &str) {
-        self.download_progress(n, total, file, 0);
+        self.download_progress(n, total, file, 0, "restart");
     }
-    fn download_progress(&mut self, n: u64, total: u64, file: &str, resumed: u64) {
+    fn download_progress(&mut self, n: u64, total: u64, file: &str, resumed: u64, resume_mode: &str) {
         if self.last.elapsed() < Duration::from_millis(100) && n < total && (resumed == 0 || n != resumed) {
             return;
         }
         self.last = Instant::now();
         (self.emit)(
-            json!({"type":"files_job","id":self.id,"job":self.job,"state":"running","file":file,"bytes":n,"total":total,"resumed_bytes":resumed,"files":self.done,"engine":"sftp"}),
+            json!({"type":"files_job","id":self.id,"job":self.job,"state":"running","file":file,"bytes":n,"total":total,"resumed_bytes":resumed,"resume_mode":resume_mode,"files":self.done,"engine":"sftp"}),
         );
     }
     fn copy(
@@ -592,7 +592,7 @@ impl Context {
             if e.size == before.size && e.modified == before.modified {
                 if self.compare_contents {
                     (self.emit)(json!({"type":"files_job","id":self.id,"job":self.job,"state":"running",
-                        "file":before.name,"engine":"sftp","detail":tr!("fx.transfer.contentsComparing")}));
+                        "file":before.name,"engine":"sftp","resume_mode":"restart","resumed_bytes":0,"detail":tr!("fx.transfer.contentsComparing")}));
                     self.control.check()?;
                     let source_hash = src.hash(from, before.size, &self.control)?;
                     if source_hash == dst.hash(&to, e.size, &self.control)? {
@@ -634,6 +634,9 @@ impl Context {
         } else {
             None
         };
+        (self.emit)(json!({"type":"files_job","id":self.id,"job":self.job,"state":"running",
+            "file":before.name,"engine":"sftp","resume_mode":if download.is_some() {"sftp"} else {"restart"},
+            "resumed_bytes":0,"bytes":null,"total":before.size,"detail":null}));
         // Stage beside the destination. Cancellation never changes the old destination.
         let temporary = format!(".itda-{}.partial", crate::store::new_id());
         let staging = if let Some(download) = &download {
@@ -686,7 +689,7 @@ impl Context {
             } else if let Some(download) = &download {
                 let sftp = src.sftp.as_mut().expect("an SFTP download");
                 expected_hash = Some(download.copy(sftp, from, &before, &control, |n, offset| {
-                    self.download_progress(n, before.size, &before.name, offset);
+                    self.download_progress(n, before.size, &before.name, offset, "sftp");
                 })?);
             } else {
                 let mut opts = OpenOptions::new();
@@ -768,8 +771,12 @@ impl Context {
             self.done += 1;
             Ok(())
         })();
-        if result.is_err() && download.is_none() {
-            dst.discard(&staging, self.control.cancel.load(Ordering::Relaxed));
+        if let Err(e) = &result {
+            if download.is_none() {
+                let disconnected = matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::NotConnected);
+                dst.discard(&staging, disconnected || self.control.cancel.load(Ordering::Relaxed));
+            }
         }
         result
     }
@@ -1037,7 +1044,7 @@ pub fn start(v: Value, host: Host, emit: Emit) {
                 }
                 if can_delta {
                     emit(
-                        json!({"type":"files_job","id":id,"job":job,"state":"running","file":n,"engine":"rsync","detail":tr!("fx.transfer.rsyncComparing")}),
+                        json!({"type":"files_job","id":id,"job":job,"state":"running","file":n,"engine":"rsync","resume_mode":"rsync","resumed_bytes":0,"bytes":null,"total":null,"detail":tr!("fx.transfer.rsyncComparing")}),
                     );
                     let rc = rsync_end.as_ref().ok_or_else(|| error(tr!("fx.transfer.rsyncUnavailable")))?;
                     match run_rsync(&rc.cfg, &from, &to, from_remote, entry.dir, cx.compare_contents, &control) {
@@ -1049,7 +1056,7 @@ pub fn start(v: Value, host: Host, emit: Emit) {
                         Err(e) => {
                             crate::log!("files: rsync failed, copying over SFTP instead: {e}");
                             emit(
-                                json!({"type":"files_job","id":id,"job":job,"state":"running","file":n,"engine":"sftp","detail":tr!("fx.transfer.rsyncFallback")}),
+                                json!({"type":"files_job","id":id,"job":job,"state":"running","file":n,"engine":"sftp","resume_mode":null,"detail":tr!("fx.transfer.rsyncFallback")}),
                             );
                             cx.copy(&mut src, &mut dst, &from, &to, 0)?;
                         }
@@ -1426,7 +1433,7 @@ mod tests {
                 assert_eq!(saved().bytes, checkpoint.bytes);
                 DownloadStage::discard(&stage.checkpoint);
             } else {
-                assert!(!events.is_empty() && events.iter().all(|e| e["resumed_bytes"].as_u64() == Some(offset)));
+                assert!(!events.is_empty() && events.iter().filter(|e| e["bytes"].is_number()).all(|e| e["resumed_bytes"].as_u64() == Some(offset) && e["resume_mode"] == "sftp"));
             }
             assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
         }
@@ -1439,6 +1446,74 @@ mod tests {
         assert!(copy(&mut cx, &mut source(&control), &mut dst).is_err());
         assert_eq!(fs::read(&to).unwrap(), b"existing destination");
         assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1, "cancel left staging");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_sftp_upload_restarts_with_the_previous_destination_intact() {
+        let server = std::env::var_os("ITDA_SFTP_SERVER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() {
+            return;
+        }
+        let (root, mut src, mut dst, mut cx) = fixture();
+        let log = root.join("sftp-upload.log");
+        let connect = |control: &Control| {
+            let child = Command::new(&server)
+                .args(["-e", "-l", "INFO"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(File::create(&log).unwrap())
+                .spawn()
+                .unwrap();
+            Sftp::start(child, control).unwrap()
+        };
+        let from = root.join("from/file.bin");
+        let to = root.join("to/file.bin");
+        let payload = vec![19; 9 << 20];
+        fs::write(&from, &payload).unwrap();
+        fs::write(&to, b"old destination").unwrap();
+        cx.policy = "replace".into();
+        cx.same_fs = false;
+        let transport = Arc::new(Control::default());
+        dst.sftp = Some(connect(&transport));
+        cx.emit = Arc::new(move |event| {
+            if event["bytes"].as_u64().is_some_and(|n| n > 0) {
+                assert_eq!(event["resume_mode"], "restart");
+                transport.stop();
+            }
+        });
+        let copy = |cx: &mut Context, src: &mut Endpoint, dst: &mut Endpoint| {
+            cx.last = Instant::now() - Duration::from_secs(1);
+            cx.copy(src, dst, from.to_str().unwrap(), to.to_str().unwrap(), 0)
+        };
+        assert!(copy(&mut cx, &mut src, &mut dst).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"old destination");
+        assert_eq!(fs::read(&from).unwrap(), payload);
+        dst.sftp.take();
+        let before_retry: Vec<_> = fs::read_dir(root.join("to"))
+            .unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert!(before_retry.iter().all(|file| !file.is_dir()), "upload created a download checkpoint");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        cx.emit = Arc::new(move |event| seen.lock().unwrap().push(event));
+        dst.sftp = Some(connect(&cx.control));
+        copy(&mut cx, &mut src, &mut dst).unwrap();
+        assert_eq!(Sha256::digest(fs::read(&to).unwrap()), Sha256::digest(&payload));
+        let written: u64 = fs::read_to_string(&log).unwrap().lines().filter_map(|line| {
+            line.split_once("bytes written ")?.1.split_whitespace().next()?.parse::<u64>().ok()
+        }).sum();
+        assert_eq!(written, payload.len() as u64, "retry did not upload the entire file");
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|event| event["bytes"] == payload.len() as u64));
+        assert!(events.iter().all(|event| event["resume_mode"] == "restart" && event["resumed_bytes"] == 0));
+        // The retry wrote through a fresh staging name even if the disconnected server
+        // left its old partial behind.
+        assert!(before_retry.iter().filter(|path| **path != to).all(|path| {
+            fs::metadata(path).is_ok_and(|meta| meta.len() < payload.len() as u64)
+        }));
+        drop(dst);
         fs::remove_dir_all(root).unwrap();
     }
 
