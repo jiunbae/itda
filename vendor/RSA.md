@@ -18,3 +18,11 @@ The stable RSA release addresses [RUSTSEC-2023-0071](https://rustsec.org/advisor
 Use the published upstream crates once their dependency constraints select a patched
 RSA version. Run the unfiltered audit and verify RDP TLS and NLA on both platforms
 when updating these dependencies.
+
+## curve25519-dalek 5.1.0
+
+Picky and SSPI pinned the 5.0.0-rc.1 / 3.0.0-rc.1 pre-releases of `curve25519-dalek`,
+`ed25519-dalek` and `x25519-dalek`. Their manifests here select the stable
+`curve25519-dalek` 5.1.0, `ed25519-dalek` 3.0.0 and `x25519-dalek` 3.0.0, which address
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) (AVX-512 scalar
+multiplication bug).

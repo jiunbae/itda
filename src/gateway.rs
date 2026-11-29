@@ -500,7 +500,7 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
     let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
     let signed_devices = credentials.known_devices.as_ref().zip(wall);
     let known_id = signed_devices.and_then(|(key, now)| key.validate(cookie_of(req, known::COOKIE)?, now, secure));
-    let from = known_id.map_or_else(|| source(req, peer), pin::Source::Device);
+    let address = source(req, peer);
     let pin = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v["pin"].as_str().map(str::to_string)).unwrap_or_default();
     let decision = {
         let mut limiter = PIN_LIMITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -508,9 +508,12 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
             return Ok(());
         }
         let now = Instant::now();
-        limiter.get_or_insert_with(|| pin::Limiter::new(now)).check(now, from, || {
-            eq_ct(pin.trim().as_bytes(), credentials.pin.as_bytes())
-        })
+        let limiter = limiter.get_or_insert_with(|| pin::Limiter::new(now));
+        let verify = || eq_ct(pin.trim().as_bytes(), credentials.pin.as_bytes());
+        match known_id {
+            Some(id) => limiter.check_known(now, id, address, verify),
+            None => limiter.check(now, address, verify),
+        }
     };
     match decision {
         pin::Decision::Accepted => {}
@@ -953,7 +956,7 @@ fn handle(
                 let st = store::load_settings();
                 json!({"mac": st.mac_scroll})
             });
-            json_resp(&mut c, if ok { "200 OK" } else { "401 Unauthorized" }, json!({"ok": ok, "local": local, "scroll": scroll}))
+            json_resp(&mut c, if ok { "200 OK" } else { "401 Unauthorized" }, json!({"ok": ok, "local": local, "scroll": scroll, "secure": secure}))
         }
         (_, "/api/hosts") if ok => {
             let mut hosts = hosts_json();
@@ -1439,6 +1442,29 @@ mod tests {
         assert!(authed(&request, false, true));
         assert!(!authed(&request, false, false));
         assert!(!authed(&request, true, true));
+    }
+
+    #[test]
+    fn viewer_me_reports_https_only_from_a_loopback_proxy() {
+        use super::*;
+        let policy = store::Web::default();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        for (peer, forwarded, secure) in [
+            ("127.0.0.1:5000", "", false),
+            ("127.0.0.1:5000", "X-Forwarded-Proto: https\r\n", true),
+            ("192.0.2.1:5000", "X-Forwarded-Proto: https\r\n", false),
+        ] {
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            write!(client, "GET /api/me HTTP/1.1\r\nHost: localhost\r\n{forwarded}\r\n").unwrap();
+            let (server, _) = listener.accept().unwrap();
+            handle(server, peer.parse().unwrap(), Some(&policy), None, &AtomicBool::new(false)).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 401"));
+            let body: serde_json::Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["secure"], secure);
+        }
     }
 
     #[test]
