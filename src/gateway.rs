@@ -627,6 +627,8 @@ fn nearby_json() -> serde_json::Value {
     let ts = std::thread::spawn(crate::tailscale::status);
     let mut out: Vec<serde_json::Value> = crate::mdns::browse(Duration::from_millis(1500))
         .found.into_iter()
+        // A browser opens screens: a device found only through SSH has none.
+        .filter(|f| !f.files_only)
         .map(|f| {
             let os = if f.os == "windows" { "windows" } else { "mac" };
             // A PC with Itda but sharing off can still be opened over Remote Desktop.
@@ -648,7 +650,8 @@ fn nearby_json() -> serde_json::Value {
             }
         }
     }
-    let book: Vec<String> = store::load_hosts().iter().map(|h| tunnel::split_host(&h.host, 0).0.to_ascii_lowercase()).collect();
+    // (A files-only connection to the same address doesn't make its screen "saved".)
+    let book: Vec<String> = store::load_hosts().iter().filter(|h| !h.is_files()).map(|h| tunnel::split_host(&h.host, 0).0.to_ascii_lowercase()).collect();
     let me = this_machine().to_ascii_lowercase();
     out.retain(|f| {
         let h = tunnel::split_host(f["host"].as_str().unwrap_or(""), 0).0.to_ascii_lowercase();

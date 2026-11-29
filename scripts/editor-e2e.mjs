@@ -298,6 +298,27 @@ try {
   const s3 = (await saved()).at(-1).host;
   assert(s3.kind === "files" && s3.os === "linux" && s3.user === "pi" && s3.ssh.on === false, `files-only save: ${JSON.stringify({ kind: s3.kind, os: s3.os, user: s3.user, ssh: s3.ssh })}`);
   await page.evaluate(() => closeModal());
+  // A NAS found on this Wi-Fi only through SSH (Bonjour _sftp-ssh/_ssh) is offered as a
+  // files-only device on its advertised port; a saved one (the "NAS" above, pi) isn't offered again.
+  const nasFound = { name: "Backup NAS", host: "backup.local:2222", hostname: "backup.local", ip: "192.168.0.70", port: 0, os: "", itda: false, share: false, rdp: false, ssh_port: 2222, files_only: true };
+  const savedPi = { name: "pi", host: "pi.local", hostname: "pi.local", ip: "192.168.0.71", port: 0, os: "", itda: false, share: false, rdp: false, ssh_port: 22, files_only: true };
+  await page.evaluate(([a, b]) => { S.hosts.push({ id: "pi", name: "pi", host: "pi.local", user: "pi", kind: "files", os: "linux", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } }); itda.recv({ type: "found", found: [a, b], scan_status: "finished" }); go("nearby"); }, [nasFound, savedPi]);
+  const nasRow = page.locator('.found', { has: page.locator('[data-act="add-found"][data-host="backup.local:2222"]') });
+  assert(await nasRow.count() === 1 && (await nasRow.innerText()).includes("파일만 (SSH)") && (await nasRow.innerText()).includes("SSH 2222"), "SSH-only NAS not offered as files-only with its port");
+  assert(await page.locator('[data-act="add-found"][data-host="pi.local"]').count() === 0, "a saved SSH device was offered again");
+  const savedNasFound = { ...nasFound, name: "NAS again", host: "nas.local:2222", hostname: "nas.local", ip: "192.168.0.69" };
+  await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, savedNasFound]);
+  assert(await page.locator('[data-act="add-found"][data-host="nas.local:2222"]').count() === 0, "the saved files-only NAS was offered again");
+  // That files-only entry doesn't hide the same machine's screen turned on later.
+  const piScreen = { name: "pi screen", host: "pi.local", hostname: "pi.local", ip: "192.168.0.71", port: 5900, os: "", itda: false, share: true, rdp: false, ssh_port: 0, files_only: false };
+  await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, piScreen]);
+  assert(await page.locator('[data-act="add-found"][data-host="pi.local"]').count() === 1, "a saved files-only entry hid the same address's screen");
+  await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, savedNasFound]);
+  await nasRow.locator('[data-act="add-found"]').click();
+  await settled();
+  assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only NAS not added as files-only");
+  assert(await page.locator("#f-host").inputValue() === "backup.local:2222", `port not prefilled: ${await page.locator("#f-host").inputValue()}`);
+  await page.evaluate(() => { closeModal(); S.hosts = S.hosts.filter(h => h.id !== "pi"); itda.recv({ type: "found", found: [], scan_status: "finished" }); });
   // A tailnet Linux peer answering only SSH is offered as a files-only device.
   await page.evaluate(() => { S.tailnet = { running: true, me: { name: "me", dns: "me.tail.ts.net", ip: "100.64.0.1", os: "macOS", online: true }, peers: [{ name: "backup-box", dns: "backup-box.tail.ts.net", ip: "100.64.0.9", os: "linux", online: true, files_only: true }] }; go("nearby"); });
   await page.locator('[data-act="add-found"][data-host="backup-box.tail.ts.net"]').click();
