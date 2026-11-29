@@ -788,7 +788,11 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
     }
     let emit: Emit = Arc::new(move |mut m| { m["window"] = window.clone(); emit(m); });
     if op == "release" { retire(key); return; }
-    if op == "connect" { retired().lock().unwrap().remove(&key); }
+    // A connection this page had let go stays registered only for the jobs still running on
+    // it. One signed in with a one-time password is not revived by opening the page again:
+    // those jobs keep their own reference, and this connect signs in afresh.
+    let stale_one_time = op == "connect" && retired().lock().unwrap().remove(&key)
+        && connection(&key).is_ok_and(|c| c.one_time);
     if op == "cancel" {
         if let Some((owner, c)) = jobs().lock().unwrap().get(&get(&v, "job")) {
             if owner == &key { c.stop(); }
@@ -807,7 +811,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
         let result = (|| -> io::Result<Value> {
             match op.as_str() {
                 "connect" => {
-                    if v["reuse"] == true {
+                    if v["reuse"] == true && !stale_one_time {
                         if let Ok(c) = connection(&key) {
                             if c.options == host.files && c.control.check().is_ok() {
                                 let entries = c.browse.lock().unwrap().list(&c.home)?;
@@ -818,7 +822,12 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                             }
                         }
                     }
-                    disconnect(&key);
+                    if stale_one_time {
+                        // Let it go without stopping its jobs; it closes when they finish.
+                        connections().lock().unwrap().remove(&key);
+                    } else {
+                        disconnect(&key);
+                    }
                     let control = Arc::new(Control::default());
                     connecting()
                         .lock()
@@ -1902,6 +1911,43 @@ mod tests {
         super::disconnect(&key);
         assert!(super::transfer_source(&key, None, Some(&token)).is_err(), "a disconnected tab's drag lent its connection");
         super::drag::release(&token);
+    }
+    /// A one-time-password connection kept only by a running download after its last tab
+    /// closed is not revived by opening that page again: the new connect signs in afresh,
+    /// the download keeps its own reference, and nothing of the old one is left registered.
+    #[test]
+    fn reopening_a_page_does_not_revive_its_retired_one_time_connection() {
+        if crate::tunnel::ssh_exe().is_none() { return; }
+        let id = format!("test-{}", crate::store::new_id());
+        let page = crate::store::new_id();
+        let key = super::scoped_id(&id, &json!(page));
+        // Nothing listens on port 1: a fresh sign-in fails at once; only a revival succeeds.
+        let options: Options = serde_json::from_value(json!({"method": "sftp", "host": "127.0.0.1", "port": 1, "user": "pi"})).unwrap();
+        let Some(c) = test_connection(true, test_cfg("127.0.0.1", 1)) else { return };
+        let c = Arc::new(Connection { options: options.clone(), ..Arc::try_unwrap(c).ok().unwrap() });
+        super::connections().lock().unwrap().insert(key.clone(), c);
+        // A download running on it holds the connection; then the tab closes.
+        let download = super::connection(&key).unwrap();
+        let job = crate::store::new_id();
+        let running = Arc::new(Control::default());
+        super::jobs().lock().unwrap().insert(job.clone(), (key.clone(), running.clone()));
+        super::retire(key.clone());
+        assert!(super::connection(&key).is_ok());
+        // The same window opens that device again.
+        let host = Host { id: id.clone(), host: "127.0.0.1".into(), os: "linux".into(), files: options, ..Default::default() };
+        let (send, receive) = std::sync::mpsc::channel();
+        let send = Mutex::new(send);
+        super::dispatch(json!({"op": "connect", "window": page, "reuse": true}), host, Login::default(),
+            Arc::new(move |m| { if m["op"] == "connect" { let _ = send.lock().unwrap().send(m); } }));
+        let result = receive.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(result["ok"], false, "the retired one-time connection was revived: {result}");
+        assert!(super::connection(&key).is_err(), "the old connection is still registered");
+        // The download is unaffected and still has its session.
+        assert!(running.check().is_ok());
+        assert!(download.browse.lock().unwrap().list("/").is_ok());
+        super::jobs().lock().unwrap().remove(&job);
+        super::cleanup_retired(&key);
+        assert!(super::connection(&key).is_err() && !super::retired().lock().unwrap().contains(&key));
     }
     /// A Finder export accepted while its window was open keeps the source it took, even when
     /// the window closes while the export waits for a slot (here: before it runs).
