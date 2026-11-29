@@ -103,10 +103,11 @@ try{
   await icons(win);await win.goto(base+'/web/?files=__network');
   // Restored records have a new sequence and omit raw diagnostics and live request tokens.
   const failed=app({id:'__network',job:'bg-3',seq:1,state:'failed',completed_names:['Photos'],partial:null,moving:true});
-  const running=app({id:'__network',job:'bg-4',state:'running',file:'big.iso',bytes:1,total:9});
+  const running=app({id:'__network',job:'bg-4',state:'running',file:'big.iso',bytes:3<<20,total:9<<20,resumed_bytes:2<<20});
   await win.evaluate(({h,jobs})=>{itda.recv({type:'state',hosts:h,accounts:[],settings:{onboarded:true,theme:'light'},sessions:{},files_jobs:jobs});},{h:hosts,jobs:[failed,running]});
   const layer=win.locator('.files-layer');
   await layer.locator('[data-id="file-job-bg-3"]').waitFor();
+  assert((await layer.locator('[data-id="file-job-bg-4"]').innerText()).includes('2.0 MB부터 이어받는 중'),'File window omitted the resumed offset');
   assert(!await win.locator('#toasts .toast').count(),'A snapshot was announced');
   const winPackets=()=>win.evaluate(()=>testPackets);
   assert(!(await winPackets()).some(x=>x.op==='transfer'),'Loading history started a transfer');
