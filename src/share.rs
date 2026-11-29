@@ -30,7 +30,7 @@ pub(crate) fn name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into())
 }
 
-pub(crate) fn ready() -> Result<(), String> {
+pub(crate) fn ready() -> std::io::Result<()> {
     Ok(())
 }
 

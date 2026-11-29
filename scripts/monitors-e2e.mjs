@@ -72,6 +72,25 @@ try{
  await page.goto(`http://127.0.0.1:${port}/?open=monitors-fixture`);
  await page.waitForFunction(()=>window.ItdaMonitorOwner?.state().screens.length===2);
  await page.waitForFunction(()=>window.ItdaMonitorOwner?.state().canvas?.getContext('2d').getImageData(950,200,1,1).data[2]>200);
+ const refusals = await page.evaluate(() => {
+  const message = 'Screen Recording is disabled';
+  return [[0x49544401, message], [1, message + '\nitda:screen-recording-denied']].map(([status, reason]) => {
+   const rfb = Object.create(window.RFB.prototype);
+   const fields = [status, reason.length];
+   let event;
+   rfb._rfbVersion = 3.8;
+   rfb._sock = {rQwait: () => false, rQshift32: () => fields.shift(), rQshiftStr: () => reason};
+   rfb.dispatchEvent = e => event = e.detail;
+   rfb._fail = failure => failure;
+   if (!rfb._handleSecurityResult() || rfb._rfbInitState !== 'SecurityReason') throw Error('noVNC did not read the refusal reason');
+   const failure = rfb._handleSecurityReason();
+   return {event, failure};
+  });
+ });
+ for (const {event, failure} of refusals) {
+  assert(event?.reason === 'Screen Recording is disabled' && failure?.includes(event.reason)
+    && !failure.includes('itda:'), 'noVNC exposed the refusal tag or dropped the human-readable reason');
+ }
  const layout=await page.evaluate(async()=>{const {screenLayout}=await import('./monitors.js');return{manual:screenLayout(1281,801,[],4),invalid:screenLayout(100,100,[{id:1,x:-1,y:0,w:100,h:100}])};});
  assert(layout.manual.reduce((a,s)=>a+s.w*s.h,0)===1281*801,'Manual layout loses odd pixels');assert(layout.invalid[0].unknown,'Invalid server geometry was accepted');
  const canvas=page.locator('#screen canvas');
