@@ -39,6 +39,8 @@ svg.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-wid
 .error { color: var(--danger); font-size: 14px; min-height: 1.5em; }
 #loginNote { margin: 4px 0 6px; padding: 10px 12px; border-radius: 12px; text-align: left; font-size: 14px;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); }
+#loginTransport { margin: 0 0 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface); text-align: left; }
 #loginForm button:disabled { opacity: .55; }
 
 /* list */

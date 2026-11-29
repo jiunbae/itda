@@ -23,7 +23,9 @@ const body = (req) => new Promise((r) => { let b = ""; req.on("data", (d) => (b 
 const server = http.createServer(async (req, res) => {
   const p = new URL(req.url, "http://x").pathname;
   if (p === "/api/me" && st.holdMe) return st.held.push(res); // a network that doesn't answer
-  if (p === "/api/me") return json(res, st.authed ? 200 : 401, { ok: st.authed, local: false });
+  if (p === "/api/me") return json(res, st.authed ? 200 : 401, {
+    ok: st.authed, local: false, secure: req.headers["x-forwarded-proto"] === "https",
+  });
   if (p === "/api/login") {
     const { pin } = await body(req);
     if (st.wrong >= 5) return json(res, 429, { error: "잠시 후 다시 시도하세요 (PIN을 여러 번 틀렸습니다)", retry_after: 120 });
@@ -41,7 +43,7 @@ const server = http.createServer(async (req, res) => {
     st.edits.push(b);
     return json(res, 200, { id: b.id, hosts: st.hosts, accounts: st.accounts });
   }
-  const file = p === "/" ? "web/viewer/index.html" : p === "/icon.svg" ? "assets/itda.svg" : p.startsWith("/hp-setup") || p === "/i18n.js" || p.startsWith("/locales/") ? `web${p}` : `web/viewer${p}`;
+  const file = p === "/home/" ? "web/index.html" : p.startsWith("/home/") ? `web/${p.slice(6)}` : p === "/" ? "web/viewer/index.html" : p === "/icon.svg" ? "assets/itda.svg" : p.startsWith("/hp-setup") || p === "/i18n.js" || p.startsWith("/locales/") ? `web${p}` : `web/viewer${p}`;
   try {
     const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : file.endsWith(".svg") ? "image/svg+xml" : "text/html";
     const data = fs.readFileSync(path.join(repo, file));
@@ -98,6 +100,55 @@ try {
   assert(!/다른 기기에서 보기|Windows PC의 Itda 설정/.test(login), "no Windows-only settings path");
   assert(await page.locator("#loginNote").isHidden(), "no expiry note on a first visit");
   await shot("01-login");
+
+  assert(await page.locator("#loginTransport").isVisible(), "plain HTTP login has no transport warning");
+  assert((await text("#loginTransport")).includes("암호화되지 않은 연결"), "HTTP warning is not localized");
+  const proxied = await browser.newPage({ extraHTTPHeaders: { "X-Forwarded-Proto": "https" } });
+  await proxied.goto(base);
+  await proxied.waitForSelector("#login:not([hidden])");
+  assert(await proxied.locator("#loginTransport").isHidden(), "the trusted HTTPS proxy still shows an HTTP warning");
+  await proxied.close();
+
+  const home = await browser.newPage({ locale: "en-US" });
+  await home.addInitScript(() => { window.ipc = { postMessage() {} }; });
+  await home.goto(`${base}home/?lang=en`);
+  await home.evaluate(() => {
+    itda.recv({ type: "state", hosts: [], settings: { onboarded: true, web: { on: true, port: 8780 } } });
+    go("share");
+  });
+  const lanQr = '<svg data-test-qr="lan"></svg>', httpsQr = '<svg data-test-qr="https"></svg>';
+  const ts = { https: true, serving: false, url: "http://pc.example.ts.net:8780/", qr: '<svg data-test-qr="tailnet-http"></svg>' };
+  const report = (tailscale, error = "", urls = [{ url: "http://192.0.2.9:8780/", kind: "lan" }], qr = lanQr) =>
+    home.evaluate(([tailscale, tailscale_error, urls, qr]) => itda.recv({
+      type: "web", running: true, pin: "123456", urls, qr, tailscale, tailscale_error,
+    }), [tailscale, error, urls, qr]);
+  const shownQr = () => home.locator(".qr svg").getAttribute("data-test-qr");
+  const transport = () => home.locator(".qr-transport").innerText();
+  const status = () => home.locator(".qr-serve-status").innerText();
+  await report(null);
+  assert(await home.locator(".qr-serve-status").count() === 0, "LAN-only sharing should hide Tailscale status");
+  assert(await shownQr() === "lan" && /Same Wi-Fi only.*not encrypted/.test(await transport()), "LAN-only sharing is not clearly labeled");
+  await report(ts);
+  assert(await shownQr() === "lan" && /HTTPS is stopped/.test(await status()), "stopped Serve should leave the LAN QR available");
+  await report(ts, "Fixture Serve failure");
+  assert(await shownQr() === "lan" && /HTTPS failed.*Fixture Serve failure/.test(await status()), "Serve failure is missing beside the LAN QR");
+  await report(null, "Fixture Serve failure");
+  assert(/HTTPS failed.*Fixture Serve failure/.test(await status()), "Serve failure disappeared when Tailscale went offline");
+  const ready = { ...ts, serving: true, url: "https://pc.example.ts.net/", qr: httpsQr };
+  await report(ready, "Fixture Serve failure");
+  assert(!(await status()).includes("Fixture Serve failure"), "ready Serve still shows a stale failure");
+  assert(await shownQr() === "https" && /HTTPS is ready/.test(await status()) && /encrypted/.test(await transport()), "ready Serve did not make HTTPS the first QR");
+  assert(await home.locator(".web-panel .url").first().innerText() === ready.url, "HTTPS address should appear first");
+  await home.getByRole("button", { name: "LAN HTTP", exact: true }).click();
+  assert(await shownQr() === "lan" && /not encrypted/.test(await transport()), "manual LAN access was lost while HTTPS is ready");
+  await home.getByRole("button", { name: "Tailscale HTTPS", exact: true }).click();
+  await report(ts);
+  assert(await shownQr() === "lan" && /HTTPS is stopped/.test(await status()), "stopping an active HTTPS QR did not fall back to LAN");
+  await home.getByRole("button", { name: "Tailscale HTTP", exact: true }).click();
+  assert(await shownQr() === "tailnet-http" && /Tailscale only.*not encrypted/.test(await transport()), "Tailscale HTTP fallback is mislabeled");
+  await report(null, "", [{ url: "http://100.64.1.2:8780/", kind: "tailscale" }]);
+  assert(/Tailscale only.*not encrypted/.test(await transport()), "tailnet-only IP was labeled as a LAN QR");
+  await home.close();
 
   // Wrong PIN: says how to check it and the limit; then the lockout counts down and blocks.
   await page.fill("#pin", "111111");
@@ -284,7 +335,7 @@ try {
   assert(await page.locator("#status [data-a=fix]").count() === 0, "restricted password recovery offered edits");
 
   assert(!errors.length, `page errors: ${errors.join("; ")}`);
-  console.log("PASS: phone viewer sign-in, lockout, expiry, login fix route, toolbar");
+  console.log("PASS: QR transport and Serve states, phone viewer sign-in transport, lockout, expiry, login fix route, toolbar");
 } finally {
   try {
     await browser?.close();
