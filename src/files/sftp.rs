@@ -177,7 +177,8 @@ impl Sftp {
     pub fn connect(cfg: &SshCfg, control: &Control) -> io::Result<Self> {
         let mut cmd = crate::tunnel::ssh_command(cfg)?;
         cmd.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
-        cmd.arg("-s")
+        // Keep OpenSSH's key-offer evidence in the bounded stderr buffer.
+        cmd.args(["-v", "-s"])
             .arg(crate::tunnel::ssh_target(cfg)?)
             .arg("sftp");
         let child = cmd

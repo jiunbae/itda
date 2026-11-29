@@ -148,7 +148,8 @@ fn run(cfg: &SshCfg, script: &str, upload: Option<&mut dyn Read>) -> io::Result<
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let error = crate::tunnel::classify(&err);
-        if matches!(crate::rfb::classify(&error), "ssh_hostkey" | "ssh_unknown_key" | "ssh_unconfirmed") {
+        let kind = crate::rfb::classify(&error);
+        if crate::tunnel::is_auth_failure(kind) || matches!(kind, "ssh_hostkey" | "ssh_unknown_key" | "ssh_unconfirmed") {
             return Err(error);
         }
         let why = text.lines().chain(err.lines()).rev().find(|l| l.starts_with("error=")).map(|l| script_error(l.trim_start_matches("error=")));

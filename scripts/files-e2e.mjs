@@ -277,6 +277,23 @@ try {
   assert(await changed.locator(".ssh-fingerprint").count() === 0, "A changed host key was offered as new");
   assert(fs.readFileSync(keyFile, "utf8") === known && !serverLog().includes("Accepted publickey"), "A changed host key altered trust or signed in");
   await changed.close();
+  // Keep the trusted server identity, but authorize a different login key.
+  serverLog = await startServer("server");
+  const authorized = path.join(root, "client.pub");
+  const goodKey = fs.readFileSync(authorized);
+  fs.copyFileSync(path.join(root, "replacement.pub"), authorized);
+  try {
+    const rejected = await browser.newPage();
+    await rejected.goto(`http://127.0.0.1:${appPort}/`);
+    await rejected.locator('.card[data-id="files-fixture"]').waitFor();
+    await askForFiles(rejected);
+    const hint = rejected.locator(".files-dialog-error").filter({ hasText: "SSH 서버가 제시한 키를 거부했습니다" });
+    await hint.waitFor();
+    assert(!(await hint.textContent()).includes(root), "SSH hint exposed the private-key path");
+    await rejected.close();
+  } finally {
+    fs.writeFileSync(authorized, goodKey);
+  }
   if (smokeOnly) {
     // A fresh trust file exercises the screen dialog's own approval path. The bridge reports
     // when the viewer is launched, while the SFTP path above verifies authenticated I/O.

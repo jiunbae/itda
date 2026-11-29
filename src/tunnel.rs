@@ -332,16 +332,12 @@ pub fn split_host(s: &str, default: u16) -> (String, u16) {
     }
 }
 
-/// ssh runs with -v so `start` can see "Local forwarding listening on" (and `classify` the
-/// whole story), but its dozens of debug1 lines per tunnel stay out of the log unless the
-/// tunnel fails. Warnings/errors and a few milestones are logged as they come.
+/// Log only OpenSSH's own connection milestones while the tunnel is starting.
 fn log_now(line: &str) -> bool {
-    match line.strip_prefix("debug1: ") {
-        None => !line.starts_with("debug"),
-        Some(d) => ["Connecting to ", "Connection established", "Local forwarding listening on"]
-            .iter()
-            .any(|m| d.starts_with(m)),
-    }
+    line.strip_prefix("debug1: ").is_some_and(|d| {
+        ["Connecting to ", "Connection established", "Local forwarding listening on"]
+            .iter().any(|m| d.starts_with(m))
+    })
 }
 
 /// The tunnel failed: write the debug lines `log_now` held back.
@@ -357,6 +353,53 @@ fn err(kind: io::ErrorKind, msg: &str) -> io::Error {
     io::Error::new(kind, msg.to_string())
 }
 
+/// Prefer explicit client diagnostics. The terminal method list alone doesn't prove
+/// which methods were tried or why a mixed-method login failed.
+fn auth_hint(log: &str) -> Option<(&'static str, &'static str)> {
+    let lines = || log.lines().map(str::trim);
+    let has = |phrase: &str| lines().any(|line| line.contains(phrase));
+    let terminal = lines().rev().find(|line| !line.starts_with("debug") && !line.is_empty()).unwrap_or("");
+    let refused_methods = terminal.split_once(": Permission denied (").and_then(|(_, methods)| methods.strip_suffix(")."));
+    if lines().any(|line| line.starts_with("Received disconnect from ")
+        && line.ends_with(": Too many authentication failures")) {
+        Some(("ssh_auth_too_many", "ssh.authTooMany"))
+    } else if refused_methods.is_some() && lines().any(|line|
+        line == "Your account has expired; please contact your system administrator."
+        || (line.starts_with("Account ") && line.ends_with(" not allowed to log in."))
+    ) {
+        Some(("ssh_auth_account", "ssh.authAccount"))
+    } else if refused_methods.is_some() && lines().any(|line| line.starts_with("Load key ") && (
+        line.ends_with(": incorrect passphrase supplied to decrypt private key")
+        || line.ends_with(": passphrase is too short (minimum five characters)")
+    )) {
+        Some(("ssh_auth_passphrase", "ssh.authPassphrase"))
+    } else if refused_methods.is_some() && lines().any(|line|
+        line == "Could not open a connection to your authentication agent."
+        || ((line.starts_with("sign_and_send_pubkey:") || line.starts_with("get_agent_identities:"))
+            && line.ends_with("agent refused operation"))
+    ) {
+        Some(("ssh_auth_agent", "ssh.authAgent"))
+    } else if refused_methods.is_some() && (lines().any(|line| line == "Permission denied, please try again.")
+        || lines().skip_while(|line| *line != "debug1: Next authentication method: password").skip(1)
+            .take_while(|line| !line.starts_with("debug1: Next authentication method: "))
+            .any(|line| line.starts_with("debug1: Authentications that can continue:")))
+    {
+        Some(("ssh_auth_password", "ssh.authPassword"))
+    } else if refused_methods == Some("publickey") {
+        if has("debug1: Offering public key:") && !has("debug1: Server accepts key:") {
+            Some(("ssh_auth_key_rejected", "ssh.authKeyRejected"))
+        } else {
+            Some(("ssh_auth_publickey", "ssh.authPublicKey"))
+        }
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_auth_failure(kind: &str) -> bool {
+    kind == "ssh_auth" || kind.starts_with("ssh_auth_")
+}
+
 /// Turn ssh's log into the error a person should see.
 pub(crate) fn classify(log: &str) -> io::Error {
     use crate::rfb::kinded;
@@ -370,6 +413,8 @@ pub(crate) fn classify(log: &str) -> io::Error {
         kinded(PermissionDenied, "ssh_unknown_key", tr!("ssh.unknownHostKey"))
     } else if has("Host key verification failed") {
         kinded(PermissionDenied, "ssh_unconfirmed", tr!("ssh.hostKeyCheckFailed"))
+    } else if let Some((kind, hint)) = auth_hint(log) {
+        kinded(PermissionDenied, kind, crate::i18n::text(hint))
     } else if has("Permission denied") || has("Too many authentication failures") {
         kinded(PermissionDenied, "ssh_auth", tr!("ssh.authFailed"))
     } else if has("Could not resolve hostname") {
@@ -484,8 +529,10 @@ impl Tunnel {
             if let Some(st) = child.try_wait()? {
                 std::thread::sleep(Duration::from_millis(100)); // let the reader drain
                 let log = self.log.lock().unwrap();
-                log_debug(&log);
                 let e = classify(&log);
+                if !is_auth_failure(crate::rfb::classify(&e)) {
+                    log_debug(&log);
+                }
                 crate::log!("ssh exited ({st}): {e}");
                 return Err(e);
             }
@@ -601,8 +648,8 @@ mod tests {
     #[test]
     fn ssh_debug_lines_wait_for_failure() {
         use super::log_now;
-        assert!(log_now("Authenticated to h ([1.2.3.4]:22) using \"publickey\"."));
-        assert!(log_now("channel 1: open failed: connect failed: Connection refused"));
+        assert!(!log_now("arbitrary text sent by the server"));
+        assert!(!log_now("user@h: Permission denied (publickey)."));
         assert!(log_now("debug1: Local forwarding listening on 127.0.0.1 port 52117."));
         assert!(!log_now("debug1: kex: algorithm: ecdh-sha2-nistp256"));
         assert!(!log_now("debug1: Authentications that can continue: publickey,password"));
@@ -694,5 +741,30 @@ mod tests {
         assert!(classify("ssh: connect to host h port 22: Connection refused").to_string().contains("원격 로그인"));
         assert!(classify("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@").to_string().contains("호스트 키"));
         assert!(classify("ssh: Could not resolve hostname nope: 알려진 호스트가 없습니다.").to_string().contains("찾을 수 없습니다"));
+    }
+
+    #[test]
+    fn ssh_auth_hints_require_evidence_and_hide_raw_details() {
+        let publickey = "user@host: Permission denied (publickey).";
+        let mixed = "user@host: Permission denied (publickey,password).";
+        let samples = [
+            (String::from(publickey), "ssh_auth_publickey"),
+            (format!("debug1: Offering public key: fixture-only\n{publickey}"), "ssh_auth_key_rejected"),
+            (format!("Load key \"fixture-only\": incorrect passphrase supplied to decrypt private key\n{publickey}"), "ssh_auth_passphrase"),
+            (format!("sign_and_send_pubkey: signing failed for fixture-only from agent: agent refused operation\n{publickey}"), "ssh_auth_agent"),
+            (format!("Permission denied, please try again.\n{mixed}"), "ssh_auth_password"),
+            (format!("debug1: Next authentication method: password\ndebug1: Authentications that can continue: publickey,password\n{mixed}"), "ssh_auth_password"),
+            (format!("debug1: Next authentication method: password\n{mixed}"), "ssh_auth"),
+            (String::from("Received disconnect from host port 22:2: Too many authentication failures\nDisconnected from host port 22"), "ssh_auth_too_many"),
+            (format!("Account fixture-only not allowed to log in.\n{mixed}"), "ssh_auth_account"),
+            (format!("debug1: Offering public key: fixture-only\n{mixed}"), "ssh_auth"),
+            (String::from("user@host: Permission denied (password)."), "ssh_auth"),
+        ];
+        for (stderr, expected) in samples {
+            let error = classify(&stderr);
+            assert_eq!(crate::rfb::classify(&error), expected, "{stderr}");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(!error.to_string().contains("fixture-only"));
+        }
     }
 }
