@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::{net::IpAddr, path::PathBuf};
 use std::process::{Command, Stdio};
 
 #[cfg(windows)]
@@ -51,8 +51,10 @@ pub struct Peer {
     /// "macOS" | "windows" | "linux" | "iOS" | …
     pub os: String,
     pub online: bool,
-    /// A Linux device answering only SSH: no screen to open, only its files.
+    /// An online Linux peer without an open screen port, offered for file setup.
     pub files_only: bool,
+    /// A reachable SSH port, or none for a Linux peer offered for manual file setup.
+    pub ssh_port: Option<u16>,
     /// The direct path to it ("ip:port"), empty when relayed.
     #[serde(skip)]
     pub cur: String,
@@ -76,6 +78,7 @@ fn peer(v: &Value) -> Peer {
         os: v["OS"].as_str().unwrap_or("").to_string(),
         online: v["Online"].as_bool().unwrap_or(false),
         files_only: false,
+        ssh_port: None,
         cur: v["CurAddr"].as_str().unwrap_or("").to_string(),
     }
 }
@@ -86,11 +89,11 @@ pub fn lan_ip(cur: &str) -> Option<String> {
     ip.is_private().then(|| ip.to_string())
 }
 
-pub fn status() -> Status {
+pub fn status(saved: Option<&[crate::store::Host]>) -> Status {
     let Some((_, out)) = run(&["status", "--json"]) else { return Status::default() };
     let Ok(v) = serde_json::from_str::<Value>(&out) else { return Status { installed: true, ..Status::default() } };
     let mut peers: Vec<Peer> = v["Peer"].as_object().map(|m| m.values().map(peer).collect()).unwrap_or_default();
-    keep_openable(&mut peers);
+    keep_openable(&mut peers, saved);
     peers.sort_by(|a, b| (!a.online, &a.name).cmp(&(!b.online, &b.name)));
     Status {
         installed: true,
@@ -112,34 +115,66 @@ fn ports(os: &str) -> &'static [u16] {
     }
 }
 
-/// Drop online devices with nothing to open: none of their ports answers. Offline ones
-/// stay (they can't be asked; they'll answer once they're back). A Linux device answering
-/// only SSH stays as a files-only one (a headless server). All asked at once.
-fn keep_openable(peers: &mut Vec<Peer>) {
-    // (keep, files only)
-    let open: Vec<(bool, bool)> = std::thread::scope(|sc| {
-        let asks: Vec<_> = peers
-            .iter()
-            .map(|p| {
-                sc.spawn(move || {
-                    let Ok(ip) = p.ip.parse::<std::net::IpAddr>() else { return (false, false) };
-                    let answers = |port: u16| std::net::TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok();
-                    if !p.online || ports(&p.os).iter().any(|&port| answers(port)) {
-                        return (true, false);
-                    }
-                    let ssh = p.os == "linux" && answers(22);
-                    (ssh, ssh)
-                })
-            })
-            .collect();
-        asks.into_iter().map(|a| a.join().unwrap_or((false, false))).collect()
+/// Consider one explicit saved endpoint for this peer, then the two standard candidates.
+fn ssh_ports(peer: &Peer, ip: IpAddr, saved: &[crate::store::Host]) -> Vec<u16> {
+    let mut candidates = vec![22, 2222];
+    if let Some(port) = saved.iter().filter(|h| {
+        h.is_files() && h.files.method != "smb" && !(h.files.method == "auto" && !h.files.share.is_empty())
+    }).find_map(|h| {
+        let (host, port) = crate::files::ssh_endpoint(h);
+        (host.parse::<IpAddr>().ok() == Some(ip)
+            || (!peer.dns.is_empty() && host.trim_end_matches('.').eq_ignore_ascii_case(&peer.dns)))
+            .then_some(port)
+            .filter(|port| ![0, 22].contains(port))
+    }) {
+        if !candidates.contains(&port) {
+            candidates.insert(1, port);
+        }
+    }
+    candidates
+}
+
+/// Keep screen peers, and offer online Linux peers for files even when SSH has to be
+/// configured manually. Probe concurrently so an unanswered port costs at most one second.
+fn keep_openable(peers: &mut Vec<Peer>, saved: Option<&[crate::store::Host]>) {
+    let outcomes = std::thread::scope(|scope| {
+        let probes: Vec<_> = peers.iter().map(|peer| {
+            let ip = peer.ip.parse::<IpAddr>().ok()?;
+            let screens = if peer.online { ports(&peer.os) } else { &[] };
+            let ssh = saved.filter(|_| peer.online && peer.os == "linux")
+                .map_or_else(Vec::new, |saved| ssh_ports(peer, ip, saved));
+            let tasks = screens.iter().chain(&ssh).map(|&port| {
+                scope.spawn(move || std::net::TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok())
+            }).collect::<Vec<_>>();
+            Some((peer.online, screens.len(), ssh, tasks))
+        }).collect();
+        probes.into_iter().map(|probe| {
+            let (online, screens, ssh, tasks) = probe?;
+            if !online {
+                return Some((false, None));
+            }
+            let answers: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap_or(false)).collect();
+            classify_ports(screens, &ssh, &answers)
+        }).collect::<Vec<_>>()
     });
-    let mut i = 0;
-    peers.retain_mut(|p| {
-        i += 1;
-        p.files_only = open[i - 1].1;
-        open[i - 1].0
+    let mut outcomes = outcomes.into_iter();
+    peers.retain_mut(|peer| match outcomes.next().flatten() {
+        Some((files_only, ssh_port)) => {
+            peer.files_only = files_only;
+            peer.ssh_port = ssh_port;
+            true
+        }
+        None => false,
     });
+}
+
+fn classify_ports(screen_count: usize, ssh_ports: &[u16], answers: &[bool]) -> Option<(bool, Option<u16>)> {
+    let (screen, ssh) = answers.split_at(screen_count);
+    if screen.contains(&true) {
+        return Some((false, None));
+    }
+    let ssh_port = ssh_ports.iter().zip(ssh).find_map(|(&port, &open)| open.then_some(port));
+    (!ssh_ports.is_empty()).then_some((true, ssh_port))
 }
 
 const PROBE: std::time::Duration = std::time::Duration::from_millis(1000);
@@ -184,6 +219,40 @@ pub fn serve(port: u16, on: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ssh_probe_adds_only_a_port_saved_for_this_files_endpoint() {
+        use super::*;
+        let peer = Peer { dns: "nas.tail.ts.net".into(), ..Default::default() };
+        let ip = "fd7a::1".parse().unwrap();
+        let files = |host: &str| crate::store::Host {
+            kind: "files".into(), host: host.into(), ..Default::default()
+        };
+        let mut unrelated = files("other.tail.ts.net:8090");
+        unrelated.files.host = "other.local".into();
+        let mut smb = files("nas.tail.ts.net:445");
+        smb.files.method = "smb".into();
+        let mut override_port = files("screen.tail.ts.net:2222");
+        override_port.files.host = "NAS.TAIL.TS.NET.".into();
+        override_port.files.port = 2022;
+        let saved = vec![unrelated, smb, override_port, files("[fd7a::1]:2023")];
+        assert_eq!(ssh_ports(&peer, ip, &saved), [22, 2022, 2222]);
+        assert_eq!(ssh_ports(&peer, ip, &saved[3..]), [22, 2023, 2222]);
+        assert_eq!(ssh_ports(&peer, ip, &[files("nas.tail.ts.net:2222")]), [22, 2222]);
+        assert_eq!(ssh_ports(&peer, ip, &[files("other.tail.ts.net:2022")]), [22, 2222]);
+    }
+
+    #[test]
+    fn a_screen_wins_and_an_unverified_linux_peer_remains_available_for_manual_setup() {
+        use super::classify_ports;
+        let ports = [22, 2022, 2222];
+        assert_eq!(classify_ports(2, &ports, &[false, true, false, true, true]), Some((false, None)));
+        assert_eq!(classify_ports(2, &ports, &[false, false, true, true, true]), Some((true, Some(22))));
+        assert_eq!(classify_ports(2, &ports, &[false, false, false, true, true]), Some((true, Some(2022))));
+        assert_eq!(classify_ports(2, &ports, &[false, false, false, false, true]), Some((true, Some(2222))));
+        assert_eq!(classify_ports(2, &ports, &[false; 5]), Some((true, None)));
+        assert_eq!(classify_ports(2, &[], &[false, false]), None);
+    }
 
     #[test]
     fn serve_status_requires_https_and_the_exact_root_proxy() {
