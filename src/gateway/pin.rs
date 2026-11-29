@@ -1,7 +1,7 @@
 //! Admission and accounting for PIN verification. Callers hold one mutex for the
 //! whole decision, including the PIN comparison.
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 const FAILS_BEFORE_BACKOFF: u32 = 5;
@@ -9,8 +9,24 @@ const BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 const FORGET_SOURCE: Duration = Duration::from_secs(30 * 60);
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Source {
+    Address(IpAddr),
+    Tailnet(String),
+    Device(super::known::Id),
+}
+
+impl From<IpAddr> for Source {
+    fn from(ip: IpAddr) -> Self {
+        Self::Address(match ip.to_canonical() {
+            IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(ip.to_bits() & (u128::MAX << 64))),
+            ip => ip,
+        })
+    }
+}
+
 pub(super) struct Limiter {
-    sources: HashMap<IpAddr, Failures>,
+    sources: HashMap<Source, Failures>,
     shared: Budget,
     fresh: Budget,
 }
@@ -75,26 +91,37 @@ impl Limiter {
     pub(super) fn check(
         &mut self,
         now: Instant,
-        source: IpAddr,
+        source: Source,
         verify: impl FnOnce() -> bool,
     ) -> Decision {
-        // Only admitted failures create entries. The budgets bound their number even when
-        // every failure is from a different address.
+        // Unknown sources only create entries after spending budget. Known devices
+        // can create them only with a cookie issued after a successful PIN login.
         self.sources
             .retain(|_, f| now.duration_since(f.last) < FORGET_SOURCE);
         let prior = self.sources.get(&source);
         let source_wait = prior.map_or(Duration::ZERO, |f| {
             f.delay.saturating_sub(now.duration_since(f.last))
         });
-        self.shared.refill(now);
-        self.fresh.refill(now);
-        let shared_wait = self.shared.wait();
-        let budget_wait = if prior.is_none() {
-            shared_wait.min(self.fresh.wait())
+        let budget = if matches!(source, Source::Device(_)) {
+            None
         } else {
-            shared_wait
+            self.shared.refill(now);
+            self.fresh.refill(now);
+            // Prefer shared credit. Reserve credit can help after a few typos, until
+            // the source reaches the backoff threshold.
+            if self.shared.wait().is_zero()
+                || prior.is_some_and(|f| f.count >= FAILS_BEFORE_BACKOFF)
+            {
+                Some(&mut self.shared)
+            } else if self.fresh.wait() < self.shared.wait() {
+                Some(&mut self.fresh)
+            } else {
+                Some(&mut self.shared)
+            }
         };
-        let wait = budget_wait.max(source_wait);
+        let wait = budget
+            .as_ref()
+            .map_or(source_wait, |budget| source_wait.max(budget.wait()));
         if !wait.is_zero() {
             return Decision::RetryAfter(wait);
         }
@@ -102,12 +129,10 @@ impl Limiter {
             self.sources.remove(&source);
             return Decision::Accepted;
         }
-        let budget = if shared_wait.is_zero() {
-            &mut self.shared
-        } else {
-            &mut self.fresh
-        };
-        budget.spend();
+        let budget_exhausted = budget.is_some_and(|budget| {
+            budget.spend();
+            !budget.wait().is_zero()
+        });
         let f = self.sources.entry(source).or_insert(Failures {
             count: 0,
             last: now,
@@ -120,7 +145,7 @@ impl Limiter {
         }
         Decision::Wrong {
             source_delay: f.delay,
-            budget_exhausted: !budget.wait().is_zero(),
+            budget_exhausted,
         }
     }
 }
@@ -131,8 +156,8 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::sync::{Barrier, Mutex};
 
-    fn ip(n: u32) -> IpAddr {
-        Ipv4Addr::from(n).into()
+    fn ip(n: u32) -> Source {
+        Source::from(IpAddr::from(Ipv4Addr::from(n)))
     }
 
     #[test]
@@ -195,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_source_can_sign_in_when_shared_budget_is_empty() {
+    fn sources_with_few_typos_can_use_reserve_when_shared_budget_is_empty() {
         let now = Instant::now();
         let mut limiter = Limiter::new(now);
         for source in 1..=12 {
@@ -204,10 +229,12 @@ mod tests {
                 Decision::Wrong { .. }
             ));
         }
-        assert!(matches!(
-            limiter.check(now, ip(1), || panic!("returning source used the reserve")),
-            Decision::RetryAfter(_)
-        ));
+        for _ in 0..4 {
+            assert!(matches!(
+                limiter.check(now, ip(1), || true),
+                Decision::Accepted
+            ));
+        }
         for _ in 0..8 {
             assert!(matches!(
                 limiter.check(now, ip(50), || true),
@@ -215,6 +242,109 @@ mod tests {
             ));
         }
         assert_eq!(limiter.fresh.credit, limiter.fresh.capacity);
+    }
+
+    #[test]
+    fn reserve_is_unavailable_at_the_source_backoff_threshold() {
+        let t = Instant::now();
+        let mut limiter = Limiter::new(t);
+        for _ in 0..5 {
+            assert!(matches!(
+                limiter.check(t, ip(1), || false),
+                Decision::Wrong { .. }
+            ));
+        }
+        for source in 2..=8 {
+            assert!(matches!(
+                limiter.check(t, ip(source), || false),
+                Decision::Wrong { .. }
+            ));
+        }
+        assert!(matches!(
+            limiter.check(t + BACKOFF, ip(1), || panic!(
+                "source used reserve after five failures"
+            )),
+            Decision::RetryAfter(_)
+        ));
+        assert!(matches!(
+            limiter.check(t + BACKOFF, ip(2), || true),
+            Decision::Accepted
+        ));
+    }
+
+    #[test]
+    fn recognized_browser_can_sign_in_during_sustained_unknown_source_rotation() {
+        let t = Instant::now();
+        let mut limiter = Limiter::new(t);
+        for source in 0..16 {
+            assert!(matches!(
+                limiter.check(t, ip(source), || false),
+                Decision::Wrong { .. }
+            ));
+        }
+        let known = Source::Device([1; 16]);
+        let mut denied = 0;
+        for n in 1..=960 {
+            let now = t + Duration::from_secs(n * 90);
+            limiter.check(now, ip(16 + n as u32), || false);
+            if matches!(
+                limiter.check(now, ip(u32::MAX), || true),
+                Decision::RetryAfter(_)
+            ) {
+                denied += 1;
+            }
+            assert!(matches!(
+                limiter.check(now, known.clone(), || true),
+                Decision::Accepted
+            ));
+        }
+        assert!(
+            denied > 0,
+            "the simulated rotation never exhausted unknown-source admission"
+        );
+    }
+
+    #[test]
+    fn recognized_browser_still_backs_off_without_affecting_other_browsers() {
+        let now = Instant::now();
+        let mut limiter = Limiter::new(now);
+        for _ in 0..5 {
+            assert!(matches!(
+                limiter.check(now, Source::Device([1; 16]), || false),
+                Decision::Wrong { .. }
+            ));
+        }
+        assert!(
+            matches!(limiter.check(now, Source::Device([1; 16]), || panic!("known device skipped backoff")), Decision::RetryAfter(d) if d == BACKOFF)
+        );
+        assert!(matches!(
+            limiter.check(now, Source::Device([2; 16]), || true),
+            Decision::Accepted
+        ));
+        assert_eq!(limiter.shared.credit, limiter.shared.capacity);
+        assert_eq!(limiter.fresh.credit, limiter.fresh.capacity);
+    }
+
+    #[test]
+    fn ipv6_rotation_inside_one_prefix_shares_backoff() {
+        let t = Instant::now();
+        let mut limiter = Limiter::new(t);
+        let mut verified = 0;
+        for n in 1..=10 {
+            let source = Source::from(format!("2001:db8:1:2::{n}").parse::<IpAddr>().unwrap());
+            limiter.check(t, source, || {
+                verified += 1;
+                false
+            });
+        }
+        assert_eq!(verified, 5);
+        let other = Source::from("2001:db8:1:3::1".parse::<IpAddr>().unwrap());
+        assert!(matches!(
+            limiter.check(t, other, || true),
+            Decision::Accepted
+        ));
+        let mapped = Source::from("::ffff:192.0.2.1".parse::<IpAddr>().unwrap());
+        assert_eq!(mapped, Source::from("192.0.2.1".parse::<IpAddr>().unwrap()));
     }
 
     #[test]
