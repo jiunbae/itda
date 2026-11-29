@@ -176,6 +176,11 @@ fn security_refusal(reason: &str) -> io::Error {
     kinded(io::ErrorKind::PermissionDenied, "auth", tr!("rfb.authFailed", reason = reason))
 }
 
+fn refused_by_service(reason: String) -> io::Error {
+    let class = if reason.contains("declined") { "declined" } else { "rfb_refused" };
+    kinded(io::ErrorKind::Other, class, tr!("rfb.refused", reason = reason))
+}
+
 fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     progress("resolve");
     let mut addrs: Vec<_> = addr.to_socket_addrs()?.collect();
@@ -226,13 +231,13 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
 
     let sec = if minor == 3 {
         match rd_u32(&mut r)? {
-            0 => return err(tr!("rfb.refused", reason = rd_reason(&mut r)?)),
+            0 => return Err(refused_by_service(rd_reason(&mut r)?)),
             t => t as u8,
         }
     } else {
         let n = rd_u8(&mut r)? as usize;
         if n == 0 {
-            return err(tr!("rfb.refused", reason = rd_reason(&mut r)?));
+            return Err(refused_by_service(rd_reason(&mut r)?));
         }
         let types = rd_vec(&mut r, n)?;
         let has = |t| types.contains(&t);
@@ -443,6 +448,35 @@ fn put_cstr(dst: &mut [u8], s: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opening_distinguishes_a_closed_socket_from_an_rfb_refusal() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        for (reply, expected) in [
+            (None, "reset"),
+            (Some("access restricted"), "rfb_refused"),
+            (Some("The person at this PC declined"), "declined"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                if let Some(reason) = reply {
+                    socket.write_all(b"RFB 003.008\n").unwrap();
+                    socket.read_exact(&mut [0; 12]).unwrap();
+                    socket.write_all(&[0]).unwrap();
+                    socket.write_all(&(reason.len() as u32).to_be_bytes()).unwrap();
+                    socket.write_all(reason.as_bytes()).unwrap();
+                }
+            });
+            let credentials = super::Creds { user: String::new(), pass: String::new() };
+            let error = super::open(&addr, &credentials).err().expect("screen should not open");
+            server.join().unwrap();
+            assert_eq!(super::classify(&error), expected);
+        }
+    }
+
     #[test]
     fn h264_goes_first_only_when_asked() {
         let ids = |m: Vec<u8>| -> Vec<i32> {

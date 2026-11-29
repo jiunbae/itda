@@ -9,6 +9,7 @@ const S = {
   fileWindows: [],
   online: {},
   found: [],
+  scanStatus: null,
   version: '',
   sysDark: false,
   page: 'all',
@@ -146,7 +147,7 @@ function onMessage(m) {
   if (window.ItdaFiles && window.ItdaFiles.message(m)) return;
   switch (m.type) {
     case 'state':
-      Object.assign(S, { accounts: m.accounts || [], hosts: m.hosts, settings: m.settings, sessions: m.sessions || {}, fileWindows: m.file_windows || [], online: m.online || {}, found: m.found || [], version: m.version, sysDark: !!m.dark, sshOk: m.ssh_ok, tailnet: m.tailnet, update: m.update || null, loginItem: m.login_item || null });
+      Object.assign(S, { accounts: m.accounts || [], hosts: m.hosts, settings: m.settings, sessions: m.sessions || {}, fileWindows: m.file_windows || [], online: m.online || {}, found: m.found || [], scanStatus: m.scan_status || null, version: m.version, sysDark: !!m.dark, sshOk: m.ssh_ok, tailnet: m.tailnet, update: m.update || null, loginItem: m.login_item || null });
       I18N.setPref(S.settings.lang || 'auto');
       applyTheme();
       render();
@@ -230,9 +231,11 @@ function onMessage(m) {
       render();
       break;
     case 'found': {
-      const same = JSON.stringify(m.found) === JSON.stringify(S.found);
+      const same = m.scan_status === S.scanStatus && JSON.stringify(m.found) === JSON.stringify(S.found);
       const was = S.scanning;
       S.found = m.found;
+      S.scanStatus = m.scan_status;
+      clearTimeout(scanTimer);
       S.scanning = false;
       if (!same || was) render();
       break;
@@ -567,11 +570,13 @@ function finishOnboarding() {
   }
 }
 
+const ACCOUNT_NAME_HELP_URL = 'https://support.apple.com/guide/mac-help/mh35548/mac';
+
 function showAccountNameHelp() {
   const m = openModal('account-name-help', `<div class="dialog small"><div class="body"><h2>${T('accountHelp.title')}</h2>
     <p class="lead">${T('accountHelp.lead')}</p>
     <ol><li>${T('accountHelp.step1')}</li><li>${T('accountHelp.step2')}</li><li>${T('accountHelp.step3')}</li></ol>
-    <p><a href="https://support.apple.com/guide/mac-help/mh35548/mac" data-ext>${T('accountHelp.appleLink')}</a></p>
+    <p><a href="${ACCOUNT_NAME_HELP_URL}" data-ext>${T('accountHelp.appleLink')}</a></p>
     </div><div class="foot"><button class="btn primary" data-x="close">${T('common.ok')}</button></div></div>`);
   m.querySelector('[data-x="close"]').onclick = () => closeModal('account-name-help');
 }
@@ -685,12 +690,25 @@ function renderNearby() {
     <button class="btn" data-act="scan" ${S.scanning ? 'disabled' : ''}>${S.scanning ? `<span class="spin"></span>${T('nearby.scanning')}` : `${I('E72C')}${T('nearby.rescan')}`}</button></div>`;
   // Devices already in the address book are left out: they're on the home page.
   const fresh = S.found.filter((f) => !inBook(f));
+  const emptyMessage = {
+    finished: T('nearby.lan.none'),
+    permission_denied: T(MAC ? 'nearby.lan.denied.mac' : 'nearby.lan.denied.pc'),
+    local_network_maybe: T('nearby.lan.localNetworkMaybe'),
+    socket_error: T('nearby.lan.failed'),
+  }[S.scanStatus] || T('nearby.lan.pending');
+  const showLocalNetwork = MAC && !S.scanning
+    && ['permission_denied', 'local_network_maybe', 'finished'].includes(S.scanStatus);
   const lan = fresh.length
     ? `<div class="found-list">${fresh.map(foundRow).join('')}</div>`
     : S.found.length
       ? `<p class="note-line">${T('nearby.lan.allInBook')}</p>`
-      : `<p class="note-line">${S.scanning ? T('nearby.lan.searching') : T('nearby.lan.none')}</p>`;
-  const networkHelp = MAC && !S.found.length && !S.scanning ? `<p class="note-line">${T('nearby.lan.localNetwork')}</p>` : '';
+      : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
+        ${showLocalNetwork && S.scanStatus === 'finished' ? `<p class="note-line">${T('nearby.lan.localNetwork')}</p>` : ''}
+        <div class="nearby-actions">
+          ${showLocalNetwork ? `<button class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
+          <button class="btn sm" data-act="new">${T('nearby.address')}</button>
+          <button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>
+        </div></div>`;
   const all = tailPeers();
   const peers = all.filter((p) => !peerInBook(p));
   const t = S.tailnet;
@@ -704,9 +722,9 @@ function renderNearby() {
           ? `<p class="note-line">${T('nearby.ts.allInBook')}</p>`
           : `<p class="note-line">${T('nearby.ts.none')}</p>`;
   return `<div class="page">${head}
-    <div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}${networkHelp}
+    <div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}
     <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}
-    <p class="note-line" style="margin-top:18px">${T('nearby.addManually')}</p></div>`;
+    ${S.found.length ? `<p class="note-line" style="margin-top:18px">${T('nearby.addManually')}</p>` : ''}</div>`;
 }
 function toggle(key, on, path = 'settings') {
   return `<label class="switch"><input type="checkbox" data-set="${esc(key)}" data-path="${path}" ${on ? 'checked' : ''}><span></span></label>`;
@@ -1791,11 +1809,51 @@ const ERRORS = () => ({
   timeout: [T('error.timeout.title'), T('error.timeout.lead'), [T('error.timeout.tip1'), T('error.timeout.tip2'), T('error.timeout.tip3')]],
   unreachable: [T('error.unreachable.title'), MAC ? T('error.unreachable.lead.mac') : T('error.unreachable.lead.pc'), [T('error.unreachable.tip1'), T('error.unreachable.tip2')]],
   dns: [T('error.dns.title'), T('error.dns.lead'), [T('error.dns.tip1'), T('error.dns.tip2')]],
+  rfb_refused: [T('error.rfbRefused.title'), T('error.rfbRefused.lead'), []],
   reset: [T('error.reset.title'), T('error.reset.lead'), [T('error.reset.tip1'), T('error.reset.tip2')]],
   not_vnc: [T('error.notVnc.title'), T('error.notVnc.lead'), [T('error.notVnc.tip1')]],
   lost: [T('error.lost.title'), T('error.lost.lead'), [T('error.lost.tip1')]],
   other: [T('error.other.title'), T('error.other.lead'), [T('error.other.tip1')]],
 });
+
+function showMacSetupGuide() {
+  const guide = T('nearby.macGuide.steps');
+  const m = openModal('mac-setup-guide', `<div class="dialog"><div class="body">
+    <h2>${T('nearby.macGuide.title')}</h2>
+    <textarea class="input mac-setup-guide" rows="10" readonly aria-label="${T('nearby.macGuide.copy')}">${esc(guide)}</textarea>
+    <p class="note-line"><a href="${ACCOUNT_NAME_HELP_URL}" data-ext>${T('accountHelp.appleLink')}</a></p>
+    <p class="note-line" role="status"></p>
+    </div><div class="foot"><button class="btn" data-x="close">${T('common.close')}</button>
+    <button class="btn primary" data-x="copy">${T('nearby.macGuide.copy')}</button></div></div>`);
+  m.querySelector('[data-x="close"]').onclick = () => closeModal('mac-setup-guide');
+  m.querySelector('[data-x="copy"]').onclick = async () => {
+    const text = m.querySelector('textarea');
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text.value);
+      copied = true;
+    } catch {
+      text.focus();
+      text.select();
+      try { copied = document.execCommand('copy'); } catch {}
+    }
+    m.querySelector('[role="status"]').textContent = copied
+      ? T('nearby.macGuide.copied')
+      : T('nearby.macGuide.manualCopy', { mod: MOD });
+  };
+}
+
+function advertisedMacScreen(h) {
+  if (!h.host) return false;
+  const normalize = address => address.toLowerCase().replace(/\.(?=:|$)/, '').replace(/^([^:]+):5900$/, '$1');
+  const target = normalize(h.host);
+  return S.found.some(f => {
+    if (!f.share || (f.os && !['mac', 'macos'].includes(f.os))) return false;
+    const port = f.port || 5900;
+    const addresses = [f.hostname, f.ip].filter(Boolean).map(a => port === 5900 ? a : `${a}:${port}`);
+    return [f.host, ...addresses].some(a => a && normalize(a) === target);
+  });
+}
 
 function showError(id, kind, msg, canForgetSsh = true) {
   const h = hostById(id);
@@ -1823,6 +1881,11 @@ function showError(id, kind, msg, canForgetSsh = true) {
     };
     tips = (OTHER[kind] && OTHER[kind][k]) || tips.map((t) => t.replace(I18N.lang === 'ko' ? /Mac/g : /\bMac\b/g, w));
   }
+  const screenFailure = ['refused', 'rfb_refused', 'reset'].includes(kind);
+  const showGuide = k === 'mac' && (screenFailure || ['auth', 'need_user', 'ssh_auth', 'ssh_refused'].includes(kind));
+  if (k === 'mac' && screenFailure && h && advertisedMacScreen(h)) {
+    lead = T(kind === 'reset' ? 'error.advertisedMac.closed' : 'error.advertisedMac.refused');
+  }
   if (MAC && ['timeout', 'unreachable', 'dns'].includes(kind)) tips = [...tips, T('error.localNetworkTip')];
   const name = h ? label(h) : 'Mac';
   const primary = kind === 'auth' || kind === 'ssh_auth'
@@ -1837,10 +1900,12 @@ function showError(id, kind, msg, canForgetSsh = true) {
   const secondary = kind !== 'need_user' ? `<button class="btn" data-x="edit">${I('E70F')}${T('editor.title.edit')}</button>` : '';
   const topic = { refused: 'mac', auth: 'mac', need_user: 'mac', ssh_auth: 'accounts', ssh_refused: 'mac', ssh_hostkey: 'accounts', timeout: 'outside', unreachable: 'outside', dns: 'trouble', declined: 'windows' }[kind] || 'trouble';
   const help = `<button class="btn subtle left" data-x="help">${I('E897')}${T('error.btn.help')}</button>`;
+  const guide = showGuide ? `<button class="btn sm" data-x="mac-setup-guide">${T('nearby.macGuide.title')}</button>` : '';
   const m = openModal('error', `<div class="dialog"><div class="body">
       <div class="state-icon err">${I(kind === 'auth' || kind.startsWith('ssh') ? 'E72E' : 'E783')}</div>
       <h2>${esc(title)}</h2><p class="lead"><b>${esc(name)}</b> — ${esc(lead)}</p>
       ${tips.length ? `<ul class="tips">${tips.map(t => `<li>${I('E946')}<span>${t}</span></li>`).join('')}</ul>` : ''}
+      ${guide}
       ${msg ? `<details class="raw"><summary>${T('error.details')}</summary><code>${esc(msg)}</code></details>` : ''}
     </div><div class="foot">${help}<button class="btn" data-x="close">${T('common.close')}</button>${secondary}${primary}</div></div>`);
   const on = (x, f) => { const b = m.querySelector(`[data-x="${x}"]`); if (b) b.onclick = () => { closeModal('error'); f(); }; };
@@ -1850,6 +1915,7 @@ function showError(id, kind, msg, canForgetSsh = true) {
   on('trust', () => { showConnecting(id); send('trust_new_key', { id }); });
   on('edit', () => openEdit({ id }));
   on('help', () => helpGo(topic));
+  m.querySelector('[data-x="mac-setup-guide"]')?.addEventListener('click', showMacSetupGuide);
 }
 
 // ---------------------------------------------------------------- context menu
@@ -1903,11 +1969,16 @@ function toast(text, icon = 'E946', err = false) {
 
 // ---------------------------------------------------------------- actions
 
+let scanTimer;
 function scan() {
   S.scanning = true;
   send('scan');
   render();
-  setTimeout(() => { if (S.scanning) { S.scanning = false; render(); } }, 6000);
+  clearTimeout(scanTimer);
+  scanTimer = setTimeout(() => {
+    S.scanning = false;
+    render();
+  }, 6000);
 }
 
 function act(a, el) {
@@ -1980,6 +2051,10 @@ function act(a, el) {
       return confirmDialog(T('update.confirm.title', { version: esc(S.update.version) }), open ? T('update.confirm.textOpen', { count: open }) : T('update.confirm.text'), T('settings.update.install'), false, () => { S.updateStage = T('common.preparing'); render(); send('update_install'); });
     }
     case 'permission-helper': return send('permission_helper');
+    case 'mac-setup-guide': return showMacSetupGuide();
+    case 'sys-local-network':
+      if (MAC) send('url', { url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork' });
+      return;
     case 'sys-sharing': return send('url', { url: 'x-apple.systempreferences:com.apple.Sharing-Settings.extension' });
     case 'share-all-on':
       if (MAC) return act('web-on', el);

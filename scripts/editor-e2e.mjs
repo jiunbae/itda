@@ -82,6 +82,13 @@ try {
       openEdit({ kind: "files", os: "linux" });
     }, request);
   }
+  await windows.evaluate(() => {
+    closeModal();
+    go('nearby');
+    itda.recv({ type: 'found', found: [], scan_status: 'permission_denied' });
+  });
+  await windows.getByRole('status').filter({ hasText: 'Windows denied network access' }).waitFor();
+  assert(await windows.locator('[data-act="sys-local-network"]').count() === 0, 'Windows showed the Mac-only system settings action');
   assert(!windowsErrors.length, `Windows fixture errors: ${windowsErrors}`);
   await windows.close();
 
@@ -297,6 +304,100 @@ try {
   await settled();
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only peer not added as files-only");
   await page.evaluate(() => { closeModal(); go("all"); });
+  // A new empty result still updates the page when only the diagnosis changes.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async text => { window.copiedGuide = text; } },
+    });
+    go('nearby');
+  });
+  const diagnosis = page.locator('.nearby-diagnosis [role="status"]');
+  const nearbyAction = name => page.locator(`#content [data-act="${name}"]`);
+  await diagnosis.filter({ hasText: '찾는 중' }).waitFor();
+  const found = (scan_status, devices = []) => page.evaluate(([scan_status, found]) => {
+    itda.recv({ type: 'found', found, scan_status });
+  }, [scan_status, devices]);
+
+  await found('permission_denied');
+  await diagnosis.filter({ hasText: 'macOS가 네트워크 접근을 거부' }).waitFor();
+  await nearbyAction('sys-local-network').click();
+  assert(await page.evaluate(() => sent.at(-1)?.url?.endsWith('?Privacy_LocalNetwork')), 'wrong settings pane');
+  await nearbyAction('scan').click();
+  assert(await page.evaluate(() => sent.at(-1)?.cmd === 'scan'), 'rescan did not request Bonjour discovery');
+  await diagnosis.filter({ hasText: '찾는 중' }).waitFor();
+  await found('socket_error');
+  await diagnosis.filter({ hasText: '네트워크 오류로 검색을 마치지 못했습니다' }).waitFor();
+  assert(await nearbyAction('sys-local-network').count() === 0, 'generic network error implied a permission block');
+  await found('local_network_maybe');
+  await diagnosis.filter({ hasText: '로컬 네트워크 권한이 꺼져 있을 수 있으니' }).waitFor();
+  await nearbyAction('sys-local-network').click();
+  assert(await page.evaluate(() => sent.at(-1)?.url?.endsWith('?Privacy_LocalNetwork')), 'possible permission block opened the wrong settings');
+  await found('finished');
+  const noAnswer = diagnosis.filter({ hasText: '검색이 끝날 때까지 응답한 주변 기기가 없었습니다' });
+  await noAnswer.waitFor();
+  await page.locator('.nearby-diagnosis').getByText('Itda가 허용되어 있는지도 확인하세요', { exact: false }).waitFor();
+  await nearbyAction('sys-local-network').click();
+  assert(await page.evaluate(() => sent.at(-1)?.url?.endsWith('?Privacy_LocalNetwork')), 'no-answer state cannot open permissions as a secondary action');
+  await page.clock.install();
+  await nearbyAction('scan').click();
+  await diagnosis.filter({ hasText: '찾는 중' }).waitFor();
+  await page.clock.fastForward(6100);
+  await noAnswer.waitFor();
+  assert(await nearbyAction('sys-local-network').isVisible(), 'slow rescan discarded the last completed diagnosis');
+  await nearbyAction('new').click();
+  await page.locator('[data-key="edit"] #f-host').waitFor();
+  await page.keyboard.press('Escape');
+
+  const guide = page.locator('[data-key="mac-setup-guide"]');
+  await nearbyAction('mac-setup-guide').click();
+  assert((await guide.locator('textarea').boundingBox()).height > 120, 'the guide was clipped to a single-line input');
+  const korean = await guide.locator('textarea').inputValue();
+  assert(['화면 공유', '원격 로그인', '시스템 환경설정 → 공유', 'Finder', 'whoami', '.local', '비밀번호는 보내지 마세요'].every(text => korean.includes(text)), 'setup guide missed an action');
+  assert(korean.indexOf('Finder') < korean.indexOf('whoami'), 'guide leads with Terminal');
+  assert((await guide.getByRole('link').getAttribute('href')).includes('mh35548'), 'guide lost the Apple account-name instructions');
+  await guide.locator('[data-x="copy"]').click();
+  await guide.getByRole('status').filter({ hasText: '안내를 복사했습니다' }).waitFor();
+  assert(await page.evaluate(() => copiedGuide) === korean, 'copy altered the guide');
+  await guide.locator('[data-x="close"]').click();
+
+  const advertise = { name: 'Mac', host: 'mac.local', hostname: 'mac.local.', ip: '192.0.2.3', os: 'mac', port: 5900, share: true };
+  await found('finished', [advertise]);
+  const error = page.locator('[data-key="error"]');
+  for (const [kind, lead] of [
+    ['refused', '화면 공유를 알렸지만 연결 요청은 거부'],
+    ['rfb_refused', '화면 공유를 알렸지만 연결 요청은 거부'],
+    ['reset', '화면 공유를 알렸지만 연결을 여는 중 끊겼습니다'],
+    ['auth', ''],
+  ]) {
+    await page.evaluate(kind => itda.recv({ type: 'error', id: 'mac', kind }), kind);
+    await error.waitFor();
+    if (lead) await error.locator('.lead').filter({ hasText: lead }).waitFor();
+    await error.locator('[data-x="mac-setup-guide"]').click();
+    assert(await guide.locator('textarea').inputValue() === korean, `missing setup guide from ${kind}`);
+    await guide.locator('[data-x="close"]').click();
+    assert(await error.isVisible(), 'closing guide dismissed the connection error');
+    await error.locator('[data-x="close"]').click();
+  }
+  await found('finished', [{ ...advertise, port: 5901, host: 'mac.local:5901' }]);
+  await page.evaluate(() => itda.recv({ type: 'error', id: 'mac', kind: 'refused' }));
+  assert(!(await error.locator('.lead').innerText()).includes('화면 공유를 알렸지만'), 'announcement for a different port was treated as evidence');
+  await error.locator('[data-x="close"]').click();
+
+  await page.evaluate(() => {
+    I18N.setPref('en');
+    itda.recv({ type: 'found', found: [], scan_status: 'finished' });
+  });
+  await diagnosis.filter({ hasText: 'No nearby devices answered' }).waitFor();
+  await nearbyAction('mac-setup-guide').click();
+  const english = await guide.locator('textarea').inputValue();
+  assert(['Screen Sharing', 'Remote Login', 'System Preferences → Sharing', 'Finder', 'whoami', '.local', 'Keep your password private'].every(text => english.includes(text)), 'English guide missed an action');
+  assert(english.indexOf('Finder') < english.indexOf('whoami'), 'English guide leads with Terminal');
+  await guide.locator('[data-x="copy"]').click();
+  await guide.getByRole('status').filter({ hasText: 'Instructions copied' }).waitFor();
+  assert(await page.evaluate(() => copiedGuide) === english, 'English copy altered the guide');
+  await guide.locator('[data-x="close"]').click();
+  console.log('PASS: Bonjour diagnoses, settings, retry, address, advertised Mac errors and bilingual setup guide');
+
   assert(!errors.length, `page errors: ${errors}`);
   console.log("PASS: address validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
