@@ -1342,6 +1342,9 @@ fn on_ipc(v: Value) {
             }
         }
         "web_info" => send(web_info()),
+        // Sign one browser (or every one) out of the web viewer; the list updates itself.
+        "web_revoke" => { crate::gateway::revoke(Some(&s(&v, "session"))); }
+        "web_revoke_all" => { crate::gateway::revoke(None); }
         "share_info" => send(share_info()),
         #[cfg(windows)]
         "share_reset_pw" | "share_set_pw" => {
@@ -1507,6 +1510,8 @@ static SERVING_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16
 
 /// Start/stop the gateway to match the settings, then tell the page.
 fn apply_web(w: &store::Web) {
+    // A browser signing in or out of the web viewer: the Sharing page's list follows.
+    let _ = crate::gateway::ON_SESSIONS.set(|| post(Event::Page(json!({"type": "web_sessions", "sessions": crate::gateway::sessions()}))));
     let r = if w.on { crate::gateway::start(w) } else { crate::gateway::stop(); Ok(()) };
     *WEB_ERR.lock().unwrap() = r.err().map(|e| e.to_string()).unwrap_or_default();
     send(web_info());
@@ -1540,6 +1545,7 @@ fn web_info() -> Value {
         "error": *WEB_ERR.lock().unwrap(),
         "tailscale": tailscale,
         "tailscale_error": *TS_ERR.lock().unwrap(),
+        "sessions": crate::gateway::sessions(),
     })
 }
 
