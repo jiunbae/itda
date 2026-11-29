@@ -51,6 +51,8 @@ pub struct Peer {
     /// "macOS" | "windows" | "linux" | "iOS" | …
     pub os: String,
     pub online: bool,
+    /// A Linux device answering only SSH: no screen to open, only its files.
+    pub files_only: bool,
     /// The direct path to it ("ip:port"), empty when relayed.
     #[serde(skip)]
     pub cur: String,
@@ -73,6 +75,7 @@ fn peer(v: &Value) -> Peer {
         ip: v["TailscaleIPs"].get(0).and_then(Value::as_str).unwrap_or("").to_string(),
         os: v["OS"].as_str().unwrap_or("").to_string(),
         online: v["Online"].as_bool().unwrap_or(false),
+        files_only: false,
         cur: v["CurAddr"].as_str().unwrap_or("").to_string(),
     }
 }
@@ -110,24 +113,32 @@ fn ports(os: &str) -> &'static [u16] {
 }
 
 /// Drop online devices with nothing to open: none of their ports answers. Offline ones
-/// stay (they can't be asked; they'll answer once they're back). All asked at once.
+/// stay (they can't be asked; they'll answer once they're back). A Linux device answering
+/// only SSH stays as a files-only one (a headless server). All asked at once.
 fn keep_openable(peers: &mut Vec<Peer>) {
-    let open: Vec<bool> = std::thread::scope(|sc| {
+    // (keep, files only)
+    let open: Vec<(bool, bool)> = std::thread::scope(|sc| {
         let asks: Vec<_> = peers
             .iter()
             .map(|p| {
                 sc.spawn(move || {
-                    let Ok(ip) = p.ip.parse::<std::net::IpAddr>() else { return false };
-                    !p.online || ports(&p.os).iter().any(|&port| std::net::TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok())
+                    let Ok(ip) = p.ip.parse::<std::net::IpAddr>() else { return (false, false) };
+                    let answers = |port: u16| std::net::TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok();
+                    if !p.online || ports(&p.os).iter().any(|&port| answers(port)) {
+                        return (true, false);
+                    }
+                    let ssh = p.os == "linux" && answers(22);
+                    (ssh, ssh)
                 })
             })
             .collect();
-        asks.into_iter().map(|a| a.join().unwrap_or(false)).collect()
+        asks.into_iter().map(|a| a.join().unwrap_or((false, false))).collect()
     });
     let mut i = 0;
-    peers.retain(|_| {
+    peers.retain_mut(|p| {
         i += 1;
-        open[i - 1]
+        p.files_only = open[i - 1].1;
+        open[i - 1].0
     });
 }
 

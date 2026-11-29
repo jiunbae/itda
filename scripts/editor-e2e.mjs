@@ -214,6 +214,12 @@ try {
   const s3 = (await saved()).at(-1).host;
   assert(s3.kind === "files" && s3.os === "linux" && s3.user === "pi" && s3.ssh.on === false, `files-only save: ${JSON.stringify({ kind: s3.kind, os: s3.os, user: s3.user, ssh: s3.ssh })}`);
   await page.evaluate(() => closeModal());
+  // A tailnet Linux peer answering only SSH is offered as a files-only device.
+  await page.evaluate(() => { S.tailnet = { running: true, me: { name: "me", dns: "me.tail.ts.net", ip: "100.64.0.1", os: "macOS", online: true }, peers: [{ name: "backup-box", dns: "backup-box.tail.ts.net", ip: "100.64.0.9", os: "linux", online: true, files_only: true }] }; go("nearby"); });
+  await page.locator('[data-act="add-found"][data-host="backup-box.tail.ts.net"]').click();
+  await settled();
+  assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only peer not added as files-only");
+  await page.evaluate(() => { closeModal(); go("all"); });
   assert(!errors.length, `page errors: ${errors}`);
   console.log("PASS: group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {

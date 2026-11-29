@@ -597,7 +597,7 @@
             host: f.dns || f.host || f.ip,
             name: f.name,
             os: f.os || "mac",
-            kind: f.os === "windows" && !f.itda ? "rdp" : "",
+            kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "",
           });
         }),
     );
@@ -683,7 +683,7 @@
     if (found) {
       const data = networkData(S.query);
       const f = (found.dataset.foundKind === "peer" ? data.peers : data.found)[Number(found.dataset.foundDevice)];
-      if (f) openEdit({ host: f.dns || f.host || f.ip, name: f.name, os: f.os || "mac", kind: f.os === "windows" && !f.itda ? "rdp" : "" });
+      if (f) openEdit({ host: f.dns || f.host || f.ip, name: f.name, os: f.os || "mac", kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "" });
     }
   }
   function browserSearch() {

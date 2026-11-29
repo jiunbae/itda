@@ -528,9 +528,12 @@ fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> 
             tr!("fx.account"),
         ));
     }
+    // A Linux screen's own saved password is its VNC one, not the SSH account's: never sent
+    // over SSH. (A Mac's is its account password; a shared account's is the account's.)
+    let vnc_only = h.os == "linux" && !h.is_files() && h.account.is_empty();
     let pass = password
         .or_else(|| crate::store::get_password(&password_key(h)))
-        .or_else(|| (user == login.user).then(|| login.pass.clone()).flatten())
+        .or_else(|| (user == login.user && !vnc_only).then(|| login.pass.clone()).flatten())
         .unwrap_or_default();
     let c = SshCfg {
         host,
@@ -1663,6 +1666,21 @@ mod tests {
         let defaults: Options = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.method, "auto");
         assert!(defaults.account.is_empty());
+    }
+    #[test]
+    fn a_linux_screens_vnc_password_is_not_sent_over_ssh() {
+        let login = Login { user: "pi".into(), pass: Some("device-pass".into()), ..Default::default() };
+        let id = format!("test-{}", crate::store::new_id());
+        let mut host = Host { id, host: "pi.local:5901".into(), os: "linux".into(), ..Default::default() };
+        assert_eq!(cfg(&host, &login, None).unwrap().pass, "", "VNC password offered to SSH");
+        // Files only: the device's own password is the SSH one, and the address's port is SSH's.
+        host.kind = "files".into();
+        let c = cfg(&host, &login, None).unwrap();
+        assert_eq!((c.pass.as_str(), c.port), ("device-pass", 5901));
+        // A Mac's own password is its account's.
+        host.kind.clear();
+        host.os = "mac".into();
+        assert_eq!(cfg(&host, &login, None).unwrap().pass, "device-pass");
     }
     /// A Windows remote (told by the device or by its "/C:/..." home) gets Windows' name
     /// rules whatever this device is, and the error names the item.
