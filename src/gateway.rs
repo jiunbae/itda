@@ -1180,17 +1180,7 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
     }
     let creds = Creds { user: login.user.clone(), pass: pass.clone() };
     if host.ssh.on {
-        let (h, vnc_port) = tunnel::split_host(&host.host, 5900);
-        let cfg = SshCfg {
-            host: h,
-            port: if host.ssh.port == 0 { 22 } else { host.ssh.port },
-            user: if host.ssh.user.is_empty() { login.user.clone() } else { host.ssh.user.clone() },
-            pass,
-            vnc_port,
-            key: login.ssh_key.clone(),
-            key_pass: login.key_pass.clone().unwrap_or_default(),
-            key_alias: host.key_alias.clone(),
-        };
+        let cfg = SshCfg::screen(&host.host, &host.ssh, login, pass, host.key_alias.clone());
         let t = Tunnel::open(cfg)?;
         let a = t.addr()?;
         *tunnel = Some(t);
@@ -1255,9 +1245,7 @@ fn hp_fallback_code(error: &io::Error) -> Option<&'static str> {
     match rfb::classify(error) {
         "ssh_refused" => Some("srv.hpSshRefused"),
         "ssh_auth" => Some("srv.hpSshAuth"),
-        _ if ["ko", "en"].iter().any(|lang| error.to_string().contains(crate::i18n::text_in(lang, "mac.screenNotAllowed"))) => {
-            Some("srv.hpScreenDenied")
-        }
+        "hp_screen_denied" => Some("srv.hpScreenDenied"),
         _ => None,
     }
 }
@@ -1425,6 +1413,7 @@ fn kind_code(kind: &str) -> u16 {
         "ssh_hostkey" => 21,
         "ssh_refused" => 22,
         "ssh_missing" => 23,
+        "ssh_unknown_key" => 26,
         "rdp_confirm_key" => 35,
         "rdp_needs_owner" => 36,
         "rdp_changed_key" => 37,
@@ -1439,10 +1428,8 @@ mod tests {
         use super::*;
         let refused = tunnel::classify("ssh: connect to host test port 22: Connection refused");
         assert_eq!(hp_fallback_code(&refused), Some("srv.hpSshRefused"));
-        for lang in ["en", "ko"] {
-            let denied = io::Error::other(crate::i18n::text_in(lang, "mac.screenNotAllowed"));
-            assert_eq!(hp_fallback_code(&denied), Some("srv.hpScreenDenied"));
-        }
+        let denied = rfb::kinded(io::ErrorKind::PermissionDenied, "hp_screen_denied", "Screen Recording is disabled");
+        assert_eq!(hp_fallback_code(&denied), Some("srv.hpScreenDenied"));
         assert_eq!(hp_fallback_code(&io::ErrorKind::TimedOut.into()), None);
     }
 

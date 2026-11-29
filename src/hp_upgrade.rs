@@ -131,6 +131,7 @@ echo 'error=not-started'; exit 6
 /// instead the remote command and `upload` is its stdin (e.g. `cat > file`).
 fn run(cfg: &SshCfg, script: &str, upload: Option<&mut dyn Read>) -> io::Result<String> {
     let mut cmd = ssh_command(cfg)?;
+    cmd.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
     cmd.arg(crate::tunnel::ssh_target(cfg)?).arg(if upload.is_some() { script } else { "/bin/bash -s" });
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     {
@@ -146,6 +147,10 @@ fn run(cfg: &SshCfg, script: &str, upload: Option<&mut dyn Read>) -> io::Result<
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
+        let error = crate::tunnel::classify(&err);
+        if matches!(crate::rfb::classify(&error), "ssh_hostkey" | "ssh_unknown_key" | "ssh_unconfirmed") {
+            return Err(error);
+        }
         let why = text.lines().chain(err.lines()).rev().find(|l| l.starts_with("error=")).map(|l| script_error(l.trim_start_matches("error=")));
         return Err(io::Error::other(why.unwrap_or_else(|| tr!("hp.remoteFailed", error = err.trim()))));
     }

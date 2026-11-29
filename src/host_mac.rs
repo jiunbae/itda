@@ -164,7 +164,7 @@ pub(crate) fn ready() -> Result<(), String> {
     check_intent(&USER_STOPPED)?;
     capture_support().map_err(str::to_owned)?;
     if !CGPreflightScreenCaptureAccess() {
-        return Err(tr!("mac.screenNotAllowed").into());
+        return Err(format!("{}{}", tr!("mac.screenNotAllowed"), crate::rfb::SCREEN_RECORDING_DENIED_SUFFIX));
     }
     match screen_unavailable() {
         // Which account has the screen, so the person knows (often their own other account,

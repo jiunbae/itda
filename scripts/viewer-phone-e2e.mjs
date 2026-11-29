@@ -186,6 +186,15 @@ try {
   assert(warn[0] <= warn[1], `password line fits: ${JSON.stringify(warn)}`);
   await shot("03-list");
 
+  // The gateway cannot offer trust confirmation on a phone.
+  await page.evaluate(() => { window.closeCode = 4026; });
+  await page.locator(".host[data-id=mom] .open").tap();
+  await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Itda 앱에서 지문을 확인한 뒤"));
+  assert(!/키가 바뀌었습니다/.test(await text("#status")), "a first SSH connection was described as a changed key");
+  await page.locator("#status [data-a=list]").tap();
+  await page.waitForSelector("#list:not([hidden])");
+  await page.evaluate(() => { window.closeCode = 4010; });
+
   // A Mac login failure: Mac-specific advice and a primary fix route into the editor,
   // which never shows the saved password; saving reconnects.
   await page.locator(".host[data-id=mom] .open").tap();
