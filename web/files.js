@@ -2383,9 +2383,10 @@
     if (m.op === "connect" && m.seq != null) {
       const dialog = setup;
       const attempt = dialog?.connectAttempt;
-      if (!attempt || m.seq !== attempt.seq) return true;
-      delete dialog.connectAttempt;
+      if (attempt && m.seq !== attempt.seq) return true;
+      if (attempt) delete dialog.connectAttempt;
       if (m.ssh_challenge) {
+        if (!attempt) return true;
         prompt(T("ssh.verify.title"), sshFingerprint(m.ssh_challenge), [
           ["cancel", T("common.cancel")], ["trust-ssh", T("ssh.verify.confirm"), true],
         ]).then(({ choice }) => {

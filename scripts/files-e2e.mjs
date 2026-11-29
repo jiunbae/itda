@@ -256,6 +256,20 @@ try {
   assert(await changed.locator(".ssh-fingerprint").count() === 0, "A changed host key was offered as new");
   assert(fs.readFileSync(keyFile, "utf8") === known && !serverLog().includes("Accepted publickey"), "A changed host key altered trust or signed in");
   await changed.close();
+  if (smokeOnly) {
+    // A fresh trust file exercises the screen dialog's own approval path. The bridge reports
+    // when the viewer is launched, while the SFTP path above verifies authenticated I/O.
+    fs.rmSync(keyFile);
+    const screen = await browser.newPage();
+    await screen.goto(`http://127.0.0.1:${appPort}/`);
+    await screen.locator('.card[data-id="files-fixture"]').waitFor();
+    await screen.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
+    await screen.locator('[data-key="ssh-key"] [data-x="trust-ssh"]').click();
+    await screen.waitForFunction(() => S.sessions["files-fixture"]?.state === "connecting");
+    const screenTrust = spawnSync("/usr/bin/ssh-keygen", ["-lf", keyFile], { encoding: "utf8" });
+    assert(screenTrust.status === 0 && screenTrust.stdout.split(/\s+/)[1] === fingerprint("replacement"), "Screen approval did not save the verified host key");
+    await screen.close();
+  }
   console.log("PASS: screen and SFTP SHA-256 prompts, decline, approval and known_hosts, key replacement before and after approval");
   if (!smokeOnly) await startServer("server");
 
