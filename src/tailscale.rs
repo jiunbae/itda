@@ -95,10 +95,10 @@ pub fn lan_ip(cur: &str) -> Option<String> {
 pub fn status(saved: Option<&[crate::store::Host]>) -> Status {
     let Some((_, out)) = run(&["status", "--json"]) else { return Status::default() };
     let Ok(v) = serde_json::from_str::<Value>(&out) else { return Status { installed: true, ..Status::default() } };
-    parse_status(&v)
+    parse_status(&v, saved)
 }
 
-fn parse_status(v: &Value) -> Status {
+fn parse_status(v: &Value, saved: Option<&[crate::store::Host]>) -> Status {
     let mut peers: Vec<Peer> = v["Peer"].as_object().map(|m| m.values().map(peer).collect()).unwrap_or_default();
     keep_openable(&mut peers, saved);
     peers.sort_by(|a, b| (!a.online, &a.name).cmp(&(!b.online, &b.name)));
@@ -229,9 +229,9 @@ pub fn serve(port: u16, on: bool) -> Result<(), String> {
 mod tests {
     #[test]
     fn status_says_what_tailscale_is_doing() {
-        let st = super::parse_status(&serde_json::json!({"BackendState": "NeedsLogin", "Self": {"HostName": "studio"}}));
+        let st = super::parse_status(&serde_json::json!({"BackendState": "NeedsLogin", "Self": {"HostName": "studio"}}), None);
         assert!(st.installed && !st.running && st.state == "NeedsLogin" && st.peers.is_empty());
-        let st = super::parse_status(&serde_json::json!({"BackendState": "Running", "Self": {"HostName": "studio"}}));
+        let st = super::parse_status(&serde_json::json!({"BackendState": "Running", "Self": {"HostName": "studio"}}), None);
         assert!(st.running && st.state == "Running" && st.me.name == "studio");
     }
 
