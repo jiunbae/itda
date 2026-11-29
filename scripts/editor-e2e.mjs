@@ -319,6 +319,37 @@ try {
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only NAS not added as files-only");
   assert(await page.locator("#f-host").inputValue() === "backup.local:2222", `port not prefilled: ${await page.locator("#f-host").inputValue()}`);
   await page.evaluate(() => { closeModal(); S.hosts = S.hosts.filter(h => h.id !== "pi"); itda.recv({ type: "found", found: [], scan_status: "finished" }); });
+  // Helping a Mac away from home: this computer's next Tailscale step for each state, the
+  // other side's steps to send, and the other Mac offered once it shows up.
+  const awayStep = () => page.locator('[data-away-step="here"]');
+  const openAway = async (tailnet) => {
+    await page.evaluate((t) => { S.tailnet = t; closeModal('away-guide'); go("nearby"); }, tailnet);
+    await page.locator('[data-act="away-guide"]').click();
+    await awayStep().waitFor();
+  };
+  for (const [tailnet, state, words] of [
+    [null, "missing", "Tailscale이 없습니다"],
+    [{ installed: true, running: false, state: "NeedsLogin", me: { name: "" }, peers: [] }, "login", "로그인되어 있지 않습니다"],
+    [{ installed: true, running: false, state: "Stopped", me: { name: "" }, peers: [] }, "off", "꺼져 있습니다"],
+    [{ installed: true, running: true, state: "Running", me: { name: "helper-mac", dns: "helper-mac.tail.ts.net" }, peers: [] }, "running", "‘helper-mac’"],
+  ]) {
+    await openAway(tailnet);
+    assert(await awayStep().getAttribute("data-state") === state && (await awayStep().innerText()).includes(words), `away guide for ${state}: ${await awayStep().innerText()}`);
+    if (state === "missing") assert(await awayStep().locator("a[data-ext]").count() === 1, "no download link when Tailscale is missing");
+    if (state !== "running") assert((await page.locator('[data-away-step="add"]').innerText()).includes("켜지면"), `add step before Tailscale is on (${state})`);
+  }
+  const guideText = await page.locator(".mac-setup-guide").inputValue();
+  assert(/Tailscale을 설치/.test(guideText) && /같은|알려 드린 계정/.test(guideText) && /공유 초대/.test(guideText) && /화면 공유를 켜/.test(guideText), `helper guide lacks a step: ${guideText}`);
+  assert((await page.locator('[data-away-step="add"]').innerText()).includes("아직 보이지 않습니다"), "waiting step missing");
+  // The other Mac signs in: the open guide offers it, and adding opens its editor.
+  await page.evaluate(() => itda.recv({ type: "tailnet", tailnet: { installed: true, running: true, state: "Running", me: { name: "helper-mac" },
+    peers: [{ name: "mom-mac", dns: "mom-mac.tail.ts.net", ip: "100.64.0.20", os: "macOS", online: true }] } }));
+  const momAdd = page.locator('#modals [data-key="away-guide"] [data-act="add-found"][data-host="mom-mac.tail.ts.net"]');
+  await momAdd.waitFor();
+  await momAdd.click();
+  await settled();
+  assert(await page.locator("#f-host").inputValue() === "mom-mac.tail.ts.net" && await page.locator('#modals [data-key="away-guide"]').count() === 0, "adding the other Mac from the guide");
+  await page.evaluate(() => closeModal());
   // A tailnet Linux peer answering only SSH is offered as a files-only device.
   await page.evaluate(() => { S.tailnet = { running: true, me: { name: "me", dns: "me.tail.ts.net", ip: "100.64.0.1", os: "macOS", online: true }, peers: [{ name: "backup-box", dns: "backup-box.tail.ts.net", ip: "100.64.0.9", os: "linux", online: true, files_only: true }] }; go("nearby"); });
   await page.locator('[data-act="add-found"][data-host="backup-box.tail.ts.net"]').click();

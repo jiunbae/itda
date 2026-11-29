@@ -66,6 +66,9 @@ pub struct Status {
     pub peers: Vec<Peer>,
     /// HTTPS certificates are enabled for the tailnet (needed by `tailscale serve`).
     pub https: bool,
+    /// Tailscale's own state ("Running", "NeedsLogin", "Stopped", ...), so the app can say
+    /// what to do next on this computer.
+    pub state: String,
 }
 
 fn peer(v: &Value) -> Peer {
@@ -89,12 +92,17 @@ pub fn lan_ip(cur: &str) -> Option<String> {
 pub fn status() -> Status {
     let Some((_, out)) = run(&["status", "--json"]) else { return Status::default() };
     let Ok(v) = serde_json::from_str::<Value>(&out) else { return Status { installed: true, ..Status::default() } };
+    parse_status(&v)
+}
+
+fn parse_status(v: &Value) -> Status {
     let mut peers: Vec<Peer> = v["Peer"].as_object().map(|m| m.values().map(peer).collect()).unwrap_or_default();
     keep_openable(&mut peers);
     peers.sort_by(|a, b| (!a.online, &a.name).cmp(&(!b.online, &b.name)));
     Status {
         installed: true,
         running: v["BackendState"].as_str() == Some("Running"),
+        state: v["BackendState"].as_str().unwrap_or("").to_string(),
         me: peer(&v["Self"]),
         peers,
         https: v["CertDomains"].as_array().is_some_and(|a| !a.is_empty()),
@@ -184,6 +192,13 @@ pub fn serve(port: u16, on: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn status_says_what_tailscale_is_doing() {
+        let st = super::parse_status(&serde_json::json!({"BackendState": "NeedsLogin", "Self": {"HostName": "studio"}}));
+        assert!(st.installed && !st.running && st.state == "NeedsLogin" && st.peers.is_empty());
+        let st = super::parse_status(&serde_json::json!({"BackendState": "Running", "Self": {"HostName": "studio"}}));
+        assert!(st.running && st.state == "Running" && st.me.name == "studio");
+    }
 
     #[test]
     fn serve_status_requires_https_and_the_exact_root_proxy() {
