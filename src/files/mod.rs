@@ -668,6 +668,8 @@ pub fn release_page(page: &str) {
     // Its transfers keep running, now the app's (shown and cancellable from any Itda page).
     background::adopt(page);
     let suffix = format!("\x1f{page}");
+    #[cfg(any(target_os = "macos", windows))]
+    drag::revoke_one_time(|key| key.ends_with(&suffix));
     let mut keys: Vec<String> = connections().lock().unwrap().keys().chain(connecting().lock().unwrap().keys()).filter(|key| key.ends_with(&suffix)).cloned().collect();
     keys.extend(jobs().lock().unwrap().values().filter(|(key,_)| key.ends_with(&suffix)).map(|(key,_)| key.clone()));
     keys.sort(); keys.dedup(); for key in keys { retire(key); }
@@ -684,6 +686,8 @@ pub fn disconnect(id: &str) {
             *kept = None;
         }
         drop(kept);
+        #[cfg(any(target_os = "macos", windows))]
+        drag::revoke_one_time(|key| key == id || key.starts_with(&prefix));
         let mut keys: Vec<String> = connections().lock().unwrap().keys().chain(connecting().lock().unwrap().keys()).filter(|key| key.starts_with(&prefix)).cloned().collect();
         keys.extend(jobs().lock().unwrap().values().filter(|(key,_)| key.starts_with(&prefix)).map(|(key,_)| key.clone()));
         keys.sort(); keys.dedup();
@@ -1765,6 +1769,63 @@ mod tests {
             super::cleanup_retired(&key);
             assert!(super::connection(&key).is_err());
         }
+    }
+    /// A test connection over a local sftp-server (None when there is none here).
+    fn test_connection(one_time: bool, cfg: SshCfg) -> Option<Arc<Connection>> {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(std::path::PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return None; }
+        let control = Arc::new(Control::default());
+        use std::process::Stdio;
+        let browse = Sftp::start(std::process::Command::new(&server).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap(), &control).unwrap();
+        Some(Arc::new(Connection { cfg, browse: Mutex::new(browse), previews: PreviewSlot::default(), control, home: "/".into(), options: Options::default(), windows: false, one_time }))
+    }
+    fn test_cfg(host: &str, port: u16) -> SshCfg {
+        SshCfg { host: host.into(), port, user: "pi".into(), pass: "typed".into(), vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() }
+    }
+    /// A drop from a window signed in with a one-time password waits for its confirmation; the
+    /// window closes; the person confirms. The drag no longer lends that connection.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn closing_the_source_window_revokes_a_one_time_drag_lease() {
+        let id = format!("test-{}", crate::store::new_id());
+        for one_time in [true, false] {
+            let page = crate::store::new_id();
+            let key = super::scoped_id(&id, &json!(page));
+            let Some(c) = test_connection(one_time, test_cfg("nas.local", 22)) else { return };
+            super::connections().lock().unwrap().insert(key.clone(), c);
+            let v = json!({"id": id, "window": page, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+            let token = super::drag::begin(&v, &super::export::selection(&v).unwrap()).unwrap();
+            assert!(super::drag::accept(&token).is_some());
+            // A job accepted before the window closed holds its own reference.
+            let accepted = super::transfer_source(&key, None, Some(&token)).unwrap();
+            super::release_page(&page);
+            assert_eq!(accepted.cfg.pass, "typed");
+            let lent = super::transfer_source(&key, None, Some(&token));
+            assert_eq!(lent.is_ok(), !one_time, "one_time={one_time}: a closed window's drag lent its connection");
+            super::drag::release(&token);
+        }
+    }
+    /// A Finder export accepted while its window was open keeps the source it took, even when
+    /// the window closes while the export waits for a slot (here: before it runs).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_accepted_one_time_export_keeps_its_source_after_the_window_closes() {
+        if crate::tunnel::ssh_exe().is_none() { return; }
+        let id = format!("test-{}", crate::store::new_id());
+        let page = crate::store::new_id();
+        let key = super::scoped_id(&id, &json!(page));
+        // Nothing listens on port 1: the export gets as far as signing in, and fails there.
+        let Some(c) = test_connection(true, test_cfg("127.0.0.1", 1)) else { return };
+        super::connections().lock().unwrap().insert(key.clone(), c);
+        let v = json!({"id": key, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+        let files = super::export::selection(&v).unwrap();
+        let held = Some(super::lendable(&key).unwrap());
+        super::release_page(&page);
+        assert!(super::lendable(&key).is_err(), "the closed window's connection is still lendable");
+        let target = std::env::temp_dir().join(format!("itda-export-{}", crate::store::new_id()));
+        let e = super::transfer::export_held(held, &files, &[target.clone()], Arc::new(|_| {})).unwrap_err().to_string();
+        assert!(e != tr!("fx.transfer.sourceClosed") && e != tr!("fx.openFirst"), "the accepted export looked its source up again: {e}");
+        assert!(!target.exists());
     }
     #[test]
     fn a_linux_screens_vnc_password_is_not_sent_over_ssh() {
