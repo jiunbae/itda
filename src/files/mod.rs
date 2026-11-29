@@ -658,7 +658,11 @@ pub(super) fn cleanup_retired(key: &str) {
         disconnect(key); retired.remove(key);
     }
 }
+/// A page let this connection go (its window closed, or its last tab there moved on): drags
+/// from it stop lending a one-time-password connection, even while jobs keep it alive.
 fn retire(key: String) {
+    #[cfg(any(target_os = "macos", windows))]
+    drag::revoke_one_time(|k| k == key);
     retired().lock().unwrap().insert(key.clone()); cleanup_retired(&key);
 }
 pub fn release_page(page: &str) {
@@ -677,6 +681,10 @@ pub fn release_page(page: &str) {
 pub fn disconnect(id: &str) {
     preview::revoke_connection(id);
     preview_cache::invalidate(id);
+    // Every "this connection is gone" path ends here (or in `retire`): a one-time-password
+    // connection is no longer lent through a pending drag, for one page or a whole device.
+    #[cfg(any(target_os = "macos", windows))]
+    drag::revoke_one_time(|key| key == id || key.strip_prefix(id).is_some_and(|rest| rest.starts_with('\x1f')));
     if !id.contains('\x1f') {
         let prefix = format!("{id}\x1f");
         // The device itself is going (deleted, or its files disconnected): a copied selection
@@ -686,8 +694,6 @@ pub fn disconnect(id: &str) {
             *kept = None;
         }
         drop(kept);
-        #[cfg(any(target_os = "macos", windows))]
-        drag::revoke_one_time(|key| key == id || key.starts_with(&prefix));
         let mut keys: Vec<String> = connections().lock().unwrap().keys().chain(connecting().lock().unwrap().keys()).filter(|key| key.starts_with(&prefix)).cloned().collect();
         keys.extend(jobs().lock().unwrap().values().filter(|(key,_)| key.starts_with(&prefix)).map(|(key,_)| key.clone()));
         keys.sort(); keys.dedup();
@@ -1804,6 +1810,46 @@ mod tests {
             assert_eq!(lent.is_ok(), !one_time, "one_time={one_time}: a closed window's drag lent its connection");
             super::drag::release(&token);
         }
+    }
+    /// The source device's last tab in a window that keeps other tabs closes ("release":
+    /// `retire` for that page's key), then its connection goes (`disconnect` of that key). A
+    /// drop still waiting for its confirmation elsewhere gets nothing lent either way.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn closing_the_source_tab_revokes_a_one_time_drag_lease() {
+        let id = format!("test-{}", crate::store::new_id());
+        for (one_time, with_job) in [(true, true), (true, false), (false, true)] {
+            let page = crate::store::new_id();
+            let key = super::scoped_id(&id, &json!(page));
+            let Some(c) = test_connection(one_time, test_cfg("nas.local", 22)) else { return };
+            super::connections().lock().unwrap().insert(key.clone(), c);
+            let v = json!({"id": id, "window": page, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+            let token = super::drag::begin(&v, &super::export::selection(&v).unwrap()).unwrap();
+            assert!(super::drag::accept(&token).is_some());
+            let accepted = super::transfer_source(&key, None, Some(&token)).unwrap();
+            // A running job keeps the page's connection registered after the tab closes.
+            let job = crate::store::new_id();
+            if with_job { super::jobs().lock().unwrap().insert(job.clone(), (key.clone(), Arc::new(Control::default()))); }
+            super::retire(key.clone());
+            assert_eq!(super::connection(&key).is_ok(), with_job);
+            assert_eq!(accepted.cfg.pass, "typed", "an accepted job lost its connection");
+            let lent = super::transfer_source(&key, None, Some(&token));
+            assert_eq!(lent.is_ok(), !one_time, "one_time={one_time} with_job={with_job}: the closed tab's drag lent its connection");
+            super::jobs().lock().unwrap().remove(&job);
+            super::cleanup_retired(&key);
+            super::drag::release(&token);
+        }
+        // A page-scoped disconnect alone (a reconnect of that tab) revokes it too.
+        let page = crate::store::new_id();
+        let key = super::scoped_id(&id, &json!(page));
+        let Some(c) = test_connection(true, test_cfg("nas.local", 22)) else { return };
+        super::connections().lock().unwrap().insert(key.clone(), c);
+        let v = json!({"id": id, "window": page, "side": "remote", "path": "/data", "items": [{"name": "a.txt"}]});
+        let token = super::drag::begin(&v, &super::export::selection(&v).unwrap()).unwrap();
+        assert!(super::drag::accept(&token).is_some());
+        super::disconnect(&key);
+        assert!(super::transfer_source(&key, None, Some(&token)).is_err(), "a disconnected tab's drag lent its connection");
+        super::drag::release(&token);
     }
     /// A Finder export accepted while its window was open keeps the source it took, even when
     /// the window closes while the export waits for a slot (here: before it runs).
