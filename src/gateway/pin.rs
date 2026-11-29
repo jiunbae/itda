@@ -1,6 +1,6 @@
 //! Admission and accounting for PIN verification. Callers hold one mutex for the
 //! whole decision, including the PIN comparison.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,8 @@ const FAILS_BEFORE_BACKOFF: u32 = 5;
 const BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 const FORGET_SOURCE: Duration = Duration::from_secs(30 * 60);
+const DEVICE_WINDOW: Duration = Duration::from_secs(24 * 3600);
+const DEVICE_FAILURE_CAP: usize = 20;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Source {
@@ -27,6 +29,7 @@ impl From<IpAddr> for Source {
 
 pub(super) struct Limiter {
     sources: HashMap<Source, Failures>,
+    device_failures: HashMap<super::known::Id, VecDeque<Instant>>,
     shared: Budget,
     fresh: Budget,
 }
@@ -82,6 +85,7 @@ impl Limiter {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             sources: HashMap::new(),
+            device_failures: HashMap::new(),
             // In any 24 hours, at most 12 + 720 shared and 4 + 240 fresh-source failures.
             shared: Budget::new(12, Duration::from_secs(120), now),
             fresh: Budget::new(4, Duration::from_secs(360), now),
@@ -102,7 +106,31 @@ impl Limiter {
         let source_wait = prior.map_or(Duration::ZERO, |f| {
             f.delay.saturating_sub(now.duration_since(f.last))
         });
-        let budget = if matches!(source, Source::Device(_)) {
+        let device = match &source {
+            Source::Device(id) => Some(*id),
+            _ => None,
+        };
+        let mut device_wait = Duration::ZERO;
+        if let Some(id) = device {
+            // Keep the daily history independent of success and the shorter source backoff.
+            self.device_failures.retain(|_, failures| {
+                failures
+                    .back()
+                    .is_some_and(|last| now.duration_since(*last) < DEVICE_WINDOW)
+            });
+            if let Some(failures) = self.device_failures.get_mut(&id) {
+                while failures
+                    .front()
+                    .is_some_and(|first| now.duration_since(*first) >= DEVICE_WINDOW)
+                {
+                    failures.pop_front();
+                }
+                if failures.len() == DEVICE_FAILURE_CAP {
+                    device_wait = DEVICE_WINDOW - now.duration_since(failures[0]);
+                }
+            }
+        }
+        let budget = if device.is_some() {
             None
         } else {
             self.shared.refill(now);
@@ -122,6 +150,7 @@ impl Limiter {
         let wait = budget
             .as_ref()
             .map_or(source_wait, |budget| source_wait.max(budget.wait()));
+        let wait = wait.max(device_wait);
         if !wait.is_zero() {
             return Decision::RetryAfter(wait);
         }
@@ -129,10 +158,16 @@ impl Limiter {
             self.sources.remove(&source);
             return Decision::Accepted;
         }
-        let budget_exhausted = budget.is_some_and(|budget| {
-            budget.spend();
-            !budget.wait().is_zero()
-        });
+        let budget_exhausted = if let Some(id) = device {
+            let failures = self.device_failures.entry(id).or_default();
+            failures.push_back(now);
+            failures.len() == DEVICE_FAILURE_CAP
+        } else {
+            budget.is_some_and(|budget| {
+                budget.spend();
+                !budget.wait().is_zero()
+            })
+        };
         let f = self.sources.entry(source).or_insert(Failures {
             count: 0,
             last: now,
@@ -323,6 +358,43 @@ mod tests {
         ));
         assert_eq!(limiter.shared.credit, limiter.shared.capacity);
         assert_eq!(limiter.fresh.credit, limiter.fresh.capacity);
+    }
+
+    #[test]
+    fn recognized_browser_daily_cap_survives_success_and_backoff_expiry() {
+        let start = Instant::now();
+        let mut limiter = Limiter::new(start);
+        let device = Source::Device([1; 16]);
+        for attempt in 0..DEVICE_FAILURE_CAP {
+            let now = start + FORGET_SOURCE * attempt as u32;
+            assert!(matches!(
+                limiter.check(now, device.clone(), || false),
+                Decision::Wrong { .. }
+            ));
+            if attempt == 9 {
+                assert!(matches!(
+                    limiter.check(now, device.clone(), || true),
+                    Decision::Accepted
+                ));
+            }
+        }
+        let next = start + FORGET_SOURCE * DEVICE_FAILURE_CAP as u32;
+        assert!(matches!(
+            limiter.check(next, device.clone(), || panic!("checked a PIN above the daily cap")),
+            Decision::RetryAfter(wait) if wait == DEVICE_WINDOW - next.duration_since(start)
+        ));
+        assert!(matches!(
+            limiter.check(next, Source::Device([2; 16]), || true),
+            Decision::Accepted
+        ));
+        assert!(matches!(
+            limiter.check(start + DEVICE_WINDOW, device.clone(), || false),
+            Decision::Wrong { .. }
+        ));
+        assert!(matches!(
+            limiter.check(start + DEVICE_WINDOW, device, || panic!("more than one daily slot reopened")),
+            Decision::RetryAfter(wait) if wait == FORGET_SOURCE
+        ));
     }
 
     #[test]
