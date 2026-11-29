@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::{net::IpAddr, path::PathBuf};
+use std::{collections::HashMap, net::IpAddr, path::PathBuf, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
 use std::process::{Command, Stdio};
 
 #[cfg(windows)]
@@ -89,11 +89,18 @@ pub fn lan_ip(cur: &str) -> Option<String> {
     ip.is_private().then(|| ip.to_string())
 }
 
-pub fn status(saved: Option<&[crate::store::Host]>) -> Status {
+pub fn status(saved: Option<&[crate::store::Host]>, refresh_ssh: bool) -> Status {
+    static SSH_CACHE: LazyLock<Mutex<SshProbeCache>> = LazyLock::new(|| Mutex::new(SshProbeCache::default()));
+    // Keep desktop snapshots and observations in order. Browser discovery only checks screens.
+    let cache = saved.map(|_| SSH_CACHE.lock().unwrap());
     let Some((_, out)) = run(&["status", "--json"]) else { return Status::default() };
     let Ok(v) = serde_json::from_str::<Value>(&out) else { return Status { installed: true, ..Status::default() } };
     let mut peers: Vec<Peer> = v["Peer"].as_object().map(|m| m.values().map(peer).collect()).unwrap_or_default();
-    keep_openable(&mut peers, saved);
+    if let Some(mut cache) = cache {
+        keep_openable(&mut peers, saved, &mut cache, refresh_ssh);
+    } else {
+        keep_openable(&mut peers, None, &mut SshProbeCache::default(), false);
+    }
     peers.sort_by(|a, b| (!a.online, &a.name).cmp(&(!b.online, &b.name)));
     Status {
         installed: true,
@@ -134,50 +141,132 @@ fn ssh_ports(peer: &Peer, ip: IpAddr, saved: &[crate::store::Host]) -> Vec<u16> 
     candidates
 }
 
+type PeerEndpoint = (IpAddr, String);
+
+#[derive(Clone, Copy)]
+struct SshObservation {
+    checked: Instant,
+    port: Option<u16>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reachability {
+    Screen,
+    Files(Option<u16>),
+}
+
+#[derive(Default)]
+struct SshProbeCache(HashMap<PeerEndpoint, SshObservation>);
+impl SshProbeCache {
+    fn observe_online(&mut self, peers: &[Peer]) {
+        let online: std::collections::HashSet<_> = peers.iter()
+            .filter(|peer| peer.online && peer.os == "linux")
+            .filter_map(peer_endpoint)
+            .collect();
+        self.0.retain(|key, _| online.contains(key));
+    }
+}
+
+fn peer_endpoint(peer: &Peer) -> Option<PeerEndpoint> {
+    Some((peer.ip.parse().ok()?, peer.dns.to_ascii_lowercase()))
+}
+
+const PROBE: Duration = Duration::from_secs(1);
+const SSH_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const SSH_REFRESH_DEBOUNCE: Duration = Duration::from_secs(3);
+
+/// Do not refresh expired SSH observations during a background scan. A UI refresh or
+/// the next online transition asks again, while repeated UI actions share a short debounce.
+fn assess_ports(
+    screens: &[u16],
+    ssh: &[u16],
+    previous: Option<SshObservation>,
+    refresh_ssh: bool,
+    now: Instant,
+    mut probe: impl FnMut(&[u16], Duration) -> Option<u16>,
+) -> (Option<Reachability>, Option<SshObservation>) {
+    let age = previous.map(|entry| now.saturating_duration_since(entry.checked));
+    let should_check = !ssh.is_empty()
+        && (age.is_none() || refresh_ssh && age.is_some_and(|age| age >= SSH_REFRESH_DEBOUNCE));
+    let screen_budget = if should_check { PROBE / 2 } else { PROBE };
+    if probe(screens, screen_budget).is_some() {
+        return (Some(Reachability::Screen), None);
+    }
+    if ssh.is_empty() {
+        return (None, None);
+    }
+    if should_check {
+        let budget = PROBE.saturating_sub(now.elapsed());
+        let port = if budget.is_zero() { None } else { probe(ssh, budget) };
+        return (Some(Reachability::Files(port)), Some(SshObservation { checked: now, port }));
+    }
+    let port = previous.filter(|_| age.is_some_and(|age| age < SSH_CACHE_TTL))
+        .and_then(|entry| entry.port)
+        .filter(|port| ssh.contains(port));
+    (Some(Reachability::Files(port)), None)
+}
+
+fn first_open_port(ip: IpAddr, ports: &[u16], timeout: Duration) -> Option<u16> {
+    std::thread::scope(|scope| {
+        let probes: Vec<_> = ports.iter().map(|&port| {
+            (port, scope.spawn(move || std::net::TcpStream::connect_timeout(&(ip, port).into(), timeout).is_ok()))
+        }).collect();
+        let mut first = None;
+        for (port, probe) in probes {
+            if probe.join().unwrap_or(false) && first.is_none() {
+                first = Some(port);
+            }
+        }
+        first
+    })
+}
+
 /// Keep screen peers, and offer online Linux peers for files even when SSH has to be
-/// configured manually. Probe concurrently so an unanswered port costs at most one second.
-fn keep_openable(peers: &mut Vec<Peer>, saved: Option<&[crate::store::Host]>) {
+/// configured manually. Both probe phases share a one-second deadline per peer.
+fn keep_openable(
+    peers: &mut Vec<Peer>,
+    saved: Option<&[crate::store::Host]>,
+    cache: &mut SshProbeCache,
+    refresh_ssh: bool,
+) {
+    cache.observe_online(peers);
+    let observations = &cache.0;
     let outcomes = std::thread::scope(|scope| {
         let probes: Vec<_> = peers.iter().map(|peer| {
-            let ip = peer.ip.parse::<IpAddr>().ok()?;
-            let screens = if peer.online { ports(&peer.os) } else { &[] };
-            let ssh = saved.filter(|_| peer.online && peer.os == "linux")
-                .map_or_else(Vec::new, |saved| ssh_ports(peer, ip, saved));
-            let tasks = screens.iter().chain(&ssh).map(|&port| {
-                scope.spawn(move || std::net::TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok())
-            }).collect::<Vec<_>>();
-            Some((peer.online, screens.len(), ssh, tasks))
+            let key = peer_endpoint(peer)?;
+            let previous = observations.get(&key).copied();
+            let probe = scope.spawn(move || {
+                if !peer.online {
+                    return (Some(Reachability::Screen), None);
+                }
+                let ip = key.0;
+                let ssh = saved.filter(|_| peer.os == "linux")
+                    .map_or_else(Vec::new, |saved| ssh_ports(peer, ip, saved));
+                let (result, update) = assess_ports(ports(&peer.os), &ssh, previous, refresh_ssh,
+                    Instant::now(), |ports, budget| first_open_port(ip, ports, budget));
+                (result, update.map(|entry| (key, entry)))
+            });
+            Some(probe)
         }).collect();
-        probes.into_iter().map(|probe| {
-            let (online, screens, ssh, tasks) = probe?;
-            if !online {
-                return Some((false, None));
-            }
-            let answers: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap_or(false)).collect();
-            classify_ports(screens, &ssh, &answers)
-        }).collect::<Vec<_>>()
+        probes.into_iter().map(|probe| probe.and_then(|p| p.join().ok())).collect::<Vec<_>>()
     });
     let mut outcomes = outcomes.into_iter();
-    peers.retain_mut(|peer| match outcomes.next().flatten() {
-        Some((files_only, ssh_port)) => {
-            peer.files_only = files_only;
-            peer.ssh_port = ssh_port;
-            true
+    peers.retain_mut(|peer| {
+        let Some((result, update)) = outcomes.next().flatten() else { return false };
+        if let Some((key, entry)) = update {
+            cache.0.insert(key, entry);
         }
-        None => false,
+        match result {
+            Some(Reachability::Screen) => true,
+            Some(Reachability::Files(port)) => {
+                peer.files_only = true;
+                peer.ssh_port = port;
+                true
+            }
+            None => false,
+        }
     });
 }
-
-fn classify_ports(screen_count: usize, ssh_ports: &[u16], answers: &[bool]) -> Option<(bool, Option<u16>)> {
-    let (screen, ssh) = answers.split_at(screen_count);
-    if screen.contains(&true) {
-        return Some((false, None));
-    }
-    let ssh_port = ssh_ports.iter().zip(ssh).find_map(|(&port, &open)| open.then_some(port));
-    (!ssh_ports.is_empty()).then_some((true, ssh_port))
-}
-
-const PROBE: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Is the web viewer currently published over HTTPS on this tailnet?
 pub fn serving(port: u16, dns: &str) -> bool {
@@ -243,15 +332,51 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_wins_and_an_unverified_linux_peer_remains_available_for_manual_setup() {
-        use super::classify_ports;
-        let ports = [22, 2022, 2222];
-        assert_eq!(classify_ports(2, &ports, &[false, true, false, true, true]), Some((false, None)));
-        assert_eq!(classify_ports(2, &ports, &[false, false, true, true, true]), Some((true, Some(22))));
-        assert_eq!(classify_ports(2, &ports, &[false, false, false, true, true]), Some((true, Some(2022))));
-        assert_eq!(classify_ports(2, &ports, &[false, false, false, false, true]), Some((true, Some(2222))));
-        assert_eq!(classify_ports(2, &ports, &[false; 5]), Some((true, None)));
-        assert_eq!(classify_ports(2, &[], &[false, false]), None);
+    fn screen_success_skips_ssh_even_on_a_manual_refresh() {
+        use super::*;
+        let mut calls = Vec::new();
+        let (found, update) = assess_ports(&[5900, 5901], &[22, 2222], None, true, Instant::now(),
+            |ports, _| { calls.push(ports.to_vec()); Some(5901) });
+        assert_eq!(found, Some(Reachability::Screen));
+        assert!(update.is_none());
+        assert_eq!(calls, [vec![5900, 5901]]);
+    }
+
+    #[test]
+    fn cached_positive_and_negative_results_wait_for_refresh_or_online_transition() {
+        use super::*;
+        let now = Instant::now();
+        let run = |entry, refresh, at| {
+            let mut calls = Vec::new();
+            let (found, update) = assess_ports(&[5900], &[22, 2022, 2222], entry, refresh, at,
+                |ports, _| { calls.push(ports.to_vec()); (ports[0] == 22).then_some(2022) });
+            (found, update, calls)
+        };
+        let (found, created, calls) = run(None, false, now);
+        assert_eq!(found, Some(Reachability::Files(Some(2022))));
+        assert_eq!(calls, [vec![5900], vec![22, 2022, 2222]]);
+        assert_eq!(run(created, true, now).2, [vec![5900]], "near-simultaneous refresh must not reconnect");
+        assert_eq!(run(created, false, now + Duration::from_secs(30)).0, found);
+        let expired = run(created, false, now + SSH_CACHE_TTL);
+        assert_eq!(expired.0, Some(Reachability::Files(None)));
+        assert_eq!(expired.2, [vec![5900]], "expiry alone must not reconnect");
+        assert_eq!(run(created, true, now + Duration::from_secs(30)).2.len(), 2);
+        let closed = Some(SshObservation { checked: now, port: None });
+        let negative = run(closed, false, now + Duration::from_secs(30));
+        assert_eq!(negative.0, Some(Reachability::Files(None)));
+        assert_eq!(negative.2, [vec![5900]]);
+
+        let mut peer = Peer { ip: "100.64.0.2".into(), dns: "nas.tail.ts.net".into(),
+            os: "linux".into(), online: true, ..Default::default() };
+        let key = peer_endpoint(&peer).unwrap();
+        let mut cache = SshProbeCache([(key.clone(), created.unwrap())].into());
+        cache.observe_online(std::slice::from_ref(&peer));
+        assert!(cache.0.contains_key(&key));
+        peer.online = false;
+        cache.observe_online(std::slice::from_ref(&peer));
+        peer.online = true;
+        cache.observe_online(std::slice::from_ref(&peer));
+        assert_eq!(run(cache.0.get(&key).copied(), false, now).2.len(), 2, "back online needs a probe");
     }
 
     #[test]

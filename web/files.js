@@ -464,6 +464,8 @@
     });
   }
   function network(page = "network") {
+    const entering = !layer || !networkMode || explorerHome;
+    if (page === "network" && entering) send("scan");
     explorerHome = !MAC && page === "home";
     if (layer) {
       networkMode = true;

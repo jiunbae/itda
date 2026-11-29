@@ -791,7 +791,7 @@ fn hosts_json() -> serde_json::Value {
 /// Devices nearby that aren't in the address book yet: Bonjour on this network plus the
 /// Tailscale tailnet, with what kind of device each probably is.
 fn nearby_json() -> serde_json::Value {
-    let ts = std::thread::spawn(|| crate::tailscale::status(None));
+    let ts = std::thread::spawn(|| crate::tailscale::status(None, false));
     let mut out: Vec<serde_json::Value> = crate::mdns::browse(Duration::from_millis(1500))
         .found.into_iter()
         // A browser opens screens: a device found only through SSH has none.

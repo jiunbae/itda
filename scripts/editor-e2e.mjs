@@ -307,6 +307,7 @@ try {
   assert(await nasRow.count() === 1 && (await nasRow.innerText()).includes("파일만 (SSH)") && (await nasRow.innerText()).includes("SSH 2222"), "SSH-only NAS not offered as files-only with its port");
   assert(await page.locator('[data-act="add-found"][data-host="pi.local"]').count() === 0, "a saved SSH device was offered again");
   const savedNasFound = { ...nasFound, name: "NAS again", host: "nas.local:2222", hostname: "nas.local", ip: "192.168.0.69" };
+  assert(await page.evaluate(() => sent.at(-1)?.cmd === 'scan'), 'Entering Nearby with cached devices did not refresh discovery');
   await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, savedNasFound]);
   assert(await page.locator('[data-act="add-found"][data-host="nas.local:2222"]').count() === 0, "the saved files-only NAS was offered again");
   // That files-only entry doesn't hide the same machine's screen turned on later.

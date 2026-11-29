@@ -678,7 +678,7 @@ function showOnboarding(step = 'welcome') {
     const a = b.dataset.ob;
     if (steps[a]) return showOnboarding(a);
     finishOnboarding();
-    if (a === 'mac-nearby') { go('nearby'); scan(); }
+    if (a === 'mac-nearby') go('nearby');
     else if (a === 'mac-manual') openEdit({ os: 'mac' });
     else if (a === 'win-itda') openEdit({ os: 'windows' });
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
@@ -1114,11 +1114,12 @@ function render() {
 
 function go(page) {
   if (page === 'files' && !window.ITDA_FILE_HOST) return send('files_window', { id: '__network' });
+  const entering = S.page !== page;
   S.page = page;
   S.query = '';
   $('#search').value = '';
   $('#content').scrollTop = 0;
-  if (page === 'nearby' && !S.found.length) scan();
+  if (page === 'nearby' && entering) scan();
   if (page === 'share') { send('web_info'); send('share_info'); }
   if (page === 'settings') send('login_item');
   render();
