@@ -1379,6 +1379,7 @@ I18N.add('en', {
   'remoteSetup.trust.noDevice': 'Choose a saved device to open its file window.',
   'remoteSetup.trust.smb': 'This device’s file connection is SMB. Switch it to SSH in the file window and check the same target.',
   'remoteSetup.trust.mismatch': 'The file connection’s SSH address, port or user differs from the install target. Set them to the same target, then check.',
+  'remoteSetup.endpointMismatch': 'Use the saved device’s file SSH address and port, or choose manual entry to set up a different destination.',
   'remoteSetup.trust.target': 'SSH target to check: {user}@{address} · port {port}',
   'remoteSetup.trust.defaultUser': '(default SSH user)',
   'remoteSetup.trust.needAddress': '(enter an address)',

@@ -446,6 +446,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("app.remoteSetup.notClosedText", "Transfers are still finishing up ({count}). Try the remote install again once they’re done."),
     ("app.remoteSetup.chooseAccount", "Choose the account to use for SSH again"),
     ("app.remoteSetup.badPort", "The SSH port must be between 1 and 65535"),
+    ("app.remoteSetup.endpointMismatch", "Use the saved device’s file SSH address and port, or choose manual entry to set up a different destination."),
     ("app.remoteSetup.needAddress", "Enter the SSH address of the device to install on"),
     ("app.files.checkConnection", "Check the file connection settings"),
     ("app.files.accountDeleted", "The saved account was deleted. Choose the account to use again"),

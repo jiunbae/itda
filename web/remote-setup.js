@@ -25,13 +25,19 @@
    <section class="rs-review" data-review hidden></section><p class="rs-stage" data-stage role="status" aria-live="polite"></p><p class="rs-error" data-error role="alert" hidden></p>
   </div><div class="foot"><button class="btn" data-close>${T('common.cancel')}</button><button class="btn" data-new hidden>${T('remoteSetup.new')}</button><button class="btn" data-back hidden>${T('remoteSetup.back')}</button><button class="btn primary" data-probe>${T('remoteSetup.probe')}</button><button class="btn primary" data-apply hidden>${T('remoteSetup.apply')}</button></div></div>`,{sticky:true});
   const q=s=>panel.querySelector(s),c=current={panel,request,send,toast,close,esc,phase:'form',token:null,options};
+  const {splitAddress,defaultFilesPort}=window.ItdaFiles;
+  const selectedTarget=()=>hosts.find(h=>h.id===q('[data-target]').value);
+  const sshPort=h=>h.files?.port||defaultFilesPort(h);
+  const endpointDiffers=(h,address,port)=>{
+   const fileAddress=h.files?.host||splitAddress(h.host)[0];
+   return fileAddress.toLowerCase()!==address.toLowerCase()||sshPort(h)!==port;
+  };
   q('[data-new]').onclick=()=>{if(c.token)send('remote_setup_discard',{token:c.token});current=null;close('remote-setup');window.ItdaRemoteSetup.open(c.options);};
   const trustTarget=()=>{
-   const h=hosts.find(h=>h.id===q('[data-target]').value),f=h?.files||{};
+   const h=selectedTarget(),f=h?.files||{};
    const address=q('[data-address]').value.trim(),port=Number(q('[data-port]').value),user=q('[data-user]').value.trim();
-   const fileAddress=f.host||address,filePort=f.port||h?.ssh?.port||22;
    const fileUser=f.user||accounts.find(a=>a.id===(f.account||h?.account))?.user||h?.user||'';
-   const reason=!h?T('remoteSetup.trust.noDevice'):f.method==='smb'||((!f.method||f.method==='auto')&&f.share)?T('remoteSetup.trust.smb'):fileAddress!==address||filePort!==port||fileUser!==user?T('remoteSetup.trust.mismatch'):'';
+   const reason=!h?T('remoteSetup.trust.noDevice'):endpointDiffers(h,address,port)?T('remoteSetup.endpointMismatch'):f.method==='smb'||((!f.method||f.method==='auto')&&f.share)?T('remoteSetup.trust.smb'):fileUser!==user?T('remoteSetup.trust.mismatch'):'';
    q('[data-trust-target]').textContent=`${T('remoteSetup.trust.target',{user:user||T('remoteSetup.trust.defaultUser'),address:address||T('remoteSetup.trust.needAddress'),port:q('[data-port]').value})}${reason?' — '+reason:''}`;
    q('[data-verify]').disabled=!!reason;
    return !reason;
@@ -43,8 +49,8 @@
   panel.querySelectorAll('[data-host]').forEach(e=>e.onchange=count);count();
   const userFor=()=>{const a=accounts.find(a=>a.id===q('[data-account]').value),h=hosts.find(h=>h.id===q('[data-target]').value);q('[data-user]').value=a?.user|| (q('[data-account]').value==='-'?'':h?.ssh?.user||accounts.find(a=>a.id===h?.account)?.user||h?.user||'');};
   q('[data-account]').onchange=userFor;
-  q('[data-address]').oninput=()=>{q('[data-target]').value='';q('[data-account]').value='-';q('[data-password]').value='';};
-  q('[data-target]').onchange=()=>{const h=hosts.find(h=>h.id===q('[data-target]').value);let address=h?.host||'';address=address.replace(/^\[([^\]]+)\](?::\d+)?$/,'$1').replace(/^([^:]+):\d+$/,'$1');q('[data-address]').value=address;q('[data-port]').value=h?.ssh?.port||22;q('[data-account]').value=h?.account||'';q('[data-password]').value='';userFor();};
+  q('[data-address]').oninput=()=>{q('[data-password]').value='';};
+  q('[data-target]').onchange=()=>{const h=selectedTarget();q('[data-address]').value=splitAddress(h?.host)[0];q('[data-port]').value=h?sshPort(h):22;q('[data-account]').value=h?h.account||'':'-';q('[data-password]').value='';userFor();};
   q('[data-target]').value=id;q('[data-target]').onchange();trustTarget();
   q('[data-close]').onclick=()=>close('remote-setup');
   panel.addEventListener('itda-modal-close',()=>{q('[data-password]').value='';if(c.phase==='applying'||c.phase==='complete'||c.phase==='error'&&c.applied)return;if(c.token)send('remote_setup_discard',{token:c.token});if(current===c)current=null;});
@@ -55,6 +61,8 @@
   q('[data-probe]').onclick=()=>{
    if(!q('[data-address]').value.trim()){failure(T('remoteSetup.needAddress'));return;}
    const port=Number(q('[data-port]').value);if(!Number.isInteger(port)||port<1||port>65535){failure(T('remoteSetup.badPort'));return;}
+   const h=selectedTarget();
+   if(h&&endpointDiffers(h,q('[data-address]').value.trim(),port)){failure(T('remoteSetup.endpointMismatch'));return;}
    c.phase='checking';failure('');stage(T('remoteSetup.checking'));q('[data-probe]').disabled=true;q('[data-new]').hidden=true;
    send('remote_setup_probe',{request,id:q('[data-target]').value,address:q('[data-address]').value.trim(),port,user:q('[data-user]').value.trim(),login_account:q('[data-account]').value,password:q('[data-password]').value,selection:{host_ids:selected(),settings:q('[data-settings]').checked,passwords:q('[data-passwords]').checked,private_keys:q('[data-keys]').checked,close_running:q('[data-stop]').checked,launch:q('[data-launch]').checked}});
    q('[data-password]').value='';
