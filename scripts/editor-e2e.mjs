@@ -309,6 +309,11 @@ try {
   const savedNasFound = { ...nasFound, name: "NAS again", host: "nas.local:2222", hostname: "nas.local", ip: "192.168.0.69" };
   await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, savedNasFound]);
   assert(await page.locator('[data-act="add-found"][data-host="nas.local:2222"]').count() === 0, "the saved files-only NAS was offered again");
+  // That files-only entry doesn't hide the same machine's screen turned on later.
+  const piScreen = { name: "pi screen", host: "pi.local", hostname: "pi.local", ip: "192.168.0.71", port: 5900, os: "", itda: false, share: true, rdp: false, ssh_port: 0, files_only: false };
+  await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, piScreen]);
+  assert(await page.locator('[data-act="add-found"][data-host="pi.local"]').count() === 1, "a saved files-only entry hid the same address's screen");
+  await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, savedNasFound]);
   await nasRow.locator('[data-act="add-found"]').click();
   await settled();
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only NAS not added as files-only");

@@ -292,15 +292,28 @@ impl Records {
 
     fn found(&self) -> Vec<Found> {
         // Merge what each device answered (Screen Sharing and Itda) by its host name or IP.
+        // Screen and Itda answers come first, whatever order they arrived in, so a screen
+        // device keeps its own host name and port.
         let mut devs: Vec<Dev> = Vec::new();
-        for (inst, svc) in &self.instances {
+        let ordered = self.instances.iter().filter(|(_, svc)| *svc == RFB || *svc == ITDA)
+            .chain(self.instances.iter().filter(|(_, svc)| *svc == SFTP || *svc == SSH));
+        for (inst, svc) in ordered {
+            let ssh = *svc == SFTP || *svc == SSH;
             let name = inst.strip_suffix(&format!(".{svc}")).unwrap_or(inst).to_string();
             let (hostname, port) = self.srv.get(inst).cloned().unwrap_or_default();
+            // An SSH service is offered only with the target and port it advertised (a PTR
+            // alone would guess the sender's address and 22).
+            if ssh && (hostname.is_empty() || port == 0) {
+                continue;
+            }
             let ip = self.a.get(&hostname.to_ascii_lowercase()).or(self.from.get(inst)).map(|i| i.to_string()).unwrap_or_default();
             if hostname.is_empty() && ip.is_empty() {
                 continue;
             }
-            let same = |d: &Dev| (!hostname.is_empty() && d.hostname.eq_ignore_ascii_case(&hostname)) || (!ip.is_empty() && d.ip == ip);
+            // SSH joins a screen device only under the same host name: a shared address can
+            // be another machine's service (a container, a NAS app), kept as its own entry.
+            let same = |d: &Dev| (!hostname.is_empty() && d.hostname.eq_ignore_ascii_case(&hostname))
+                || (!ssh && !ip.is_empty() && d.ip == ip);
             let i = match devs.iter().position(same) {
                 Some(i) => i,
                 None => {
@@ -309,7 +322,8 @@ impl Records {
                 }
             };
             let d = &mut devs[i];
-            if let Some(t) = self.txt.get(inst) {
+            // (SSH TXT records say nothing about a screen: they stay out of its hints.)
+            if let Some(t) = self.txt.get(inst).filter(|_| !ssh) {
                 for (k, v) in t {
                     d.txt.entry(k.clone()).or_insert_with(|| v.clone());
                 }
@@ -322,7 +336,7 @@ impl Records {
                 d.itda = true;
             } else if d.ssh_port == 0 || *svc == SFTP {
                 // SFTP is what the files use; plain SSH stands in when that is all it says.
-                d.ssh_port = if port == 0 { 22 } else { port };
+                d.ssh_port = port;
             }
             if d.hostname.is_empty() {
                 d.hostname = hostname;
@@ -762,5 +776,58 @@ mod tests {
         assert!(!studio.files_only && studio.share && studio.ssh_port == 22 && ["studio.local", "192.168.0.72"].contains(&studio.host.as_str()) && studio.name == "Studio");
         let desk = by("192.168.0.73");
         assert!(!desk.files_only && desk.itda && ["desk.local", "192.168.0.73"].contains(&desk.host.as_str()));
+    }
+
+    /// A NAS app answering SSH from the same address as a Mac's Screen Sharing (different
+    /// host names), in either order: two entries, the screen one with its own name and port;
+    /// an SSH PTR without its SRV is not offered; SSH TXT doesn't become a screen hint.
+    #[test]
+    fn ssh_never_borrows_or_lends_a_screen_devices_endpoint() {
+        let srv = |port: u16, target: &str| {
+            let mut v = vec![0, 0, 0, 0];
+            v.extend_from_slice(&port.to_be_bytes());
+            name(&mut v, target);
+            v
+        };
+        let ptr = |inst: &str| {
+            let mut v = Vec::new();
+            name(&mut v, inst);
+            v
+        };
+        let txt = |kv: &[&str]| kv.iter().flat_map(|s| std::iter::once(s.len() as u8).chain(s.bytes())).collect::<Vec<u8>>();
+        let ssh = |p: &mut Vec<u8>| {
+            rr(p, SFTP, 12, &ptr("Files._sftp-ssh._tcp.local"));
+            rr(p, "Files._sftp-ssh._tcp.local", 33, &srv(2222, "nas.local"));
+            rr(p, "Files._sftp-ssh._tcp.local", 16, &txt(&["os=windows", "itda=1"]));
+            rr(p, "nas.local", 1, &[192, 168, 0, 80]);
+            4
+        };
+        let screen = |p: &mut Vec<u8>| {
+            rr(p, RFB, 12, &ptr("Studio._rfb._tcp.local"));
+            rr(p, "Studio._rfb._tcp.local", 33, &srv(5901, "studio.local"));
+            rr(p, "studio.local", 1, &[192, 168, 0, 80]);
+            3
+        };
+        for ssh_first in [true, false] {
+            let mut r = Records::default();
+            let from = "192.168.0.80:5353".parse().unwrap();
+            if ssh_first {
+                r.parse(&response(ssh), from);
+                r.parse(&response(screen), from);
+            } else {
+                r.parse(&response(screen), from);
+                r.parse(&response(ssh), from);
+            }
+            let f = r.found();
+            assert_eq!(f.len(), 2, "ssh_first={ssh_first}: {f:?}");
+            let studio = f.iter().find(|d| d.share).unwrap();
+            assert!(studio.hostname == "studio.local" && studio.port == 5901 && !studio.files_only && studio.ssh_port == 0, "ssh_first={ssh_first}: {studio:?}");
+            let nas = f.iter().find(|d| d.files_only).unwrap();
+            assert!(nas.hostname == "nas.local" && nas.ssh_port == 2222 && !nas.itda && nas.os.is_empty(), "ssh_first={ssh_first}: SSH TXT leaked into hints: {nas:?}");
+        }
+        // A PTR for SSH with no SRV: nothing to offer.
+        let mut r = Records::default();
+        r.parse(&response(|p| { rr(p, SSH, 12, &ptr("Lonely._ssh._tcp.local")); 1 }), "192.168.0.81:5353".parse().unwrap());
+        assert!(r.found().is_empty(), "an SSH device was guessed from a PTR alone");
     }
 }

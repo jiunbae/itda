@@ -106,8 +106,11 @@ function groups() {
   return [...new Set(S.hosts.flatMap(hostGroups))].sort((a, b) => a.localeCompare(b, 'ko'));
 }
 
+// Already saved for what it offers: a screen only by a saved screen connection (a files-only
+// entry for the same address doesn't hide a screen turned on later); files by either.
 function inBook(f) {
-  return S.hosts.find((h) => [f.host, f.ip, f.hostname].filter(Boolean).some((a) => h.host.toLowerCase() === a.toLowerCase()));
+  return S.hosts.find((h) => (f.files_only || h.kind !== 'files')
+    && [f.host, f.ip, f.hostname].filter(Boolean).some((a) => h.host.toLowerCase() === a.toLowerCase()));
 }
 
 function looksLikeAddress(q) {
