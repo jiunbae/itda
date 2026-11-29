@@ -120,6 +120,38 @@ try {
   assert(actual.includes('SSH 개인키 공유 (저장된 키 암호 포함)')&&!await q('[data-apply]').isDisabled(),'actual packaged key scope was lost');
   assert(await q('[data-review] admin').count()===0,'native identity HTML was not escaped');
 
+  await q('[data-close]').click();
+  await p.evaluate(()=>{
+   S.hosts.push(
+    {id:'nas',kind:'files',host:'nas.local:2222',user:'sam',ssh:{port:2200}},
+    {id:'ipv6-override',kind:'files',host:'[2001:db8::1]:2222',user:'sam',ssh:{port:2200},files:{port:2022}},
+    {id:'ipv6-literal',kind:'files',host:'2001:db8::2222',user:'sam',ssh:{port:2200}},
+    {id:'default-port',kind:'files',host:'[2001:db8::2]',user:'sam'},
+   );
+   openSetup('nas');
+  });
+  for(const [id,address,port] of [['nas','nas.local',2222],['ipv6-override','2001:db8::1',2022],['ipv6-literal','2001:db8::2222',2200],['default-port','2001:db8::2',22]]){
+   await q('[data-target]').selectOption(id);
+   assert(await q('[data-address]').inputValue()===address&&Number(await q('[data-port]').inputValue())===port,`incorrect SSH endpoint for ${id}`);
+   assert(!await q('[data-verify]').isDisabled(),`matching file endpoint blocked verification for ${id}`);
+  }
+  await q('[data-target]').selectOption('nas');
+  const probeCount=()=>p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').length);
+  const before=await probeCount();
+  await q('[data-port]').fill('22');await q('[data-probe]').click();
+  assert(await probeCount()===before&&await q('[data-error]').isVisible(),'a changed saved port reached the backend');
+  await q('[data-port]').fill('2222');await q('[data-address]').fill('another.local');await q('[data-probe]').click();
+  assert(await probeCount()===before&&(await q('[data-error]').innerText()).includes('직접 입력'),'a changed saved address reached the backend');
+  await q('[data-address]').fill('nas.local');await q('[data-probe]').click();
+  const nasProbe=await p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').at(-1));
+  assert(await probeCount()===before+1&&nasProbe.id==='nas'&&nasProbe.address==='nas.local'&&nasProbe.port===2222,'the corrected endpoint was not passed to native setup');
+  await p.evaluate(request=>ItdaRemoteSetup.message({type:'remote_setup',request,error:'fixture done'}),nasProbe.request);
+  await q('[data-back]').click();
+  await q('[data-target]').selectOption('');
+  await q('[data-address]').fill('another.local');await q('[data-port]').fill('2022');await q('[data-probe]').click();
+  const manual=await p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').at(-1));
+  assert(manual.id===''&&manual.address==='another.local'&&manual.port===2022&&manual.login_account==='-','manual setup retained the saved target or credentials');
+
   assert(errors.length===0,errors.join('\n'));console.log(`${platform}: remote setup exact scope, opt-in secrets, trust handoff, retained background outcomes, retry and discard PASS`);
   await c.close();
  }

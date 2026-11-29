@@ -786,7 +786,9 @@ function open(h, rdpKey = '') {
       const code = closeInfo ? closeInfo.code : 0;
       const known = CLOSE_TEXT[code];
       const reason = closeInfo && closeInfo.reason;
-      const say = () => (known ? known(h) : [T('viewer.err.lost.title'), srvText(reason) || T('viewer.err.lost.text')]);
+      const say = () => code === 4020 && reason?.startsWith('srv.sshAuth')
+        ? [T('viewer.err.4020.title'), srvText(reason)]
+        : known ? known(h) : [T('viewer.err.lost.title'), srvText(reason) || T('viewer.err.lost.text')];
       status('error', () => say()[0], () => say()[1], code);
       if (known) return;
       // The gateway refuses a WebSocket without a live session before it opens (no close code):
@@ -837,7 +839,8 @@ function lockedDrop(h, info) {
 function appDropped(h, info, gen) {
   const code = info ? info.code : 0;
   const msg = (info && srvText(info.reason)) || T('viewer.app.lost');
-  if (!S.ever) return post({ ev: 'error', kind: KIND_OF[code] || 'other', msg });
+  if (!S.ever) return post({ ev: 'error', kind: code === 4020 && info.reason?.startsWith('srv.sshAuth')
+    ? (info.reason === 'srv.sshAuthPassword' ? 'ssh_auth_password' : 'ssh_auth_hint') : KIND_OF[code] || 'other', msg });
   if (opt('reconnect', true) && S.tries < RETRIES && !KIND_OF[code]?.includes('auth')) {
     S.tries += 1;
     post({ ev: 'reconnecting', n: S.tries });

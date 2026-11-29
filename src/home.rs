@@ -1856,15 +1856,22 @@ fn remote_setup_probe(v:Value) {
     let result=(|| {
         let choice=serde_json::from_value::<crate::remote_setup::Selection>(v["selection"].clone())?;
         let (hosts,accounts,settings)=home(|m|(m.hosts.clone(),m.accounts.clone(),m.settings.clone()));
-        let h=hosts.iter().find(|h|h.id==s(&v,"id"));
+        let id=s(&v,"id");
+        let h=hosts.iter().find(|h|h.id==id);
+        let host=s(&v,"address");
+        let port=v["port"].as_u64().filter(|p|*p>0&&*p<=65535).ok_or_else(||std::io::Error::other(tr!("app.remoteSetup.badPort")))? as u16;
+        if !id.is_empty() && !h.is_some_and(|h| {
+            let (saved_host, saved_port) = crate::files::ssh_endpoint(h);
+            saved_host.eq_ignore_ascii_case(&host) && saved_port == port
+        }) {
+            return Err(std::io::Error::other(tr!("app.remoteSetup.endpointMismatch")));
+        }
         let account=s(&v,"login_account");
         let login=if account=="-" {store::Login::default()}
         else if !account.is_empty() {
             let a=accounts.iter().find(|a|a.id==account).ok_or_else(||std::io::Error::other(tr!("app.remoteSetup.chooseAccount")))?;
             store::Login{user:a.user.clone(),pass:store::get_password(&store::acct_key(&a.id)),ssh_key:a.ssh_key.clone(),key_pass:store::get_password(&store::acct_keypass(&a.id))}
         } else {h.map(|h|store::resolve(h,&accounts)).unwrap_or_default()};
-        let host=s(&v,"address");
-        let port=v["port"].as_u64().filter(|p|*p>0&&*p<=65535).ok_or_else(||std::io::Error::other(tr!("app.remoteSetup.badPort")))? as u16;
         let pass=match v["password"].as_str().filter(|p|!p.is_empty()){Some(p)=>p.into(),None=>if account.is_empty(){h.and_then(|h|crate::gateway::typed(&h.id)).or(login.pass).unwrap_or_default()}else{login.pass.unwrap_or_default()}};
         let cfg=crate::tunnel::SshCfg{host,port,user:s(&v,"user"),pass,vnc_port:0,key:login.ssh_key,key_pass:login.key_pass.unwrap_or_default(),key_alias:String::new()};
         crate::tunnel::ssh_target(&cfg)?;

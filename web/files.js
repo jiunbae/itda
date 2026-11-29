@@ -2518,6 +2518,8 @@
     else openEdit();
   }
   window.ItdaFiles = {
+    splitAddress,
+    defaultFilesPort,
     windowToken: pageToken,
     nativeNew,
     nativeEdit,
