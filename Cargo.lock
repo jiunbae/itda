@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "itda"
-version = "1.0.34"
+version = "1.0.35"
 dependencies = [
  "aes 0.8.4",
  "block2",
