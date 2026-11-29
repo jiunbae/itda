@@ -380,6 +380,7 @@
         : n < 1073741824
           ? `${(n / 1048576).toFixed(1)} MB`
           : `${(n / 1073741824).toFixed(1)} GB`;
+  const resumedText = (job) => job.resumed_bytes > 0 ? T("files.job.resumed", { bytes: bytes(job.resumed_bytes) }) : "";
   // This computer as a place of its own (a label: capitalized, unlike HERE in a sentence).
   const here = () => MAC ? T("files.here.mac") : T("files.here.pc");
   const nativeName = () => MAC ? "Finder" : T("files.explorer");
@@ -1733,8 +1734,11 @@
       else if (r.fromWindow && r.fromWindow !== pageToken && !j.source_closed) origin = { id: r.fromId, window: r.fromWindow };
       else return reopen(r.fromId, true);
     }
+    // Keep a failed automatic SFTP download on SFTP so it can find its checkpoint.
+    const engine = r.engine === "auto" && j.engine === "sftp" && r.from === "remote" && r.to === "local" && !r.move
+      ? "sftp" : r.engine;
     const sent = await transfer(r.from, r.source, left, r.to, r.destination, r.move, r.id, origin,
-      { state: j.state, done: r.names.length - left.length, partial: j.partial, policy: r.policy, engine: r.engine });
+      { state: j.state, done: r.names.length - left.length, partial: j.partial, policy: r.policy, engine });
     if (sent) dismissTransfer(key);
   }
   // A page's own transfer is cancelled as its own; one whose window closed is the app's.
@@ -1827,7 +1831,8 @@
         const actions = live
           ? `<progress ${j.total ? `max="${j.total}" value="${j.bytes || 0}"` : ""}></progress><button class="btn sm" data-id="file-job-cancel-${esc(j.job)}" data-cancel-job="${esc(j.job)}">${T("common.cancel")}</button>`
           : `${ended && j.request ? `<button class="btn sm" data-id="file-job-retry-${esc(j.job)}" data-retry-job="${esc(j.job)}">${j.source_closed ? T("files.job.openSource") : T("files.job.retry")}</button>` : ""}${device && tabOf(j.id) ? `<button class="btn sm" data-id="file-job-goto-${esc(j.job)}" data-goto-job="${esc(j.job)}">${T("files.job.gotoTab", { name: esc(label(device)) })}</button>` : ""}<button class="btn sm" data-id="file-job-dismiss-${esc(j.job)}" data-dismiss-job="${esc(j.job)}" aria-label="${T("files.job.dismiss")}">${T("common.close")}</button>`;
-        return `<div class="files-job ${ended ? "ended" : ""}" data-id="file-job-${esc(j.job)}"><span>${j.engine === "rsync" ? T("files.job.delta") : T("files.job.file")}</span><span class="job-label" title="${esc(j.error || j.file || "")}">${device ? `${esc(label(device))} · ` : ""}${esc(what)} · ${esc(text)}${progress}${j.error ? ` · ${esc(j.error)}` : ""}${hint}</span>${actions}</div>`;
+        const resumed = live && resumedText(j);
+        return `<div class="files-job ${ended ? "ended" : ""}" data-id="file-job-${esc(j.job)}"><span>${j.engine === "rsync" ? T("files.job.delta") : T("files.job.file")}</span><span class="job-label" title="${esc(j.error || j.file || "")}">${device ? `${esc(label(device))} · ` : ""}${esc(what)} · ${esc(text)}${resumed ? ` · ${esc(resumed)}` : ""}${progress}${j.error ? ` · ${esc(j.error)}` : ""}${hint}</span>${actions}</div>`;
       })
       .join(""));
     box.querySelectorAll("[data-cancel-job]").forEach(
@@ -2522,7 +2527,7 @@
     network,
     refreshNetwork,
     // The app's transfers (their file window closed), for the main window's list.
-    transfers: () => [...jobs.values()].filter(j => j.orphan).map(j => ({ ...j, name: transferName(j), device: hostById(j.id) ? label(hostById(j.id)) : T("files.thisComputer") })),
+    transfers: () => [...jobs.values()].filter(j => j.orphan).map(j => ({ ...j, resumeLabel: resumedText(j), name: transferName(j), device: hostById(j.id) ? label(hostById(j.id)) : T("files.thisComputer") })),
     cancelTransfer,
     dismissTransfer,
   };
