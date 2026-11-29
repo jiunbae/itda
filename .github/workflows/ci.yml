@@ -118,6 +118,12 @@ jobs:
         run: scripts/macos-bundle.sh universal
       - name: Check the bundle kept Cargo.lock
         run: git diff --exit-code HEAD -- Cargo.lock
+      - name: SSH host fingerprint approval through a private sshd
+        env:
+          ITDA_FILES_EXECUTABLE: dist/Itda.app/Contents/MacOS/itda
+          ITDA_SSH_KEY_SMOKE: '1'
+          WEBKIT: '1'
+        run: node scripts/files-e2e.mjs
       - name: macOS launch compatibility (both architectures)
         run: python3 scripts/check-macos-compat.py dist/Itda.app/Contents/MacOS/itda --universal
       - name: Release preview child protocol

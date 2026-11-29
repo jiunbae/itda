@@ -77,6 +77,7 @@ pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 pub struct Control {
     cancel: AtomicBool,
     child: Mutex<Vec<Arc<Mutex<Child>>>>,
+    ssh_answer: Mutex<Option<(String, std::sync::mpsc::Sender<bool>)>>,
     /// A Finder promise's write: counted through its operation queue, not as a job.
     promise: AtomicBool,
 }
@@ -101,6 +102,7 @@ impl Control {
     }
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.ssh_answer.lock().unwrap().take();
         for c in self.child.lock().unwrap().iter() {
             let _ = c.lock().unwrap().kill();
         }
@@ -713,12 +715,57 @@ pub fn disconnect(id: &str) {
         }
     }
 }
+/// An answer can resume only the connect worker for this file browser page.
+fn answer_ssh_key(key: &str, token: &str, approved: bool) {
+    let Some(control) = connecting().lock().unwrap().get(key).cloned() else { return };
+    let mut pending = control.ssh_answer.lock().unwrap();
+    if pending.as_ref().is_some_and(|(expected, _)| expected == token) {
+        let (_, answer) = pending.take().unwrap();
+        let _ = answer.send(approved);
+    }
+}
+
+fn verify_sftp_key(cfg: &SshCfg, address: &str, control: &Control, prompt: Option<impl FnOnce(Value)>) -> io::Result<()> {
+    use crate::tunnel::{HostKeyError, verify_host_key};
+    let key = match verify_host_key(cfg, None, || control.check()) {
+        Ok(()) => return Ok(()),
+        Err(HostKeyError::Failed(e) | HostKeyError::Changed { error: e, .. }) => return Err(e),
+        Err(HostKeyError::Unconfirmed(key)) => key,
+    };
+    let Some(prompt) = prompt else {
+        return Err(crate::rfb::kinded(io::ErrorKind::PermissionDenied, "ssh_unknown_key", tr!("ssh.unknownHostKey")));
+    };
+    let token = crate::store::new_id();
+    let (send, receive) = std::sync::mpsc::channel();
+    {
+        let mut pending = control.ssh_answer.lock().unwrap();
+        control.check()?;
+        *pending = Some((token.clone(), send));
+    }
+    prompt(json!({"token":token,"key":crate::tunnel::host_key_prompt(&key,address,cfg)}));
+    let answer = receive.recv_timeout(std::time::Duration::from_secs(120));
+    control.ssh_answer.lock().unwrap().take();
+    control.check()?;
+    if answer != Ok(true) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("ssh.hostKeyDeclined")));
+    }
+    match verify_host_key(cfg, Some(&key), || control.check()) {
+        Ok(()) => Ok(()),
+        Err(HostKeyError::Failed(e) | HostKeyError::Changed { error: e, .. }) => Err(e),
+        Err(HostKeyError::Unconfirmed(_)) => Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("ssh.hostKeyCheckFailed"))),
+    }
+}
+
 /// All operations run outside the UI thread. No file credentials are returned to JavaScript.
 pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
     let op = get(&v, "op");
     let id = host.id.clone();
     let key = scoped_id(&id, &v["window"]);
     let window = v["window"].clone();
+    if op == "ssh_answer" {
+        answer_ssh_key(&key, &get(&v, "token"), v["approved"] == true);
+        return;
+    }
     if !["cancel", "cancel_background", "dismiss_background", "release"].contains(&op.as_str()) {
         background::in_use(window.as_str().unwrap_or(""));
     }
@@ -780,6 +827,11 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                     let typed = v["password"].as_str().filter(|p| !p.is_empty()).map(str::to_string);
                     let one_time = (typed.is_some() && v["save_password"] != true) || (typed.is_none() && one_time_device_password(&host, &v).is_some());
                     let c = cfg(&host, &login, typed.or_else(|| one_time_device_password(&host, &v)))?;
+                    let address = if host.files.host.is_empty() { &host.host } else { &host.files.host };
+                    let prompt = (!v["seq"].is_null()).then_some(|challenge| {
+                        emit(json!({"type":"files_ssh_challenge","id":id,"seq":v["seq"],"challenge":challenge}));
+                    });
+                    verify_sftp_key(&c, address, &control, prompt)?;
                     let mut s = Sftp::connect(&c, &control)?;
                     let root = s.realpath(&if host.files.path.is_empty() {
                         ".".to_string()
