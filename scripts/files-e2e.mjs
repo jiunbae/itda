@@ -33,6 +33,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const sshPort = await port();
 let appPort = await port();
 let server, app, browser;
+const executable = process.env.ITDA_FILES_EXECUTABLE || path.join(project, "target/debug/itda");
 const children = [];
 const hash = (p) =>
   createHash("sha256").update(fs.readFileSync(p)).digest("hex");
@@ -51,7 +52,7 @@ async function waitHTTP() {
   throw new Error("Test bridge timed out");
 }
 try {
-  for (const key of ["server", "client"]) {
+  for (const key of ["server", "replacement", "client"]) {
     const r = spawnSync("/usr/bin/ssh-keygen", [
       "-q",
       "-t",
@@ -63,20 +64,25 @@ try {
     ]);
     if (r.status) throw new Error(r.stderr.toString());
   }
-  fs.writeFileSync(
-    path.join(root, "sshd_config"),
-    `Port ${sshPort}\nListenAddress 127.0.0.1\nHostKey ${root}/server\nAuthorizedKeysFile ${root}/client.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPidFile ${root}/sshd.pid\nSubsystem sftp internal-sftp\nLogLevel ERROR\n`,
-  );
-  server = spawn(
-    "/usr/sbin/sshd",
-    ["-D", "-e", "-f", path.join(root, "sshd_config")],
-    { stdio: ["ignore", "ignore", "pipe"] },
-  );
-  children.push(server);
-  let sshError = "";
-  server.stderr.on("data", (b) => (sshError += b));
-  await delay(300);
-  if (server.exitCode !== null) throw new Error(sshError);
+  async function startServer(key) {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      server.kill("SIGTERM");
+      await new Promise(resolve => server.once("exit", resolve));
+    }
+    const config = path.join(root, "sshd_config");
+    fs.writeFileSync(config, `Port ${sshPort}\nListenAddress 127.0.0.1\nHostKey ${root}/${key}\nAuthorizedKeysFile ${root}/client.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPidFile ${root}/sshd.pid\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n`);
+    server = spawn("/usr/sbin/sshd", ["-D", "-e", "-f", config], { stdio: ["ignore", "ignore", "pipe"] });
+    children.push(server);
+    let diagnostics = "";
+    server.stderr.on("data", b => { diagnostics += b; });
+    for (let i = 0; i < 100; i++) {
+      if (server.exitCode !== null) throw new Error(diagnostics);
+      if (diagnostics.includes("Server listening")) return () => diagnostics;
+      await delay(50);
+    }
+    throw new Error(`Private sshd didn't start: ${diagnostics}`);
+  }
+  let serverLog = await startServer("server");
   const remote = path.join(root, "remote"),
     local = path.join(root, "local"),
     data = path.join(root, "data", "Itda");
@@ -116,6 +122,7 @@ try {
         user: os.userInfo().username,
         os: "mac",
         account: "files-fixture",
+        ssh: { on: true, port: sshPort },
         files: {
           method: "sftp",
           host: "127.0.0.1",
@@ -171,7 +178,7 @@ try {
   const bin = path.join(root, "bin"), rsyncFail = path.join(root, "fail-rsync");
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "rsync"), '#!/bin/sh\nif [ -f "$ITDA_TEST_RSYNC_FAIL" ]; then exit 23; fi\nexec /usr/bin/rsync "$@"\n', { mode: 0o755 });
-  app = spawn(path.join(project, "target/debug/itda"), [], {
+  app = spawn(executable, [], {
     cwd: project,
     env: {
       ...process.env,
@@ -187,11 +194,132 @@ try {
   });
   children.push(app);
   await waitHTTP();
-  browser = await pw.chromium.launch({
+  const smokeOnly = process.env.ITDA_SSH_KEY_SMOKE === "1";
+  const browserType = smokeOnly && process.env.WEBKIT === "1" ? pw.webkit : pw.chromium;
+  browser = await browserType.launch({
     headless: true,
     ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}),
   });
-  for (const platform of [
+  const keyFile = path.join(data, "known_hosts");
+  const fingerprint = name => {
+    const result = spawnSync("/usr/bin/ssh-keygen", ["-lf", path.join(root, name + ".pub")], { encoding: "utf8" });
+    assert(result.status === 0, result.stderr);
+    return result.stdout.split(/\s+/)[1];
+  };
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${appPort}/`);
+  await page.locator('.card[data-id="files-fixture"]').waitFor();
+  await page.evaluate(() => {
+    const recv = itda.recv;
+    itda.recv = msg => {
+      if (msg.type === "files_ssh_challenge") window.fileTrustToken = msg.challenge.token;
+      recv(msg);
+    };
+    const sendIpc = ipc.postMessage;
+    ipc.postMessage = raw => {
+      (window.trustPackets ??= []).push(JSON.parse(raw));
+      sendIpc(raw);
+    };
+  });
+  await page.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
+  const screenKey = page.locator('[data-key="ssh-key"]');
+  await screenKey.waitFor();
+  assert(await screenKey.locator(".ssh-fingerprint").textContent() === fingerprint("server"), "Screen SSH prompt displayed the wrong fingerprint");
+  await screenKey.locator('[data-x="cancel"]').click();
+  assert(!fs.existsSync(keyFile) && !serverLog().includes("Accepted publickey"), "Declining screen SSH trusted or signed into the host");
+
+  async function askForFiles(page) {
+    await page.evaluate(() => ItdaFiles.open(hostById("files-fixture")));
+    await page.locator("[data-connect]").click();
+  }
+  const fileKey = page.locator(".files-prompt").filter({ has: page.locator(".ssh-fingerprint") });
+  await askForFiles(page);
+  await fileKey.waitFor();
+  assert(await fileKey.locator(".ssh-fingerprint").textContent() === fingerprint("server"), "SFTP prompt displayed the wrong fingerprint");
+  const display = await fileKey.innerText();
+  assert(display.includes(os.userInfo().username) && display.includes(`[127.0.0.1]:${sshPort}`), "SFTP prompt did not show the login and trust name");
+  await page.evaluate(() => send("files", {
+    id: "files-fixture", window: "other-page", op: "ssh_answer", token: window.fileTrustToken, approved: true,
+  }));
+  await fileKey.locator('[data-choice="cancel"]').click();
+  await page.locator(".files-dialog-error").filter({ hasText: "지문 승인이 취소" }).waitFor();
+  assert(!fs.existsSync(keyFile) && !serverLog().includes("Accepted publickey"), "Declining SFTP trusted or signed into the host");
+
+  await page.locator("[data-connect]").click();
+  await fileKey.waitFor();
+  serverLog = await startServer("replacement");
+  await fileKey.locator('[data-choice="trust-ssh"]').click();
+  await page.locator(".files-dialog-error").filter({ hasText: "SSH" }).waitFor();
+  assert(!fs.existsSync(keyFile) && !serverLog().includes("Accepted publickey"), "Approving the original fingerprint trusted a replacement key");
+
+  serverLog = await startServer("server");
+  await page.locator("[data-connect]").click();
+  await fileKey.waitFor();
+  await fileKey.locator('[data-choice="trust-ssh"]').click();
+  await page.locator('[data-pane="remote"]').getByText("한글 문서.txt", { exact: true }).first().waitFor();
+  const filePackets = await page.evaluate(() => trustPackets.filter(m => m.cmd === "files"));
+  assert(filePackets.filter(m => m.op === "connect").length === 3, "approval resubmitted the connection");
+  assert(filePackets.filter(m => m.op === "ssh_answer").every(m => !m.key && !m.password && !m.options), "approval echoed the key or connection options");
+  const known = fs.readFileSync(keyFile, "utf8");
+  const stored = spawnSync("/usr/bin/ssh-keygen", ["-lf", keyFile], { encoding: "utf8" });
+  assert(stored.status === 0 && stored.stdout.split(/\s+/)[1] === fingerprint("server"), "known_hosts did not record the approved key");
+  await page.close();
+
+  serverLog = await startServer("replacement");
+  const changed = await browser.newPage();
+  await changed.goto(`http://127.0.0.1:${appPort}/`);
+  await changed.locator('.card[data-id="files-fixture"]').waitFor();
+  await changed.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
+  await changed.locator('[data-key="error"] [data-x="trust"]').waitFor();
+  await changed.locator('[data-key="error"] [data-x="close"]').click();
+  await askForFiles(changed);
+  await changed.locator(".files-dialog-error").filter({ hasText: "호스트 키가 바뀌었습니다" }).waitFor();
+  assert(await changed.locator(".ssh-fingerprint").count() === 0, "A changed host key was offered as new");
+  assert(fs.readFileSync(keyFile, "utf8") === known && !serverLog().includes("Accepted publickey"), "A changed host key altered trust or signed in");
+  await changed.close();
+  if (smokeOnly) {
+    // A fresh trust file exercises the screen dialog's own approval path. The bridge reports
+    // when the viewer is launched, while the SFTP path above verifies authenticated I/O.
+    fs.rmSync(keyFile);
+    const screen = await browser.newPage();
+    await screen.goto(`http://127.0.0.1:${appPort}/`);
+    await screen.locator('.card[data-id="files-fixture"]').waitFor();
+    await screen.evaluate(() => {
+      const recv = itda.recv;
+      itda.recv = msg => {
+        if (msg.type === "hp") (window.hpReplies ??= []).push(msg);
+        recv(msg);
+      };
+      const host = hostById("files-fixture");
+      send("save_host", { host: { ...host, ssh: { ...host.ssh, on: false } } });
+    });
+    await screen.waitForFunction(() => hostById("files-fixture").ssh.on === false);
+    await screen.evaluate(() => send("hp_upgrade", { id: "files-fixture" }));
+    const hpKey = screen.locator('[data-key="ssh-key"]');
+    await hpKey.locator('[data-x="cancel"]').click();
+    await screen.waitForFunction(() => window.hpReplies?.some(m => m.error?.includes("지문 승인이 취소")));
+    assert(!fs.existsSync(keyFile) && !serverLog().includes("Accepted publickey"), "Declining high-performance setup attempted sign-in or trusted the key");
+    await screen.evaluate(() => send("hp_status", { id: "files-fixture", req: "trust-status" }));
+    await hpKey.locator('[data-x="trust-ssh"]').click();
+    await screen.waitForFunction(() => window.hpReplies?.some(m => m.req === "trust-status" && m.status && !m.error));
+    assert(fs.existsSync(keyFile) && serverLog().includes("Accepted publickey"), "Approved high-performance status did not pin or sign into the private sshd");
+    fs.rmSync(keyFile);
+    await screen.evaluate(() => {
+      const host = hostById("files-fixture");
+      send("save_host", { host: { ...host, ssh: { ...host.ssh, on: true } } });
+    });
+    await screen.waitForFunction(() => hostById("files-fixture").ssh.on === true);
+    await screen.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
+    await screen.locator('[data-key="ssh-key"] [data-x="trust-ssh"]').click();
+    await screen.waitForFunction(() => S.sessions["files-fixture"]?.state === "connecting");
+    const screenTrust = spawnSync("/usr/bin/ssh-keygen", ["-lf", keyFile], { encoding: "utf8" });
+    assert(screenTrust.status === 0 && screenTrust.stdout.split(/\s+/)[1] === fingerprint("replacement"), "Screen approval did not save the verified host key");
+    await screen.close();
+  }
+  console.log("PASS: SSH SHA-256 prompts, page-scoped approval, known_hosts, key replacement before and after approval");
+  if (!smokeOnly) await startServer("server");
+
+  for (const platform of smokeOnly ? [] : [
     "Macintosh; Intel Mac OS X 10_15_7",
     "Windows NT 10.0; Win64; x64",
   ]) {
@@ -815,8 +943,7 @@ try {
     const recentIndex = await page.locator('.files-layer [data-recent]').evaluateAll((rows, path) => rows.find(row => row.title === path)?.dataset.recent, previousPath);
     assert(recentIndex !== undefined, "Dedicated file window lost recent folders");
     await page.locator(`.files-layer [data-recent="${recentIndex}"]`).click();
-    await page.locator('[data-path="remote"]').first().waitFor({state:'attached'});
-    assert(await page.locator('[data-path="remote"]').first().inputValue() === previousPath, "Recent folder navigated to the wrong location");
+    await page.waitForFunction(path => document.querySelector('[data-path="remote"]')?.value === path, previousPath);
     await page.locator('[data-action="network"]').first().click();
     if (platform.startsWith("Mac")) {
       await page.evaluate(() => document.activeElement.blur());
@@ -1021,7 +1148,7 @@ try {
       app.kill("SIGTERM");
       await new Promise((r) => app.once("exit", r));
       appPort = await port();
-      app = spawn(path.join(project, "target/debug/itda"), [], {
+      app = spawn(executable, [], {
         cwd: project,
         env: {
           ...process.env,
@@ -1037,7 +1164,7 @@ try {
       await waitHTTP();
     }
   }
-  console.log(
+  if (!smokeOnly) console.log(
     "PASS: real SSH/SFTP, Unicode names, copy, rename, trash/undo, rsync, verified move, pointer drag, Mac/Windows styles",
   );
 } finally {

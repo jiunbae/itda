@@ -21,6 +21,13 @@ use windows_sys::Win32::System::JobObjects::*;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ENV_SECRET: &str = "ITDA_ASKPASS_SECRET";
 const ENV_KEYPASS: &str = "ITDA_ASKPASS_KEYPASS";
+const ENV_HOST_KEY: &str = "ITDA_ASKPASS_HOST_KEY";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct HostKey {
+    pub host: String,
+    pub fingerprint: String,
+}
 
 #[derive(Clone)]
 pub struct SshCfg {
@@ -38,6 +45,22 @@ pub struct SshCfg {
     /// Reaching a known device at another address (its LAN one): the name whose trusted host
     /// key it must present. Unknown or different keys fail before any login is sent.
     pub key_alias: String,
+}
+
+impl SshCfg {
+    pub fn screen(address: &str, ssh: &crate::store::Ssh, login: &crate::store::Login, pass: String, key_alias: String) -> Self {
+        let (host, vnc_port) = split_host(address, 5900);
+        Self {
+            host,
+            port: if ssh.port == 0 { 22 } else { ssh.port },
+            user: if ssh.user.is_empty() { login.user.clone() } else { ssh.user.clone() },
+            pass,
+            vnc_port,
+            key: login.ssh_key.clone(),
+            key_pass: login.key_pass.clone().unwrap_or_default(),
+            key_alias,
+        }
+    }
 }
 
 pub struct Tunnel {
@@ -91,28 +114,177 @@ pub fn ssh_target(c: &SshCfg) -> io::Result<String> {
 }
 
 pub fn ssh_command(c: &SshCfg) -> io::Result<Command> {
-    ssh_command_with_check(c,false)
+    ssh_command_strict(c)
 }
-pub fn ssh_command_strict(c:&SshCfg)->io::Result<Command> {ssh_command_with_check(c,true)}
-fn ssh_command_with_check(c:&SshCfg,strict:bool)->io::Result<Command> {
+pub fn ssh_command_strict(c:&SshCfg)->io::Result<Command> {ssh_command_with_check(c, "yes")}
+fn ssh_command_with_check(c: &SshCfg, check: &str) -> io::Result<Command> {
     ssh_target(c)?;
     let exe = ssh_exe().ok_or_else(|| crate::rfb::kinded(io::ErrorKind::NotFound, "ssh_missing", tr!("ssh.missing")))?;
     let mut cmd = Command::new(exe);
     // At another address of a known device: only its already trusted key will do.
-    let strict = strict || !c.key_alias.is_empty();
+    let check = if c.key_alias.is_empty() { check } else { "yes" };
     if !c.key_alias.is_empty() {
         cmd.arg("-o").arg(format!("HostKeyAlias={}", host_key_name(&c.key_alias, c.port)));
     }
-    cmd.arg("-T").args(["-o", if strict{"StrictHostKeyChecking=yes"}else{"StrictHostKeyChecking=accept-new"}, "-o"])
+    cmd.arg("-T").arg("-o").arg(format!("StrictHostKeyChecking={check}")).arg("-o")
         .arg(known_hosts_option(&known_hosts_files()))
-        .args(["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"])
+        .args(["-o", "VerifyHostKeyDNS=no", "-o", "NoHostAuthenticationForLocalhost=no", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"])
         .arg("-p").arg(c.port.to_string())
         .args(if c.user.is_empty() { None } else { Some(["-l", c.user.as_str()]) }.into_iter().flatten())
+        .env("LC_ALL", "C")
         .env("SSH_ASKPASS", std::env::current_exe()?).env("SSH_ASKPASS_REQUIRE", "force")
-        .env(ENV_SECRET, &c.pass).env(ENV_KEYPASS, &c.key_pass);
+        .env(ENV_SECRET, &c.pass).env(ENV_KEYPASS, &c.key_pass).env_remove(ENV_HOST_KEY);
     if !c.key.is_empty() { cmd.arg("-i").arg(&c.key).args(["-o", "IdentitiesOnly=yes"]); }
     quiet(&mut cmd);
     Ok(cmd)
+}
+
+fn unknown_host_name(line: &str) -> Option<&str> {
+    let (_, host) = line.strip_prefix("No ")?
+        .strip_suffix(" and you have requested strict checking.")?
+        .split_once(" host key is known for ")?;
+    (!host.is_empty()).then_some(host)
+}
+
+/// Show the exact OpenSSH trust name alongside the configured destination and login.
+pub fn host_key_prompt(key: &HostKey, address: &str, cfg: &SshCfg) -> serde_json::Value {
+    serde_json::json!({"host":key.host,"fingerprint":key.fingerprint,"address":address,"user":cfg.user})
+}
+
+/// Only a strict unknown-key failure is eligible for approval. OpenSSH reports the
+/// negotiated key and the exact name it would use in known_hosts, including aliases/ports.
+fn unknown_host_key(log: &str) -> Option<HostKey> {
+    if log.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || log.contains("REVOKED HOST KEY") {
+        return None;
+    }
+    let mut key = None;
+    for line in log.lines() {
+        if let Some(server_key) = line.strip_prefix("debug1: Server host key: ")
+            .or_else(|| line.strip_prefix("debug1: Server host certificate: "))
+        {
+            key = server_key.split_whitespace().nth(1)
+                .map(|fp| fp.trim_end_matches(',')).filter(|fp| valid_fingerprint(fp));
+        }
+        if let Some(host) = unknown_host_name(line) {
+            return Some(HostKey { host: host.to_string(), fingerprint: key?.to_string() });
+        }
+    }
+    None
+}
+
+fn valid_fingerprint(fingerprint: &str) -> bool {
+    fingerprint.strip_prefix("SHA256:").is_some_and(|digest| {
+        digest.len() == 43 && digest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    })
+}
+
+fn accepts_host_key(prompt: &str, key: &HostKey) -> bool {
+    let mut lines = prompt.lines();
+    let matches_host = lines.next()
+        .and_then(|line| line.strip_prefix("The authenticity of host '"))
+        .and_then(|line| line.trim_end_matches('.').strip_suffix("' can't be established"))
+        .is_some_and(|host| host == key.host || host.strip_prefix(&key.host).is_some_and(|ip| {
+            ip.starts_with(" (") && ip.ends_with(')')
+        }));
+    matches_host && valid_fingerprint(&key.fingerprint)
+        && lines.find_map(|line| line.split_once(" key fingerprint is"))
+            .is_some_and(|(_, fp)| fp.trim_start_matches(':').trim().trim_end_matches('.') == key.fingerprint)
+}
+
+#[derive(Debug)]
+pub enum HostKeyError {
+    Unconfirmed(HostKey),
+    Changed { name: Option<String>, error: io::Error },
+    Failed(io::Error),
+}
+
+/// Check host identity without sending credentials. Only an explicit approval enables
+/// OpenSSH's ask mode. Our askpass then answers for the exact host and key displayed,
+/// leaving OpenSSH to write its normal known_hosts record (including HashKnownHosts).
+pub fn verify_host_key(cfg: &SshCfg, approval: Option<&HostKey>, check: impl Fn() -> io::Result<()>) -> Result<(), HostKeyError> {
+    use HostKeyError::*;
+    static APPROVAL: Mutex<()> = Mutex::new(());
+    // Two simultaneous confirmations in one app must recheck known_hosts in order.
+    let _approval_lock = approval.map(|_| APPROVAL.lock().unwrap());
+    check().map_err(Failed)?;
+    let mut probe = cfg.clone();
+    probe.pass.clear();
+    probe.key.clear();
+    probe.key_pass.clear();
+    let mut cmd = ssh_command_with_check(&probe, if approval.is_some() { "ask" } else { "yes" }).map_err(Failed)?;
+    if let Some(key) = approval {
+        cmd.env(ENV_HOST_KEY, serde_json::to_string(key).map_err(io::Error::other).map_err(Failed)?);
+        // The older OpenSSH shipped with Windows uses DISPLAY to enable its askpass fallback.
+        #[cfg(windows)]
+        cmd.env("DISPLAY", "itda");
+    }
+    cmd.args(["-v", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "PreferredAuthentications=none",
+        "-o", "PubkeyAuthentication=no", "-o", "GSSAPIAuthentication=no", "-o", "HostbasedAuthentication=no",
+        "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "FingerprintHash=sha256",
+        "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-s"])
+        .arg(ssh_target(&probe).map_err(Failed)?).arg("itda-host-key-probe")
+        .env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(Failed)?;
+    register_child(&child);
+    let pipe = child.stderr.take().unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut log = Vec::new();
+        let _ = BufReader::new(pipe).take(256 * 1024).read_to_end(&mut log);
+        let _ = send.send(String::from_utf8_lossy(&log).into_owned());
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let log = loop {
+        if let Err(e) = check() {
+            kill_and_reap(child);
+            return Err(Failed(e));
+        }
+        if Instant::now() >= deadline {
+            kill_and_reap(child);
+            return Err(Failed(err(io::ErrorKind::TimedOut, tr!("ssh.timeout"))));
+        }
+        match recv.recv_timeout(Duration::from_millis(50)) {
+            Ok(log) => {
+                reap_detached(child);
+                break log;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                kill_and_reap(child);
+                return Err(Failed(err(io::ErrorKind::UnexpectedEof, tr!("ssh.hostKeyCheckFailed"))));
+            }
+        }
+    };
+    if log.contains("REVOKED HOST KEY") {
+        return Err(Changed { name: None, error: classify(&log) });
+    }
+    if log.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        let name = cfg.key_alias.is_empty().then(|| log.lines().find_map(|line| {
+            line.strip_prefix("Host key for ").or_else(|| line.split_once(" host key for ").map(|(_, name)| name))?
+                .strip_suffix(" has changed and you have requested strict checking.")
+        })).flatten().map(str::to_string);
+        return Err(Changed { name, error: classify(&log) });
+    }
+    if approval.is_none() && cfg.key_alias.is_empty() {
+        if let Some(key) = unknown_host_key(&log) {
+            return Err(Unconfirmed(key));
+        }
+    }
+    // The server refused the unauthenticated probe, or explicitly allows the `none` method.
+    // In either case OpenSSH only reaches this stage once it has verified the host key.
+    if log.lines().any(|line| line.starts_with("debug1: Authentications that can continue:")
+        || line.starts_with("Authenticated to ") || line.starts_with("debug1: Authentication succeeded (none)"))
+    {
+        if log.contains("Failed to add the host to the list of known hosts") {
+            return Err(Failed(err(io::ErrorKind::PermissionDenied, tr!("ssh.hostKeyWriteFailed"))));
+        }
+        return Ok(());
+    }
+    if approval.is_some() && log.contains("Host key verification failed") {
+        return Err(Failed(crate::rfb::kinded(io::ErrorKind::PermissionDenied, "ssh_unconfirmed", tr!("ssh.hostKeyCheckFailed"))));
+    }
+    Err(Failed(classify(&log)))
 }
 
 pub fn known_hosts() -> PathBuf {
@@ -143,7 +315,7 @@ fn known_hosts_option(files: &[PathBuf]) -> String {
 
 /// How known_hosts names `host` reached on `port` (ssh takes a HostKeyAlias as is, without
 /// adding the port itself).
-fn host_key_name(host: &str, port: u16) -> String {
+pub fn host_key_name(host: &str, port: u16) -> String {
     if port == 22 { host.to_string() } else { format!("[{host}]:{port}") }
 }
 
@@ -190,8 +362,14 @@ pub(crate) fn classify(log: &str) -> io::Error {
     use crate::rfb::kinded;
     use io::ErrorKind::*;
     let has = |s: &str| log.contains(s);
-    if has("REMOTE HOST IDENTIFICATION HAS CHANGED") || has("Host key verification failed") {
+    if has("REVOKED HOST KEY") {
+        kinded(PermissionDenied, "ssh_hostkey", tr!("ssh.hostKeyRevoked"))
+    } else if has("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         kinded(PermissionDenied, "ssh_hostkey", tr!("ssh.hostKeyChanged"))
+    } else if log.lines().any(|line| unknown_host_name(line).is_some()) {
+        kinded(PermissionDenied, "ssh_unknown_key", tr!("ssh.unknownHostKey"))
+    } else if has("Host key verification failed") {
+        kinded(PermissionDenied, "ssh_unconfirmed", tr!("ssh.hostKeyCheckFailed"))
     } else if has("Permission denied") || has("Too many authentication failures") {
         kinded(PermissionDenied, "ssh_auth", tr!("ssh.authFailed"))
     } else if has("Could not resolve hostname") {
@@ -356,8 +534,14 @@ impl Drop for Tunnel {
 /// `itda --askpass <prompt>`: ssh asks for a secret; answer from the environment.
 pub fn askpass(prompt: &str) -> i32 {
     let p = prompt.to_ascii_lowercase();
-    if p.contains("yes/no") {
-        return 1; // never auto-accept anything
+    if p.contains("yes/no") || std::env::var("SSH_ASKPASS_PROMPT").as_deref() == Ok("confirm") {
+        if std::env::var(ENV_HOST_KEY).ok().and_then(|key| serde_json::from_str::<HostKey>(&key).ok())
+            .is_some_and(|key| accepts_host_key(prompt, &key))
+        {
+            println!("yes");
+            return 0;
+        }
+        return 1;
     }
     let secret = std::env::var(if p.contains("passphrase") { ENV_KEYPASS } else { ENV_SECRET }).unwrap_or_default();
     if secret.is_empty() {
@@ -368,13 +552,12 @@ pub fn askpass(prompt: &str) -> i32 {
 }
 
 /// Forget the stored host key for `host:port` (after the user confirmed it really changed).
-pub fn forget_host_key(host: &str, port: u16) {
+pub fn forget_host_key(name: &str) {
     let Some(ssh) = ssh_exe() else { return };
     let keygen = ssh.with_file_name(if cfg!(windows) { "ssh-keygen.exe" } else { "ssh-keygen" });
-    let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
     for file in known_hosts_files().into_iter().filter(|f| f.is_file()) {
         let mut cmd = Command::new(&keygen);
-        cmd.args(["-R", &name, "-f"]).arg(file).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(["-R", name, "-f"]).arg(file).stdout(Stdio::null()).stderr(Stdio::null());
         let _ = quiet(&mut cmd).status();
     }
 }
@@ -470,6 +653,38 @@ mod tests {
         assert!(ssh_command(&cfg("", "pc.local")).map_or(true, |c| !c.get_args().any(|a| a == "-l")));
         for (u, h) in [("-oProxyCommand=x", "pc"), ("me", "-oProxyCommand=x"), ("me", "a@b"), ("me", "pc host"), ("me\n", "pc"), ("me", "")] {
             assert!(ssh_target(&cfg(u, h)).is_err(), "{u:?} {h:?}");
+        }
+    }
+
+    #[test]
+    fn probes_offer_only_an_unknown_negotiated_sha256_key() {
+        let fp = format!("SHA256:{}", "a".repeat(43));
+        let debug = format!("debug1: Server host key: ssh-ed25519 {fp}\n");
+        let unknown = "No ED25519 host key is known for [::1]:2222 and you have requested strict checking.";
+        let log = format!("{debug}{unknown}\nHost key verification failed.");
+        assert_eq!(unknown_host_key(&log), Some(HostKey { host: "[::1]:2222".into(), fingerprint: fp }));
+        assert!(unknown_host_key(unknown).is_none());
+        assert_eq!(crate::rfb::classify(&classify(&log)), "ssh_unknown_key");
+        assert_eq!(crate::rfb::classify(&classify(&format!("{log}\nREMOTE HOST IDENTIFICATION HAS CHANGED"))), "ssh_hostkey");
+        assert_eq!(crate::rfb::classify(&classify("Host key verification failed.")), "ssh_unconfirmed");
+        assert!(unknown_host_key(&format!("{log}\nREMOTE HOST IDENTIFICATION HAS CHANGED")).is_none());
+        assert!(unknown_host_key(&format!("{log}\nREVOKED HOST KEY DETECTED")).is_none());
+        assert!(unknown_host_key(&log.replace("SHA256:", "MD5:")).is_none());
+    }
+
+    #[test]
+    fn approval_only_authorizes_the_same_key_for_the_same_known_hosts_name() {
+        let key = HostKey { host: "[nas.local]:2222".into(), fingerprint: format!("SHA256:{}", "a".repeat(43)) };
+        let prompt = format!("The authenticity of host '[nas.local]:2222 ([192.0.2.2]:2222)' can't be established.\nED25519 key fingerprint is: {}.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ", key.fingerprint);
+        assert!(accepts_host_key(&prompt, &key));
+        assert!(accepts_host_key(&prompt.replace("is: ", "is "), &key));
+        assert!(!accepts_host_key(&prompt.replace("nas.local", "other.local"), &key));
+        assert!(!accepts_host_key(&prompt.replace("2222", "22"), &key));
+        assert!(!accepts_host_key(&prompt.replace(&key.fingerprint, &format!("SHA256:{}", "b".repeat(43))), &key));
+        assert!(!accepts_host_key("Warning: the host key for this name differs from the key for its IP", &key));
+        if let Ok(cmd) = ssh_command(&cfg("", "nas.local")) {
+            assert!(cmd.get_args().any(|arg| arg == "StrictHostKeyChecking=yes"));
+            assert!(!cmd.get_args().any(|arg| arg == "StrictHostKeyChecking=accept-new"));
         }
     }
 
