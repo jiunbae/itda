@@ -44,15 +44,6 @@ try {
   assert(await q('[data-user]').inputValue()==='alex','saved account not reused');
   assert(!await q('[data-passwords]').isChecked()&&!await q('[data-keys]').isChecked(),'secrets must be opt-in');
   await q('[data-host=private]').uncheck();
-  await dialog.locator('summary').click();
-  assert(await q('[data-verify]').isDisabled(),'different file login offered misleading verification');
-  await q('[data-account]').selectOption('other');
-  await q('[data-port]').fill('2223');
-  assert(await q('[data-verify]').isDisabled(),'different SSH port offered misleading verification');
-  await q('[data-port]').fill('2222');
-  await q('[data-verify]').click();
-  assert((await p.evaluate(()=>packets)).some(m=>m.cmd==='files_window'&&m.id==='studio'),'host verification did not open the existing device file window');
-  assert(await q('[data-address]').inputValue()==='studio.local'&&!await q('[data-host=private]').isChecked(),'verification lost setup selection');
   await q('[data-account]').selectOption('other');assert(await q('[data-user]').inputValue()==='sam','account change did not update username');
   await q('[data-password]').fill('fixture-only-password');await q('[data-probe]').click();
   assert(await q('[data-password]').inputValue()==='','password input was retained');
@@ -60,6 +51,19 @@ try {
   assert(probe.password==='fixture-only-password'&&probe.login_account==='other','probe authentication options lost');
   assert(!probe.selection.passwords&&!probe.selection.private_keys,'secrets sent by default');
   assert(!(await p.evaluate(()=>packets)).some(m=>m.cmd==='remote_setup_apply'),'probe must not install');
+  const keyDialog=p.locator('[data-key="ssh-setup-key"]');
+  const challenge=(request,token)=>p.evaluate(({request,token})=>itda.recv({
+    type:'ssh_screen_challenge',id:'remote-setup:'+request,request,token,screen:false,
+    key:{address:'studio.local',user:'sam',host:'[studio.local]:2222',fingerprint:'SHA256:fixture'},
+  }),{request,token});
+  await challenge('stale-request','stale');
+  assert(await keyDialog.count()===0,'stale fingerprint reopened a closed request');
+  await challenge(probe.request,'server-owned-confirm');
+  assert((await keyDialog.innerText()).includes('[studio.local]:2222'),'confirmation lost the SSH name');
+  await keyDialog.locator('[data-x="trust-ssh"]').click();
+  const answer=await p.evaluate(()=>packets.find(m=>m.cmd==='ssh_screen_answer'));
+  assert(answer.approved&&answer.token==='server-owned-confirm'&&Object.keys(answer).sort().join(',')==='approved,cmd,id,token','confirmation echoed target or credentials');
+  assert(await q('[data-address]').inputValue()==='studio.local'&&!await q('[data-host=private]').isChecked(),'confirmation lost scope');
   await p.evaluate(({request,platform})=>sendPrepared({type:'remote_setup',request,prepared:true,token:'opaque-test-token',platform,version:'0.9.99',running:false,address:'studio.local',user:'sam',port:2222,hosts:1,accounts:2,settings:true,passwords:false,private_keys:false,launch:true}),{request:probe.request,platform});
   const scope=await q('[data-review]').innerText();
   assert(scope.includes('Studio <Mac>')&&scope.includes('studio.local:5900')&&scope.includes('Work · alex')&&scope.includes('Other · sam')&&!scope.includes('Private profile'),'confirmation must show selected connections and their referenced accounts only');
@@ -135,7 +139,6 @@ try {
   for(const [id,address,port] of [['nas','nas.local',2222],['ipv6-override','2001:db8::1',2022],['ipv6-literal','2001:db8::2222',2200],['default-port','2001:db8::2',22]]){
    await q('[data-target]').selectOption(id);
    assert(await q('[data-address]').inputValue()===address&&Number(await q('[data-port]').inputValue())===port,`incorrect SSH endpoint for ${id}`);
-   assert(!await q('[data-verify]').isDisabled(),`matching file endpoint blocked verification for ${id}`);
   }
   await q('[data-target]').selectOption('nas');
   const probeCount=()=>p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').length);
@@ -153,6 +156,13 @@ try {
   await q('[data-address]').fill('another.local');await q('[data-port]').fill('2022');await q('[data-probe]').click();
   const manual=await p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').at(-1));
   assert(manual.id===''&&manual.address==='another.local'&&manual.port===2022&&manual.login_account==='-','manual setup retained the saved target or credentials');
+
+  await challenge(manual.request,'server-owned-decline');
+  await keyDialog.locator('[data-x="cancel"]').click();
+  const declined=await p.evaluate(()=>packets.filter(m=>m.cmd==='ssh_screen_answer').at(-1));
+  assert(!declined.approved&&declined.token==='server-owned-decline','declining did not answer false');
+  await q('[data-close]').click();
+  assert((await p.evaluate(()=>packets)).some(m=>m.cmd==='remote_setup_cancel_probe'&&m.request===manual.request),'closing the setup did not cancel the outstanding check');
 
   assert(errors.length===0,errors.join('\n'));console.log(`${platform}: remote setup exact scope, opt-in secrets, trust handoff, retained background outcomes, retry and discard PASS`);
   await c.close();

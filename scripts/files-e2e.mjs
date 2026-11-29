@@ -223,6 +223,54 @@ try {
       sendIpc(raw);
     };
   });
+  // This probe target is a private sshd. A forced command is read-only and permits
+  // us to observe exactly when remote setup authenticates and reaches its OS check.
+  const setupProbe = path.join(root, "setup-probe");
+  const probeLog = path.join(root, "setup-probe.log");
+  fs.writeFileSync(setupProbe, `#!/bin/sh
+cat >/dev/null
+printf '%s\n' checked >> '${probeLog}'
+printf '%s\n' '{"platform":"mac","version":"","running":false}'
+`, { mode: 0o700 });
+  const normalKey = fs.readFileSync(authorized, "utf8");
+  fs.writeFileSync(authorized, `command="${setupProbe}",restrict ${normalKey}`);
+  const setup = page.locator(".remote-setup");
+  const setupKey = page.locator('[data-key="ssh-setup-key"]');
+  const setupCheck = async () => {
+    await page.evaluate(() => go("settings"));
+    await page.locator('[data-act="remote-setup"]').click();
+    await setup.locator("[data-address]").fill("127.0.0.1");
+    await setup.locator("[data-port]").fill(String(sshPort));
+    await setup.locator("[data-account]").selectOption("files-fixture");
+    await setup.locator("[data-probe]").click();
+  };
+  await setupCheck();
+  await setupKey.waitFor();
+  assert(await setupKey.locator(".ssh-fingerprint").textContent() === fingerprint("server"), "Remote setup displayed the wrong fingerprint");
+  await setupKey.locator('[data-x="cancel"]').click();
+  await setup.locator("[data-error]").filter({ hasText: "지문 승인이 취소" }).waitFor();
+  assert(!fs.existsSync(keyFile) && !fs.existsSync(probeLog) && !serverLog().includes("Accepted publickey"), "Declining remote setup wrote trust or authenticated");
+  assert(await setup.locator("[data-apply]").isHidden(), "Declining remote setup created an install plan");
+
+  await setup.locator("[data-probe]").click();
+  await setupKey.locator('[data-x="trust-ssh"]').click();
+  await setup.locator("[data-apply]").waitFor();
+  assert(fs.existsSync(keyFile) && fs.readFileSync(probeLog, "utf8").trim() === "checked", "Approving remote setup did not trust and check the target");
+  assert(!(await setup.locator("[data-apply]").isDisabled()), "Approved remote setup has no usable plan");
+  const setupKnown = fs.readFileSync(keyFile, "utf8");
+  await setup.locator("[data-close]").click();
+
+  serverLog = await startServer("replacement");
+  await setupCheck();
+  await setup.locator("[data-error]").filter({ hasText: "호스트 키가 바뀌었습니다" }).waitFor();
+  assert(await setupKey.count() === 0 && await setup.locator("[data-apply]").isHidden(), "Changed setup host key was offered or reached install");
+  assert(fs.readFileSync(keyFile, "utf8") === setupKnown && !serverLog().includes("Accepted publickey"), "Changed setup host key wrote trust or authenticated");
+  await setup.locator("[data-close]").click();
+  fs.writeFileSync(authorized, normalKey);
+  fs.rmSync(keyFile);
+  serverLog = await startServer("server");
+  await page.evaluate(() => go("all"));
+  console.log("PASS: remote setup first SSH approval, no writes on decline, changed key blocks setup");
   await page.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
   const screenKey = page.locator('[data-key="ssh-key"]');
   await screenKey.waitFor();

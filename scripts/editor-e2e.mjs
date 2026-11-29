@@ -320,10 +320,20 @@ try {
   assert(await page.locator("#f-host").inputValue() === "backup.local:2222", `port not prefilled: ${await page.locator("#f-host").inputValue()}`);
   await page.evaluate(() => { closeModal(); S.hosts = S.hosts.filter(h => h.id !== "pi"); itda.recv({ type: "found", found: [], scan_status: "finished" }); });
   // A tailnet Linux peer answering only SSH is offered as a files-only device.
-  await page.evaluate(() => { S.tailnet = { running: true, me: { name: "me", dns: "me.tail.ts.net", ip: "100.64.0.1", os: "macOS", online: true }, peers: [{ name: "backup-box", dns: "backup-box.tail.ts.net", ip: "100.64.0.9", os: "linux", online: true, files_only: true }] }; go("nearby"); });
-  await page.locator('[data-act="add-found"][data-host="backup-box.tail.ts.net"]').click();
+  await page.evaluate(() => { S.tailnet = { running: true, me: { name: "me", dns: "me.tail.ts.net", ip: "100.64.0.1", os: "macOS", online: true }, peers: [{ name: "backup-box", dns: "backup-box.tail.ts.net", ip: "100.64.0.9", os: "linux", online: true, files_only: true, ssh_port: 2222 }, { name: "manual-box", ip: "fd7a::12", os: "linux", online: true, files_only: true }] }; go("nearby"); });
+  await page.locator('[data-act="add-tailnet-files"][data-host="backup-box.tail.ts.net"]').click();
   await settled();
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only peer not added as files-only");
+  assert(await page.locator('#f-host').inputValue() === 'backup-box.tail.ts.net:2222', 'Tailnet port was lost');
+  await page.evaluate(() => closeModal());
+  await page.locator('[data-act="add-tailnet-files"][data-host="fd7a::12"]').click();
+  const portPrompt = page.locator('[data-key="tailnet-ssh-port"]');
+  await portPrompt.getByRole('spinbutton').fill('65536');
+  await portPrompt.locator('form .primary').click();
+  assert(await portPrompt.isVisible(), 'Out-of-range SSH port was accepted');
+  await portPrompt.getByRole('spinbutton').fill('2023');
+  await portPrompt.getByRole('spinbutton').press('Enter');
+  assert(await page.locator('#f-host').inputValue() === '[fd7a::12]:2023', 'Manual IPv6 and port were not kept');
   await page.evaluate(() => { closeModal(); go("all"); });
   // A new empty result still updates the page when only the diagnosis changes.
   await page.evaluate(() => {

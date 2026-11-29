@@ -192,6 +192,13 @@ try{
     await p.locator('#f-host').waitFor();
     assert(await p.locator('.kind-seg [data-kind="files"]').getAttribute('class')==='on','Files page: SSH-only NAS not added as files-only');
     assert(await p.locator('#f-host').inputValue()==='nas.local:2222','Files page: SSH port not prefilled');
+    await p.evaluate(()=>{closeModal();itda.recv({type:'tailnet',tailnet:{running:true,peers:[
+      {name:'Tailnet NAS',dns:'nas.tail.ts.net',ip:'100.64.0.7',os:'linux',online:true,files_only:true},
+    ]}});});
+    await p.locator('[data-peer-list] .files-network-device',{hasText:'Tailnet NAS'}).getByRole('button',{name:'SSH 포트로 추가'}).click();
+    const port=p.locator('[data-key="tailnet-ssh-port"]').getByRole('spinbutton');
+    await port.fill('2025');await port.press('Enter');
+    assert(await p.locator('#f-host').inputValue()==='nas.tail.ts.net:2025','Files page: manual Tailnet SSH port was lost');
     assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
   }
   console.log('PASS: SSH-only NAS from the Files network page, unsaved files-only password sent once, address port kept through the files form, IPv6 addresses whole');

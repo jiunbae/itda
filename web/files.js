@@ -514,7 +514,7 @@
       items
         .map(
           (f, i) =>
-            `<article class="files-network-device"><div class="files-network-machine">${I("E7F4")}</div><strong>${esc(f.name)}</strong><small>${esc(f.dns || f.host || f.ip)}</small><span class="files-network-state">${kind === "peer" ? T("files.found.tailscale") : T("files.found.nearby")}</span><button class="btn sm" data-found-device="${i}" data-found-kind="${kind}">${T("nearby.add")}</button></article>`,
+            `<article class="files-network-device"><div class="files-network-machine">${I("E7F4")}</div><strong>${esc(f.name)}</strong><small>${esc(f.dns || f.host || f.ip)}${kind === "peer" && f.files_only ? ` · ${f.ssh_port ? `SSH ${esc(String(f.ssh_port))}` : T("nearby.sshPort.unknown")}` : ""}</small><span class="files-network-state">${kind === "peer" ? T("files.found.tailscale") : T("files.found.nearby")}</span><button class="btn sm" data-found-device="${i}" data-found-kind="${kind}">${T(kind === "peer" && f.files_only && !f.ssh_port ? "nearby.sshPort.add" : "nearby.add")}</button></article>`,
         )
         .join("");
     return { html: `<section class="files-network" aria-label="${T("files.network.aria")}"><header><div><h2>${T("files.network")}</h2><p>${T("files.network.lead")}</p></div><div class="files-network-actions"><button class="btn sm" data-action="scan">${I("E72C")}${T("files.network.scan")}</button><button class="btn sm" data-action="add-device">${I("E710")}${T("top.newDevice")}</button>${MAC ? `<button class="btn sm" data-action="locations">${T("files.network.finderLocations")}</button>` : ""}</div></header><section aria-label="${T("files.recentFolders")}"><h3>${T("files.recentFolders")}</h3>${recentFolderRows(query)}</section><h3>${T("files.savedDevices")} <span>${devices.length}</span></h3><div class="files-network-grid">${devices.map((h) => `<article class="files-network-device" data-device-card="${esc(h.id)}" data-id="network-device-${esc(h.id)}"><button class="files-network-machine" data-device="${esc(h.id)}" aria-label="${T("files.openFilesOf", { name: esc(label(h)) })}">${I("E7F4")}</button><strong>${esc(label(h))}</strong><small>${esc(h.host)}</small><span class="files-network-state">${esc(deviceState(h))}</span><div class="files-network-buttons"><button class="btn sm" data-device="${esc(h.id)}">${T("files.openFiles")}</button>${h.kind === "files" ? "" : `<button class="btn sm" data-screen-device="${esc(h.id)}">${T("files.screen")}</button>`}<button class="btn sm" data-native-device="${esc(h.id)}">${nativeName()}</button></div></article>`).join("") || `<p class="files-note">${T("files.network.noDevices")}</p>`}</div>${found.length ? `<h3>${T("files.network.nearby")}</h3><div class="files-network-grid" data-found-list>${discovered(found, "nearby")}</div>` : ""}${peers.length ? `<h3>${T("files.network.tailscale")}</h3><div class="files-network-grid" data-peer-list>${discovered(peers, "peer")}</div>` : ""}<p class="files-network-hint">${T("files.network.hint")}</p></section>`, devices, found, peers };
@@ -595,6 +595,7 @@
           const f = (b.dataset.foundKind === "peer" ? peers : found)[
             Number(b.dataset.foundDevice)
           ];
+          if (b.dataset.foundKind === "peer" && f.files_only) return addTailnetFiles(f);
           openEdit({
             host: f.dns || f.host || f.ip,
             name: f.name,
@@ -685,6 +686,7 @@
     if (found) {
       const data = networkData(S.query);
       const f = (found.dataset.foundKind === "peer" ? data.peers : data.found)[Number(found.dataset.foundDevice)];
+      if (found.dataset.foundKind === "peer" && f?.files_only) return addTailnetFiles(f);
       if (f) openEdit({ host: f.dns || f.host || f.ip, name: f.name, os: f.files_only ? "linux" : f.os || "mac", kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "" });
     }
   }

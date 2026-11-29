@@ -248,8 +248,9 @@ function onMessage(m) {
       showError(m.id, m.kind, m.msg, m.can_forget_ssh !== false);
       break;
     case 'ssh_screen_challenge': {
+      if (m.request && !window.ItdaRemoteSetup?.acceptsChallenge(m.request)) break;
       if (m.screen) closeModal('connecting');
-      const mkey = 'ssh-key';
+      const mkey = m.request ? 'ssh-setup-key' : 'ssh-key';
       const modal = openModal(mkey, `<div class="dialog small"><div class="body">
         <h2>${T('ssh.verify.title')}</h2>${sshFingerprint(m.key)}</div>
         <div class="foot"><button class="btn" data-x="cancel" autofocus>${T('common.cancel')}</button>
@@ -531,7 +532,37 @@ function tailPeers() {
 
 function peerInBook(p) {
   const keys = [p.dns, p.ip, p.name, `${p.name}.local`].filter(Boolean).map((v) => v.toLowerCase());
-  return S.hosts.find((h) => keys.includes(h.host.toLowerCase().replace(/:\d+$/, '')));
+  const { splitAddress, defaultFilesPort } = window.ItdaSshAddress;
+  return S.hosts.find((h) => {
+    if ((h.kind === 'files') !== !!p.files_only) return false;
+    const address = (p.files_only && h.files?.host || splitAddress(h.host)[0]).toLowerCase().replace(/\.$/, '');
+    const port = h.files?.port || defaultFilesPort(h);
+    return keys.includes(address) && (!p.files_only || !p.ssh_port || p.ssh_port === port);
+  });
+}
+
+function addTailnetFiles(p) {
+  const host = p.dns || p.ip;
+  const add = (port) => openEdit({
+    host: host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`,
+    name: p.name, kind: 'files', os: 'linux',
+  });
+  if (p.ssh_port) return add(p.ssh_port);
+  const key = 'tailnet-ssh-port';
+  const modal = openModal(key, `<div class="dialog small"><form>
+    <div class="body"><h2>${T('nearby.sshPort.add')}</h2><p>${esc(host)}</p>
+    <div class="field"><label>${T('editor.ssh.port')}</label>
+      <input class="input" type="number" required min="1" max="65535" step="1" inputmode="numeric" autofocus></div></div>
+    <div class="foot"><button type="button" class="btn" data-x="cancel">${T('common.cancel')}</button>
+      <button class="btn primary">${T('nearby.add')}</button></div></form></div>`);
+  modal.querySelector('[data-x="cancel"]').onclick = () => closeModal(key);
+  modal.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    const port = modal.querySelector('input').valueAsNumber;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+    closeModal(key);
+    add(port);
+  };
 }
 
 function foundBanner() {
@@ -696,8 +727,11 @@ function foundRow(f) {
 
 function peerRow(p) {
   const os = { macOS: 'Mac', windows: 'Windows', linux: 'Linux' }[p.os] || p.os;
-  const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-files="${p.files_only ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
-  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${p.files_only ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}</span></div>${act}</div>`;
+  const files = p.files_only;
+  const label = T(files && !p.ssh_port ? 'nearby.sshPort.add' : 'nearby.add');
+  const act = `<button class="btn sm primary" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
+  const hint = files ? p.ssh_port ? ` · SSH ${esc(String(p.ssh_port))}` : ` · ${T('nearby.sshPort.unknown')}` : '';
+  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
 }
 
 function renderNearby() {
@@ -2055,6 +2089,7 @@ function act(a, el) {
     case 'page': return go(el.dataset.page);
     case 'login-item-settings': return send('login_item_settings');
     case 'scan': return scan();
+    case 'add-tailnet-files': return addTailnetFiles({ dns: el.dataset.host, name: el.dataset.name, ssh_port: Number(el.dataset.port) });
     case 'add-found': {
       const os = el.dataset.os;
       const rdp = os === 'windows' && !el.dataset.itda;
