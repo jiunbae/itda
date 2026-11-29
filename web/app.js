@@ -1407,9 +1407,9 @@ function askDeleteAccount(id) {
 const KINDS = {
   mac: { kind: '', os: 'mac', label: 'Mac', get hint() { return T('kind.mac.hint'); }, hostPh: '192.168.0.10, mac-mini.local',
     get user() { return T('kind.mac.user'); }, get userPh() { return T('editor.user.ph.alex'); }, get userHint() { return T('kind.mac.userHint'); }, get pass() { return T('kind.mac.pass'); }, ssh: true },
-  windows: { kind: '', os: 'windows', label: 'Windows · Itda', get hint() { return T('kind.windows.hint'); }, hostPh: 'STUDY-PC.local, 192.168.0.40',
+  windows: { kind: '', os: 'windows', label: 'Windows · Itda', get hint() { return `${T('kind.windows.hint')} ${T('kind.windows.monitors')}`; }, hostPh: 'STUDY-PC.local, 192.168.0.40',
     user: null, get pass() { return T('kind.windows.pass'); }, get passHint() { return T('kind.windows.passHint'); }, ssh: false },
-  rdp: { kind: 'rdp', os: 'windows', get label() { return T('kind.rdp.label'); }, get hint() { return MAC ? T('kind.rdp.hint.mac') : T('kind.rdp.hint.pc'); }, hostPh: 'OFFICE-PC, 192.168.0.40',
+  rdp: { kind: 'rdp', os: 'windows', get label() { return T('kind.rdp.label'); }, get hint() { return `${MAC ? T('kind.rdp.hint.mac') : T('kind.rdp.hint.pc')} ${T('kind.rdp.monitors')}`; }, hostPh: 'OFFICE-PC, 192.168.0.40',
     get user() { return T('kind.rdp.user'); }, get userPh() { return T('kind.rdp.userPh'); }, get userHint() { return T('kind.rdp.userHint'); },
     get pass() { return T('kind.rdp.pass'); }, get passHint() { return T('kind.rdp.passHint'); }, ssh: false },
   linux: { kind: '', os: 'linux', get label() { return T('onboard.choice.linux'); }, get hint() { return T('kind.linux.hint'); }, hostPh: 'raspberrypi.local, 192.168.0.30:5901',

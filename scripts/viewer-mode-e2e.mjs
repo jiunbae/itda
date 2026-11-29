@@ -253,6 +253,31 @@ try{
  assert((await values())[0].includes('빠르게') && (await values())[1].includes('Retina'),'pending Retina conflated selected and active capture');
  await sendStatus(qualityReq,{quality:'native',quality_selected:'native',capture_width:2880,capture_height:1800});
  assert(!(await panel.innerText()).includes('모두 연결을 끊고'),'applied Retina still shows pending');
+ // Across reconnects "current vs next" comes only from the new connection's status: a reply
+ // to the old one can't fill it in, and a drop that reconnects starts from "checking".
+ const oldReq = qualityReq;
+ await panel.locator('[data-a=hp-quality]').click();
+ const viaChange = await p.evaluate(() => fixtureSessions);
+ await p.evaluate(()=>itdaHp({id:'studio',quality:false,ok:true}));
+ await p.waitForFunction(n => fixtureSessions === n + 1, viaChange);
+ await panel.locator('.hp-mode-name').filter({hasText:'고성능'}).waitFor();
+ await sendStatus(oldReq,{quality:'points',quality_selected:'native'});
+ assert(await panel.locator('dd').count() === 0,'a reply to the previous connection filled in current/next');
+ qualityReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
+ assert(qualityReq !== oldReq,'the reconnect reused the old status request');
+ await sendStatus(qualityReq,{quality:'native',quality_selected:'points',capture_width:2880,capture_height:1800});
+ assert((await values())[0].includes('Retina') && (await values())[1].includes('빠르게') && (await panel.innerText()).includes('모두 연결을 끊고'),'pending Fast after a reconnect');
+ const beforeDrop = await p.evaluate(() => fixtureSessions);
+ await p.evaluate(() => fixtureRfb.disconnect());
+ for (let i = 0; i < 4 && await p.evaluate(n => fixtureSessions === n, beforeDrop); i++) { await p.clock.runFor(2100); await p.waitForTimeout(20); }
+ assert(await p.evaluate(n => fixtureSessions === n + 1, beforeDrop),'the dropped connection did not reconnect');
+ await sendStatus(qualityReq,{quality:'points',quality_selected:'points'});
+ await info.click();
+ await panel.waitFor();
+ assert(await panel.locator('dd').count() === 0,'a dropped connection kept its old current/next');
+ const afterDrop = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
+ await sendStatus(afterDrop,{quality:'points',quality_selected:'points'});
+ assert((await values())[0].includes('빠르게') && (await values())[1].includes('빠르게') && !(await panel.innerText()).includes('모두 연결을 끊고'),'applied Fast after a drop still shows pending');
  await p.evaluate(() => I18N.setPref('en'));
  assert((await panel.innerText()).includes('Current capture') && (await panel.innerText()).includes('Selected for next capture'), 'English quality detail lost the two values');
  assert(errors.length===0,errors.join('\n'));

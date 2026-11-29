@@ -223,6 +223,7 @@ async function boot() {
 // The sign-in screen; `why` says why a session that was open needs the PIN again.
 function signIn(why = '') {
   S.gen++; // a late answer for an earlier connection must not show over this screen
+  endRecovery();
   close();
   closeEditor();
   status(null);
@@ -763,6 +764,7 @@ function open(h, rdpKey = '') {
     post(S.tries ? { ev: 'reconnected' } : { ev: 'connected', name, w: rfb._fbWidth || 0, h: rfb._fbHeight || 0 });
     S.ever = true;
     S.tries = 0;
+    S.recoverN = 0; S.recoverAway = false; clearTimeout(S.recoverTimer);
     thumbSoon(2500);
   });
   rfb.addEventListener('pointermotion', (e) => {
@@ -789,12 +791,10 @@ function open(h, rdpKey = '') {
       const say = () => code === 4020 && reason?.startsWith('srv.sshAuth')
         ? [T('viewer.err.4020.title'), srvText(reason)]
         : known ? known(h) : [T('viewer.err.lost.title'), srvText(reason) || T('viewer.err.lost.text')];
-      status('error', () => say()[0], () => say()[1], code);
-      if (known) return;
-      // The gateway refuses a WebSocket without a live session before it opens (no close code):
-      // ask, but don't wait long on a network that is gone.
-      const me = await Promise.race([api('/api/me').catch(() => ({})), new Promise((r) => setTimeout(() => r({}), 5000))]);
-      if (S.gen === gen && me.status === 401) expired();
+      if (known) return status('error', () => say()[0], () => say()[1], code);
+      // No reason given: the device dropped, or the computer running Itda went away (asleep,
+      // Itda quit, this phone on another network). Find out which, and keep trying.
+      recover(h, gen);
     }, 50);
   });
   rfb.addEventListener('clipboard', (e) => {
@@ -833,6 +833,61 @@ function lockedDrop(h, info) {
   open(h);
   return true;
 }
+
+// ---------------------------------------------------------------- recovery (browser)
+
+// Asks the gateway (5 s at most): 200 still signed in, 401 signed out, 0 unreachable.
+async function probeGateway() {
+  try {
+    const r = await Promise.race([
+      fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' }),
+      new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 5000)),
+    ]);
+    return r.status;
+  } catch { return 0; }
+}
+
+// A dropped connection in the browser: say what happened and what to do, and retry with a
+// growing wait (2, 4, 8 … 30 s) while the page is visible. The session cookie is kept:
+// when the computer is back and the session still valid, the screen reopens by itself; a
+// session that ended goes to sign-in (with the transport notice the sign-in page shows).
+async function recover(h, gen) {
+  if (S.gen !== gen || S.rfb) return;
+  clearTimeout(S.recoverTimer);
+  if (document.hidden) { S.recoverResume = () => recover(h, gen); return; }
+  const n = S.recoverN = (S.recoverN || 0) + 1;
+  // (Say so at once; the check below can take a few seconds on a network that is gone.)
+  if (n === 1) status('error', () => T('viewer.err.lost.title'), () => T('viewer.recover.checking'), 0);
+  const state = navigator.onLine === false ? 0 : await probeGateway();
+  if (S.gen !== gen || S.rfb) return;
+  if (state === 401) return expired();
+  // The computer answers again after it was away: reopen the screen now.
+  if (state === 200 && S.recoverAway) { S.recoverAway = false; return open(h); }
+  const away = state !== 200;
+  S.recoverAway = away;
+  const wait = Math.min(2 ** n, 30);
+  const offline = navigator.onLine === false;
+  status('error',
+    () => (offline ? T('viewer.recover.offline.title') : away ? T('viewer.recover.away.title') : T('viewer.status.dropped', { name: h.label })),
+    () => `${offline ? T('viewer.recover.offline.text') : away ? T('viewer.recover.away.text') : T('viewer.recover.dropped.text')} ${T('viewer.recover.retryIn', { count: wait })}`,
+    0);
+  S.recoverTimer = setTimeout(() => {
+    if (S.gen !== gen || S.rfb) return;
+    if (away) recover(h, gen); else open(h);
+  }, wait * 1000);
+}
+// Back on screen, or back online: try again now rather than after the wait.
+const recoverNow = () => {
+  if (document.hidden) return;
+  const resume = S.recoverResume;
+  S.recoverResume = null;
+  if (resume) { clearTimeout(S.recoverTimer); resume(); }
+};
+document.addEventListener('visibilitychange', recoverNow);
+window.addEventListener('online', () => {
+  if (S.status?.[0] === 'error' && S.recoverAway && S.host && !S.rfb) { const gen = S.gen; S.recoverN = 0; recover(S.host, gen); }
+  else recoverNow();
+});
 
 // App window: a first attempt that fails goes back to the home (which explains it); a drop
 // after that reconnects on its own, like the Windows viewer.
@@ -928,7 +983,13 @@ function close(notifyNative=true) {
   $('#sheet').hidden = true;
 }
 
+// Leaving the screen (or signing in again) ends its recovery: the next one starts afresh.
+function endRecovery() {
+  S.recoverN = 0; S.recoverAway = false; S.recoverResume = null; clearTimeout(S.recoverTimer);
+}
+
 function leave() {
+  endRecovery();
   S.gen++;
   close();
   status(null);

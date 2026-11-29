@@ -22,6 +22,7 @@ const json = (res, code, body) => { res.writeHead(code, { "Content-Type": "appli
 const body = (req) => new Promise((r) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => r(JSON.parse(b || "{}"))); });
 const server = http.createServer(async (req, res) => {
   const p = new URL(req.url, "http://x").pathname;
+  if (st.offline) return res.destroy(); // the computer running Itda is asleep or gone
   if (p === "/api/me" && st.holdMe) return st.held.push(res); // a network that doesn't answer
   if (p === "/api/me") return json(res, st.authed ? 200 : 401, {
     ok: st.authed, local: false, secure: req.headers["x-forwarded-proto"] === "https",
@@ -344,6 +345,27 @@ try {
   st.authed = false;
   await page.waitForSelector("#login:not([hidden])", { timeout: 10000 });
   assert(/다시 PIN을 넣어야/.test(await text("#loginNote")), "a signed-out browser is not told to sign in again");
+
+  // The computer running Itda goes to sleep while viewing: the phone says what happened and
+  // what to do, keeps trying, and reopens the screen once it's back, still signed in.
+  st.authed = true;
+  await page.reload();
+  await page.waitForSelector("#list:not([hidden])");
+  await page.evaluate(() => { window.closeCode = 1006; window.closeReason = ""; });
+  st.offline = true;
+  await page.locator(".host[data-id=mom] .open").tap();
+  await page.waitForFunction(() => /닿지 않습니다/.test(document.querySelector("#status h2")?.textContent || ""), null, { timeout: 15000 });
+  const away = await text("#status");
+  assert(/잠자기/.test(away) && /Itda가 종료/.test(away) && /다른 네트워크/.test(away) && /초 뒤 다시 시도/.test(away), `host-away message: ${away}`);
+  const opened = await page.evaluate(() => wsUrls.length);
+  st.offline = false;
+  await page.waitForFunction((n) => wsUrls.length > n, opened, { timeout: 20000 });
+  assert(await page.locator("#login").isHidden(), "coming back lost the signed-in session");
+  // It reopened; the fixture's socket drops again with the computer answering: a device drop.
+  await page.waitForFunction(() => /그 기기와의 연결이 끊겼습니다/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 15000 });
+  await page.evaluate(() => { window.closeCode = 4012; });
+  await page.locator("#status [data-a=list]").tap();
+  await page.waitForSelector("#list:not([hidden])");
 
   const fingerprint = "ab".repeat(32);
   st.hosts.push({ id: "rdp", label: "RDP fixture", host: "rdp.example", user: "alex", os: "windows", kind: "rdp", has_pw: true });
