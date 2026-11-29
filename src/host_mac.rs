@@ -160,20 +160,20 @@ pub fn request_permissions() -> (bool, bool) {
 /// screen unlocked with this user at it. (Locked, or another user at the screen, capture shows
 /// only the desktop picture; the viewer's Itda then uses Screen Sharing, which shows the lock
 /// screen.)
-pub(crate) fn ready() -> Result<(), String> {
-    check_intent(&USER_STOPPED)?;
-    capture_support().map_err(str::to_owned)?;
+pub(crate) fn ready() -> io::Result<()> {
+    check_intent(&USER_STOPPED).map_err(io::Error::other)?;
+    capture_support().map_err(io::Error::other)?;
     if !CGPreflightScreenCaptureAccess() {
-        return Err(format!("{}{}", tr!("mac.screenNotAllowed"), crate::rfb::SCREEN_RECORDING_DENIED_SUFFIX));
+        return Err(crate::rfb::kinded(io::ErrorKind::PermissionDenied, "hp_screen_denied", tr!("mac.screenNotAllowed")));
     }
     match screen_unavailable() {
         // Which account has the screen, so the person knows (often their own other account,
         // left signed in through fast user switching). Viewers match the words before it.
-        Some(why) if why == crate::hp_upgrade::OTHER_USER => Err(match console_user() {
+        Some(why) if why == crate::hp_upgrade::OTHER_USER => Err(io::Error::other(match console_user() {
             Some(name) => format!("{why} ({name})"),
-            None => why.into(),
-        }),
-        Some(why) => Err(why.into()),
+            None => why.to_string(),
+        })),
+        Some(why) => Err(io::Error::other(why)),
         None => Ok(()),
     }
 }

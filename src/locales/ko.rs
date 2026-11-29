@@ -19,7 +19,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("ssh.missing", "OpenSSH 클라이언트를 찾을 수 없습니다"),
     ("ssh.hostKeyCheckFailed", "SSH 서버 키를 확인할 수 없습니다."),
     ("ssh.hostKeyDeclined", "SSH 지문 승인이 취소됐습니다."),
-    ("ssh.hostKeyPending", "이 기기의 SSH 지문을 이미 확인하고 있습니다."),
+    ("ssh.hostKeyPending", "이 기기의 SSH 지문을 확인하고 있습니다. 잠시 후 다시 시도하세요."),
     ("ssh.unknownHostKey", "이 기기에 처음 SSH로 연결합니다. Itda 앱에서 지문을 확인한 뒤 다시 여세요."),
     ("ssh.hostKeyRevoked", "폐기된 SSH 호스트 키입니다."),
     ("ssh.hostKeyWriteFailed", "승인한 SSH 호스트 키를 저장할 수 없습니다."),

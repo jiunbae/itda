@@ -83,8 +83,10 @@ pub fn kinded(kind: io::ErrorKind, class: &'static str, msg: impl Into<String>) 
     io::Error::new(kind, Kinded(class, msg.into()))
 }
 
-/// Appended to the RFB refusal reason. Older viewers can still display the human-readable reason.
-pub(crate) const SCREEN_RECORDING_DENIED_SUFFIX: &str = "\nitda:screen-recording-denied";
+/// Itda's RFB 3.8 SecurityResult for Screen Recording refusal. Older Itda and noVNC
+/// clients already read a reason for every nonzero result, so they see only the message.
+pub(crate) const SCREEN_RECORDING_DENIED: u32 = 0x4954_4401;
+const LEGACY_SCREEN_RECORDING_SUFFIX: &str = "\nitda:screen-recording-denied";
 
 /// The server turned down the password itself (not a reason it gave, like a locked screen).
 pub fn auth_failed(e: &io::Error) -> bool {
@@ -163,10 +165,11 @@ pub fn classify(e: &io::Error) -> &'static str {
     }
 }
 
-fn security_refusal(reason: &str) -> io::Error {
+fn security_refusal(status: u32, reason: &str) -> io::Error {
     let reason = reason.trim();
-    if let Some(message) = reason.strip_suffix(SCREEN_RECORDING_DENIED_SUFFIX) {
-        return kinded(io::ErrorKind::PermissionDenied, "hp_screen_denied", message);
+    let legacy = reason.strip_suffix(LEGACY_SCREEN_RECORDING_SUFFIX);
+    if status == SCREEN_RECORDING_DENIED || legacy.is_some() {
+        return kinded(io::ErrorKind::PermissionDenied, "hp_screen_denied", legacy.unwrap_or(reason));
     }
     // A server that took the password but can't serve now can send a reason (e.g. screen locked).
     let lower = reason.to_ascii_lowercase();
@@ -267,9 +270,10 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
         t => return err(tr!("rfb.authType", kind = t)),
     }
     if sec != 1 || minor == 8 {
-        if rd_u32(&mut r)? != 0 {
+        let status = rd_u32(&mut r)?;
+        if status != 0 {
             let why = if minor == 8 { rd_reason(&mut r).unwrap_or_default() } else { String::new() };
-            return Err(security_refusal(&why));
+            return Err(security_refusal(status, &why));
         }
     }
 
@@ -510,12 +514,16 @@ mod tests {
     fn screen_recording_refusal_has_a_stable_kind() {
         use super::*;
         let message = "Screen Recording permission is needed";
-        let tagged = security_refusal(&format!("{message}{SCREEN_RECORDING_DENIED_SUFFIX}"));
-        assert_eq!(classify(&tagged), "hp_screen_denied");
-        assert_eq!(tagged.to_string(), message);
-        assert!(!auth_failed(&tagged));
-        assert_ne!(classify(&security_refusal(message)), "hp_screen_denied");
-        assert!(auth_failed(&security_refusal("Authentication failed")));
+        for denied in [
+            security_refusal(SCREEN_RECORDING_DENIED, message),
+            security_refusal(1, &format!("{message}{LEGACY_SCREEN_RECORDING_SUFFIX}")),
+        ] {
+            assert_eq!(classify(&denied), "hp_screen_denied");
+            assert_eq!(denied.to_string(), message);
+            assert!(!auth_failed(&denied));
+        }
+        assert_ne!(classify(&security_refusal(1, message)), "hp_screen_denied");
+        assert!(auth_failed(&security_refusal(1, "Authentication failed")));
     }
 
     #[test]

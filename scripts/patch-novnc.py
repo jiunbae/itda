@@ -3,6 +3,11 @@ from pathlib import Path
 import sys
 p=Path(sys.argv[1])/'package/core/rfb.js'
 s=p.read_text()
+# A previous Itda host appended a tag to the reason. Strip it before noVNC
+# dispatches the reason or writes it to the browser log.
+needle = '            reason = this._sock.rQshiftStr(strlen);'
+assert s.count(needle) == 1
+s = s.replace(needle, r'            reason = this._sock.rQshiftStr(strlen).replace(/\nitda:screen-recording-denied$/, "");', 1)
 a=s.index('        for (let i = 0; i < numberOfScreens; i += 1) {',s.index('    _handleExtendedDesktopSize()'))
 b=s.index('\n        /*',a)
 s=s[:a]+'''        const screens = [];

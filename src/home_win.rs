@@ -769,7 +769,7 @@ unsafe fn tray_menu(h: HWND) {
             if store::get_password(&id).is_none() && !home(|m| m.sessions.contains_key(&id)) {
                 show_home(); // the page asks for the password
             }
-            connect(&id, None, false);
+            connect(&id, None, false, send);
         }
         _ => {}
     }

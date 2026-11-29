@@ -19,7 +19,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("ssh.missing", "Can’t find the OpenSSH client"),
     ("ssh.hostKeyCheckFailed", "Could not verify the SSH server key."),
     ("ssh.hostKeyDeclined", "SSH fingerprint approval was cancelled."),
-    ("ssh.hostKeyPending", "An SSH fingerprint check is already in progress for this device."),
+    ("ssh.hostKeyPending", "Checking this device’s SSH fingerprint. Try again in a moment."),
     ("ssh.unknownHostKey", "First SSH connection to this device. Confirm its fingerprint in the Itda app, then open it again."),
     ("ssh.hostKeyRevoked", "The SSH host key has been revoked."),
     ("ssh.hostKeyWriteFailed", "Could not save the approved SSH host key."),

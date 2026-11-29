@@ -363,14 +363,7 @@ fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicB
     let _ = getrandom::getrandom(&mut challenge);
     c.write_all(&challenge)?;
     let resp: [u8; 16] = rd(&mut c)?;
-    let deny = |c: &mut TcpStream, why: &str| -> io::Result<()> {
-        c.write_all(&1u32.to_be_bytes())?;
-        if minor >= 8 {
-            c.write_all(&(why.len() as u32).to_be_bytes())?;
-            c.write_all(why.as_bytes())?;
-        }
-        Ok(())
-    };
+    let deny = |c: &mut TcpStream, why: &str| write_security_failure(c, minor, 1, why);
     let expected = vnc_response(&challenge, &cfg.password);
     if expected.iter().zip(resp).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
         crate::log!("share {peer}: wrong password");
@@ -389,7 +382,12 @@ fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicB
     // instead of sending black: the viewer's Itda falls back to the usual way in.
     if let Err(why) = platform::ready() {
         crate::log!("share {peer}: not ready: {why}");
-        return deny(&mut c, &why);
+        let status = if crate::rfb::classify(&why) == "hp_screen_denied" {
+            crate::rfb::SCREEN_RECORDING_DENIED
+        } else {
+            1
+        };
+        return write_security_failure(&mut c, minor, status, &why.to_string());
     }
     // Keep the capture alive before reporting authentication success. A failed Mac
     // capture must be a reason-bearing refusal, so the gateway can use Screen Sharing.
@@ -455,6 +453,15 @@ fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicB
     r
 }
 
+fn write_security_failure(out: &mut impl Write, minor: u32, status: u32, reason: &str) -> io::Result<()> {
+    if minor < 8 {
+        return out.write_all(&1u32.to_be_bytes());
+    }
+    out.write_all(&status.to_be_bytes())?;
+    out.write_all(&(reason.len() as u32).to_be_bytes())?;
+    out.write_all(reason.as_bytes())
+}
+
 /// Prepare an image before SecurityResult=success. Kept independent of native capture
 /// so the failure handshake can be tested without permissions, a desktop or input events.
 #[cfg(any(target_os = "macos", test))]
@@ -462,11 +469,7 @@ fn capture_before_auth<T>(out: &mut impl Write, minor: u32, create: impl FnOnce(
     match create() {
         Ok(c) => Ok(Some(c)),
         Err(why) => {
-            out.write_all(&1u32.to_be_bytes())?;
-            if minor >= 8 {
-                out.write_all(&(why.len() as u32).to_be_bytes())?;
-                out.write_all(why.as_bytes())?;
-            }
+            write_security_failure(out, minor, 1, &why)?;
             Ok(None)
         }
     }
@@ -1099,27 +1102,34 @@ mod tests {
     }
 
     #[test]
-    fn capture_refusal_reaches_rfb_client_as_a_reason() {
+    fn capture_refusals_reach_rfb_client_with_a_clean_reason() {
         use super::*;
+        use crate::rfb::SCREEN_RECORDING_DENIED;
         let reason = "화면 캡처를 시작하지 못했습니다";
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let worker = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            socket.write_all(b"RFB 003.008\n").unwrap();
-            assert_eq!(rd::<12>(&mut socket).unwrap(), *b"RFB 003.008\n");
-            socket.write_all(&[1, 2]).unwrap();
-            assert_eq!(rd::<1>(&mut socket).unwrap(), [2]);
-            let challenge = [7; 16];
-            socket.write_all(&challenge).unwrap();
-            assert_eq!(rd::<16>(&mut socket).unwrap(), vnc_response(&challenge, "fixture"));
-            assert!(capture_before_auth::<()>(&mut socket, 8, || Err(reason.into())).unwrap().is_none());
-        });
-        let error = crate::rfb::open(&addr, &crate::rfb::Creds { user: String::new(), pass: "fixture".into() }).err().expect("capture must refuse");
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(error.to_string(), reason);
-        worker.join().unwrap();
+        for status in [1, SCREEN_RECORDING_DENIED] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let worker = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                socket.write_all(b"RFB 003.008\n").unwrap();
+                assert_eq!(rd::<12>(&mut socket).unwrap(), *b"RFB 003.008\n");
+                socket.write_all(&[1, 2]).unwrap();
+                assert_eq!(rd::<1>(&mut socket).unwrap(), [2]);
+                let challenge = [7; 16];
+                socket.write_all(&challenge).unwrap();
+                assert_eq!(rd::<16>(&mut socket).unwrap(), vnc_response(&challenge, "fixture"));
+                write_security_failure(&mut socket, 8, status, reason).unwrap();
+            });
+            let error = crate::rfb::open(&addr, &crate::rfb::Creds { user: String::new(), pass: "fixture".into() }).err().expect("capture must refuse");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(error.to_string(), reason);
+            assert_eq!(crate::rfb::classify(&error) == "hp_screen_denied", status == SCREEN_RECORDING_DENIED);
+            worker.join().unwrap();
+        }
+        let mut old_wire = Vec::new();
+        write_security_failure(&mut old_wire, 7, SCREEN_RECORDING_DENIED, reason).unwrap();
+        assert_eq!(old_wire, 1u32.to_be_bytes(), "RFB 3.7 keeps the standard failure result");
     }
 
     /// Korean text survives the Extended Clipboard both ways (Provide is what noVNC parses),

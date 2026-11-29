@@ -956,7 +956,7 @@ fn on_ipc(v: Value) {
         "connect" => {
             let pass = v.get("password").and_then(Value::as_str).map(str::to_string);
             let save = v.get("save").and_then(Value::as_bool).unwrap_or(false);
-            connect(&id, pass, save);
+            connect(&id, pass, save, send);
         }
         "ssh_screen_answer" => answer_screen_key(&id, &s(&v, "token"), v["approved"] == true),
         #[cfg(target_os = "macos")]
@@ -1175,7 +1175,7 @@ fn on_ipc(v: Value) {
                     crate::tunnel::host_key_name(&host, if h.ssh.port == 0 { 22 } else { h.ssh.port })
                 });
                 crate::tunnel::forget_host_key(&name);
-                connect(&id, None, false);
+                connect(&id, None, false, send);
             }
         }
         "ssh_available" => send(json!({"type": "ssh_available", "ok": crate::tunnel::ssh_exe().is_some()})),
@@ -1545,17 +1545,17 @@ fn web_info() -> Value {
 
 // ---------------------------------------------------------------- sessions
 
-fn connect(id: &str, typed: Option<String>, save: bool) {
+fn connect(id: &str, typed: Option<String>, save: bool, emit: impl FnOnce(Value)) {
     if home(|m| m.sessions.contains_key(id)) {
         return focus_session(id);
     }
     if home(|m| m.ssh_checks.contains_key(id)) {
-        return;
+        return emit(json!({"type":"toast","text":tr!("ssh.hostKeyPending")}));
     }
     let Some(host) = home(|m| m.hosts.iter().find(|x| x.id == id).cloned()) else { return };
     // No screen there: opening it opens its files.
     if host.is_files() {
-        return send(json!({"type": "open_files", "id": id}));
+        return emit(json!({"type": "open_files", "id": id}));
     }
     let login = home(|m| store::resolve(&host, &m.accounts));
     #[cfg(windows)]
@@ -1565,15 +1565,15 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
                 home(|m| m.hosts.iter_mut().filter(|h| h.id == id).for_each(|h| h.last_used = store::now()));
                 save_hosts();
                 send_hosts();
-                send(json!({"type": "toast", "text": tr!("app.rdp.opened", name = host.label())}));
+                emit(json!({"type": "toast", "text": tr!("app.rdp.opened", name = host.label())}));
             }
-            Err(e) => send(json!({"type": "error", "id": id, "kind": "other", "msg": tr!("app.rdp.openFailed", error = e)})),
+            Err(e) => emit(json!({"type": "error", "id": id, "kind": "other", "msg": tr!("app.rdp.openFailed", error = e)})),
         };
     }
     let pass = match typed.clone().or_else(|| login.pass.clone()) {
         Some(p) => p,
         None => {
-            send(json!({"type": "need_password", "id": id}));
+            emit(json!({"type": "need_password", "id": id}));
             return;
         }
     };
@@ -1619,6 +1619,18 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
         let pending = SshStart { id: start.host.id.clone(), address: start.host.host.clone(), targets, operation: SshOperation::Screen(start) };
         check_ssh_keys(Box::new(pending), token, &cancelled, None);
     });
+}
+
+#[cfg(test)]
+#[test]
+fn connecting_during_an_ssh_check_shows_a_busy_notice() {
+    let id = "ssh-check-busy";
+    let (token, cancelled) = begin_ssh_check(id);
+    let mut notice = None;
+    connect(id, None, false, |msg| notice = Some(msg));
+    assert_eq!(notice, Some(json!({"type":"toast","text":tr!("ssh.hostKeyPending")})));
+    assert!(home(|m| m.ssh_checks.remove(id)).is_some_and(|entry| entry.token == token));
+    assert!(!cancelled.load(Relaxed));
 }
 
 fn begin_ssh_check(id: &str) -> (String, Arc<AtomicBool>) {
