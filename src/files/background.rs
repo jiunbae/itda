@@ -97,7 +97,7 @@ fn history_entry(event: &Value, request: &Value) -> Option<Value> {
             "to": request["to"].as_str().filter(|s| ["local", "remote"].contains(s)),
             "source": request["source"].as_str(), "destination": request["destination"].as_str(),
             "names": names.filter(|_| can_retry), "count": count, "move": request["move"] == true,
-            "policy": request["policy"].as_str().filter(|s| ["skip", "keep", "replace"].contains(s)),
+            "policy": request["policy"].as_str().filter(|s| ["skip", "keep", "replace", "compare"].contains(s)),
             "engine": request["engine"].as_str().filter(|s| ["auto", "sftp", "rsync"].contains(s)),
             "from_id": request["from_id"].as_str().filter(|s| !s.is_empty()),
         },
@@ -487,7 +487,7 @@ mod tests {
         let result = (|| {
             let request = summary(&json!({
                 "from":"remote","to":"local","source":"/in","destination":"/out",
-                "from_id":"source-device","move":true,"policy":"keep","engine":"sftp",
+                "from_id":"source-device","move":true,"policy":"compare","engine":"sftp",
                 "names":["done","partial"],"from_window":"private-window","from_clip":"private-clip","from_drag":"private-drag",
             }));
             let record = |job: &str, state: &str, ended_at: u64, request: Value| Record {
@@ -517,6 +517,7 @@ mod tests {
             assert_eq!(event["completed_names"], json!(["done"]));
             assert_eq!(event["partial"], json!({"name":"partial","dir":true}));
             assert_eq!(event["request"]["names"], json!(["done","partial"]));
+            assert_eq!(event["request"]["policy"], "compare");
             assert_eq!(event["request"]["from_id"], "source-device");
             assert_eq!(event["moving"], true);
             assert_eq!(event["source_closed"], true);

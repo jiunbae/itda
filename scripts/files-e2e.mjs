@@ -313,6 +313,42 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
   const known = fs.readFileSync(keyFile, "utf8");
   const stored = spawnSync("/usr/bin/ssh-keygen", ["-lf", keyFile], { encoding: "utf8" });
   assert(stored.status === 0 && stored.stdout.split(/\s+/)[1] === fingerprint("server"), "known_hosts did not record the approved key");
+  // Test the production rsync path in both this full suite and the CI smoke mode.
+  const compareName = "same-size-time.txt";
+  const compareFrom = path.join(local, compareName), compareTo = path.join(remote, compareName);
+  const timestamp = new Date("2026-01-01T00:00:00Z");
+  fs.writeFileSync(compareFrom, "source");
+  fs.writeFileSync(compareTo, "target");
+  for (const file of [compareFrom, compareTo]) fs.utimesSync(file, timestamp, timestamp);
+  await page.evaluate(() => {
+    const recv = itda.recv;
+    itda.recv = msg => {
+      if (msg.type === "files_job") (window.compareJobs ??= []).push(msg);
+      recv(msg);
+    };
+  });
+  async function rsyncComparison(policy, req) {
+    await page.evaluate(({ local, remote, compareName, policy, req }) =>
+      send("files", { op: "transfer", id: "files-fixture", window: ItdaFiles.windowToken,
+        from: "local", source: local, to: "remote", destination: remote, names: [compareName],
+        policy, engine: "rsync", req, move: false }),
+      { local, remote, compareName, policy, req });
+    const state = await page.waitForFunction(key =>
+      window.compareJobs?.find(m => m.req === key && ["completed", "failed", "cancelled"].includes(m.state)),
+      req, { timeout: 30000 });
+    const result = await state.jsonValue();
+    assert(result.state === "completed", result.error || `rsync ${policy} failed`);
+  }
+  await rsyncComparison("replace", "fast");
+  assert(fs.readFileSync(compareTo, "utf8") === "target", "Fast rsync did not skip equal metadata");
+  await rsyncComparison("compare", "checksum");
+  assert(hash(compareFrom) === hash(compareTo), "rsync checksum skipped changed contents");
+  const inode = fs.statSync(compareTo).ino;
+  await rsyncComparison("compare", "identical");
+  assert(fs.statSync(compareTo).ino === inode, "rsync wrote a replacement for identical contents");
+  fs.rmSync(compareFrom);
+  fs.rmSync(compareTo);
+  console.log("PASS: rsync compares contents on request and leaves identical destinations in place");
   await page.close();
 
   // Keep the trusted server identity, but authorize a different login key.
