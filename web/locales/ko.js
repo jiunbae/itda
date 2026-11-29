@@ -1329,7 +1329,7 @@ I18N.add('ko', {
   'files.engine.auto': '자동 · 가능한 경우 rsync 증분 전송',
   'files.engine.sftp': '일반 전송 · SFTP',
   'files.engine.rsync': '증분 전송 · 파일 바꾸기에서만 사용',
-  'files.engine.hint': '증분 전송은 이 컴퓨터와 원격 기기 사이의 복사에서 파일 바꾸기 옵션를 선택하고 양쪽에 rsync가 있을 때 사용할 수 있습니다. 자동은 그중 폴더와 8MiB 이상의 파일에만 rsync를 쓰고, 나머지와 rsync가 없는 기기에는 일반 전송을 씁니다. Windows 한글 이름 변환이 필요한 항목은 자동 또는 일반 전송을 사용하세요.',
+  'files.engine.hint': '증분 전송은 이 컴퓨터와 원격 기기 사이의 복사에서 파일 바꾸기 옵션을 선택하고 양쪽에 rsync가 있을 때 사용할 수 있습니다. 자동은 그중 폴더와 8MiB 이상의 파일에만 rsync를 쓰고, 나머지와 rsync가 없는 기기에는 일반 전송을 씁니다. Windows 한글 이름 변환이 필요한 항목은 자동 또는 일반 전송을 사용하세요.',
   'files.transfer.moveHint': '같은 파일시스템 안에서는 바로 이동하며, 장치 간 이동은 해시를 확인한 뒤 원본을 삭제합니다. 취소하거나 실패한 항목의 원본은 유지합니다.',
   'files.transfer.name': '파일 전송',
   'files.reopen.title.destination': '대상 기기의 연결이 닫혔습니다',
