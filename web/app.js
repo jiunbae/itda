@@ -553,11 +553,13 @@ function finishOnboarding() {
   }
 }
 
+const ACCOUNT_NAME_HELP_URL = 'https://support.apple.com/guide/mac-help/mh35548/mac';
+
 function showAccountNameHelp() {
   const m = openModal('account-name-help', `<div class="dialog small"><div class="body"><h2>${T('accountHelp.title')}</h2>
     <p class="lead">${T('accountHelp.lead')}</p>
     <ol><li>${T('accountHelp.step1')}</li><li>${T('accountHelp.step2')}</li><li>${T('accountHelp.step3')}</li></ol>
-    <p><a href="https://support.apple.com/guide/mac-help/mh35548/mac" data-ext>${T('accountHelp.appleLink')}</a></p>
+    <p><a href="${ACCOUNT_NAME_HELP_URL}" data-ext>${T('accountHelp.appleLink')}</a></p>
     </div><div class="foot"><button class="btn primary" data-x="close">${T('common.ok')}</button></div></div>`);
   m.querySelector('[data-x="close"]').onclick = () => closeModal('account-name-help');
 }
@@ -674,15 +676,19 @@ function renderNearby() {
   const emptyMessage = {
     finished: T('nearby.lan.none'),
     permission_denied: T(MAC ? 'nearby.lan.denied.mac' : 'nearby.lan.denied.pc'),
+    local_network_maybe: T('nearby.lan.localNetworkMaybe'),
     socket_error: T('nearby.lan.failed'),
   }[S.scanStatus] || T('nearby.lan.pending');
+  const showLocalNetwork = MAC && !S.scanning
+    && ['permission_denied', 'local_network_maybe', 'finished'].includes(S.scanStatus);
   const lan = fresh.length
     ? `<div class="found-list">${fresh.map(foundRow).join('')}</div>`
     : S.found.length
       ? `<p class="note-line">${T('nearby.lan.allInBook')}</p>`
       : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
+        ${showLocalNetwork && S.scanStatus === 'finished' ? `<p class="note-line">${T('nearby.lan.localNetwork')}</p>` : ''}
         <div class="nearby-actions">
-          ${MAC && !S.scanning && S.scanStatus === 'permission_denied' ? `<button class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
+          ${showLocalNetwork ? `<button class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
           <button class="btn sm" data-act="new">${T('nearby.address')}</button>
           <button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>
         </div></div>`;
@@ -1790,6 +1796,7 @@ function showMacSetupGuide() {
   const m = openModal('mac-setup-guide', `<div class="dialog"><div class="body">
     <h2>${T('nearby.macGuide.title')}</h2>
     <textarea class="input mac-setup-guide" rows="10" readonly aria-label="${T('nearby.macGuide.copy')}">${esc(guide)}</textarea>
+    <p class="note-line"><a href="${ACCOUNT_NAME_HELP_URL}" data-ext>${T('accountHelp.appleLink')}</a></p>
     <p class="note-line" role="status"></p>
     </div><div class="foot"><button class="btn" data-x="close">${T('common.close')}</button>
     <button class="btn primary" data-x="copy">${T('nearby.macGuide.copy')}</button></div></div>`);
@@ -1945,7 +1952,6 @@ function scan() {
   clearTimeout(scanTimer);
   scanTimer = setTimeout(() => {
     S.scanning = false;
-    S.scanStatus = null;
     render();
   }, 6000);
 }

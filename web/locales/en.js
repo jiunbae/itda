@@ -168,6 +168,8 @@ I18N.add('en', {
   'nearby.lan.allInBook': 'Every device found on your Wi-Fi is already in the address book.',
   'nearby.lan.searching': 'Searching…',
   'nearby.lan.none': 'No nearby devices answered before the search ended. Check that both devices are on the same network, then search again.',
+  'nearby.lan.localNetworkMaybe': 'This Mac could not reach the local network while searching. Local Network access for Itda may be off. Check it and search again.',
+  'nearby.lan.localNetwork': 'On macOS 15 or later, also check that Itda is allowed in Privacy & Security → Local Network on this Mac.',
   'nearby.lan.denied.mac': 'macOS denied network access during the search. On this Mac, check Privacy & Security → Local Network and allow Itda, then search again.',
   'nearby.lan.denied.pc': 'Windows denied network access during the search. Check whether your network or firewall allows local discovery, then search again.',
   'nearby.lan.failed': 'A network error stopped the search. Check your network connection and try again.',
@@ -178,7 +180,7 @@ I18N.add('en', {
   'nearby.macGuide.copy': 'Copy instructions',
   'nearby.macGuide.copied': 'Instructions copied.',
   'nearby.macGuide.manualCopy': 'The instructions are selected. Press {mod}+C to copy them.',
-  'nearby.macGuide.steps': 'Could you do this on your Mac so I can help?\n\n1. Open System Settings → General → Sharing. Turn on Screen Sharing. Click its ⓘ and check that your Mac account is allowed under “Allow access for.” If Remote Management is already in use, check your account’s access there.\n2. For Itda’s high-performance mode, turn on Remote Login in the same Sharing settings and allow the Mac account you’re signed in to.\n3. Open Terminal (search for it with Spotlight), type whoami and press Return. The result is your short account name.\n4. Send me that short name and the Local hostname (ending in .local) shown in Sharing. Keep your password private.',
+  'nearby.macGuide.steps': 'Could you do this on your Mac so I can help?\n\n1. Open System Settings → General → Sharing (macOS 12: System Preferences → Sharing). Turn on Screen Sharing and check in its settings that your Mac account is allowed under “Allow access for.” If Remote Management is already in use, check your account’s access there.\n2. For Itda’s high-performance mode, turn on Remote Login in the same Sharing settings and allow the Mac account you’re signed in to.\n3. In Finder, choose Go → Home (⇧⌘H). The name of that folder is your short account name. If Remote Login is on, you can also find it in the Sharing settings before the @ in the ssh command. Alternatively, type whoami in Terminal and press Return.\n4. Send me that short name and the Local hostname (ending in .local) shown in Sharing. Keep your password private.',
 
   'nearby.ts.install': 'With Tailscale, you can reach Macs away from home without setting up a VPN.',
   'nearby.ts.get': 'Get Tailscale',

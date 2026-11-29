@@ -119,6 +119,7 @@ fn set_multicast_if(s: &UdpSocket, ip: Ipv4Addr) -> io::Result<()> {
 pub enum ScanStatus {
     Finished,
     PermissionDenied,
+    LocalNetworkMaybe,
     SocketError,
 }
 
@@ -130,15 +131,20 @@ pub struct Browse {
 #[derive(Default)]
 struct ScanSockets {
     denied: bool,
+    local_network_maybe: bool,
 }
 
 impl ScanSockets {
     /// A timeout keeps the interface in play. A hard error removes it from this scan.
-    fn failed(&mut self, error: &io::Error) -> bool {
+    fn failed(&mut self, error: &io::Error, multicast_send: bool) -> bool {
         match error.kind() {
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => false,
             kind => {
                 self.denied |= kind == io::ErrorKind::PermissionDenied;
+                // Darwin may report EHOSTUNREACH for a denied Local Network request.
+                // A routing failure can produce the same error, so this is only a hint.
+                self.local_network_maybe |= cfg!(target_os = "macos") && multicast_send
+                    && kind == io::ErrorKind::HostUnreachable;
                 true
             }
         }
@@ -149,6 +155,8 @@ impl ScanSockets {
             ScanStatus::Finished
         } else if self.denied {
             ScanStatus::PermissionDenied
+        } else if self.local_network_maybe {
+            ScanStatus::LocalNetworkMaybe
         } else {
             ScanStatus::SocketError
         }
@@ -166,13 +174,18 @@ pub fn browse(wait: Duration) -> Browse {
                 let s = UdpSocket::bind((ip, 0))?;
                 set_multicast_if(&s, ip)?;
                 s.set_read_timeout(Some(Duration::from_millis(100)))?;
-                s.send_to(&q, "224.0.0.251:5353")?;
                 Ok(s)
             };
             match open() {
-                Ok(s) => Some(s),
+                Ok(s) => match s.send_to(&q, "224.0.0.251:5353") {
+                    Ok(_) => Some(s),
+                    Err(error) => {
+                        outcome.failed(&error, true);
+                        None
+                    }
+                },
                 Err(error) => {
-                    outcome.failed(&error);
+                    outcome.failed(&error, false);
                     None
                 }
             }
@@ -192,7 +205,7 @@ pub fn browse(wait: Duration) -> Browse {
                     recs.parse(&buf[..n], from);
                     true
                 }
-                Err(error) => !outcome.failed(&error),
+                Err(error) => !outcome.failed(&error, false),
             }
         });
     }
@@ -556,14 +569,30 @@ mod tests {
         use io::ErrorKind::*;
         let mut sockets = ScanSockets::default();
         for kind in [WouldBlock, TimedOut, Interrupted] {
-            assert!(!sockets.failed(&kind.into()));
+            assert!(!sockets.failed(&kind.into(), false));
             assert_eq!(sockets.status(true), ScanStatus::Finished);
         }
-        assert!(sockets.failed(&NetworkUnreachable.into()));
+        assert!(sockets.failed(&NetworkUnreachable.into(), false));
         assert_eq!(sockets.status(false), ScanStatus::SocketError);
-        assert!(sockets.failed(&PermissionDenied.into()));
+        assert!(sockets.failed(&PermissionDenied.into(), false));
         assert_eq!(sockets.status(false), ScanStatus::PermissionDenied);
         assert_eq!(sockets.status(true), ScanStatus::Finished, "another interface could listen");
+    }
+
+    #[test]
+    fn a_host_unreachable_send_only_suggests_local_network_permission_on_macos() {
+        #[cfg(target_os = "macos")]
+        let host = io::Error::from_raw_os_error(65); // Darwin EHOSTUNREACH.
+        #[cfg(not(target_os = "macos"))]
+        let host = io::Error::from(io::ErrorKind::HostUnreachable);
+        assert_eq!(host.kind(), io::ErrorKind::HostUnreachable);
+        let mut sockets = ScanSockets::default();
+        assert!(sockets.failed(&host, false));
+        assert_eq!(sockets.status(false), ScanStatus::SocketError);
+        assert!(sockets.failed(&host, true));
+        let expected = if cfg!(target_os = "macos") { ScanStatus::LocalNetworkMaybe } else { ScanStatus::SocketError };
+        assert_eq!(sockets.status(false), expected);
+        assert_eq!(sockets.status(true), ScanStatus::Finished);
     }
 
     #[test]
