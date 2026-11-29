@@ -627,6 +627,8 @@ fn nearby_json() -> serde_json::Value {
     let ts = std::thread::spawn(crate::tailscale::status);
     let mut out: Vec<serde_json::Value> = crate::mdns::browse(Duration::from_millis(1500))
         .found.into_iter()
+        // A browser opens screens: a device found only through SSH has none.
+        .filter(|f| !f.files_only)
         .map(|f| {
             let os = if f.os == "windows" { "windows" } else { "mac" };
             // A PC with Itda but sharing off can still be opened over Remote Desktop.

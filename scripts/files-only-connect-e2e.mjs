@@ -182,5 +182,17 @@ try{
     assert(shown[0]===host&&shown[1]===port,`${h.host} (${h.kind}) shows ${shown.join(' : ')}`);
     assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
   }
-  console.log('PASS: unsaved files-only password sent once, address port kept through the files form, IPv6 addresses whole');
+  // 4. The Files network page offers a NAS found only through SSH, as files-only on its port.
+  {
+    const p=await page([]);
+    await p.evaluate(()=>{itda.recv({type:'found',found:[{name:'Backup NAS',host:'nas.local:2222',hostname:'nas.local',ip:'192.168.0.70',port:0,os:'',itda:false,share:false,rdp:false,ssh_port:2222,files_only:true}],scan_status:'finished'});ItdaFiles.network();});
+    const card=p.locator('[data-found-list] .files-network-device',{hasText:'Backup NAS'});
+    await card.waitFor();
+    await card.locator('[data-found-device]').click();
+    await p.locator('#f-host').waitFor();
+    assert(await p.locator('.kind-seg [data-kind="files"]').getAttribute('class')==='on','Files page: SSH-only NAS not added as files-only');
+    assert(await p.locator('#f-host').inputValue()==='nas.local:2222','Files page: SSH port not prefilled');
+    assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
+  }
+  console.log('PASS: SSH-only NAS from the Files network page, unsaved files-only password sent once, address port kept through the files form, IPv6 addresses whole');
 }finally{await browser.close();server.close();}

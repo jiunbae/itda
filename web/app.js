@@ -666,6 +666,13 @@ function emptyBook() {
 // A device found on this Wi-Fi: what it is, how it would open, and what is missing.
 // Windows PCs announce themselves while Itda runs, even with sharing off.
 function foundRow(f) {
+  // Only SSH answered: a NAS or server, added as a files-only device on its advertised port.
+  // (The first connection still asks to confirm its key.)
+  if (f.files_only) {
+    const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
+    const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="linux" data-files="1">${I('E710')}${T('nearby.add')}</button>`;
+    return `<div class="found"><div class="ico">${osIcon({ os: 'linux' })}</div><div class="txt"><b>${esc(f.name)} <span class="pill mute">${T('kind.files.label')}</span></b><span>${esc(addr)} · SSH ${esc(String(f.ssh_port || 22))}</span></div>${act}</div>`;
+  }
   const win = f.os === 'windows';
   const rdp = win && !f.share && f.rdp;
   const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');

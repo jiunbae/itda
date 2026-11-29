@@ -1,7 +1,9 @@
 //! Bonjour (mDNS / DNS-SD) on the local network, both ways.
 //! - Browse: a one-shot query for `_rfb._tcp` (Screen Sharing on Macs, "Share this PC" in Itda,
-//!   other VNC servers) and `_itda._tcp` (any running Itda), sent from every local IPv4
-//!   interface. One entry per device, whatever it answered for.
+//!   other VNC servers), `_itda._tcp` (any running Itda) and `_sftp-ssh._tcp`/`_ssh._tcp`
+//!   (NAS boxes and servers with SSH), sent from every local IPv4 interface. One entry per
+//!   device, whatever it answered for. An advertisement is only a suggestion: the first SSH
+//!   connection still asks the person to confirm the server's key.
 //! - Register: this machine's own services, through the system's responder (Windows 10 1809+
 //!   DnsServiceRegister; macOS mDNSResponder).
 
@@ -31,11 +33,18 @@ pub struct Found {
     pub share: bool,
     /// Windows Remote Desktop is on (said by Itda on that PC).
     pub rdp: bool,
+    /// The SSH port it advertised (`_sftp-ssh._tcp` / `_ssh._tcp`), 0 when none.
+    pub ssh_port: u16,
+    /// Found only through SSH: no screen to share and no Itda, so it is offered as a
+    /// files-only device (`host` then carries the SSH port when it isn't 22).
+    pub files_only: bool,
 }
 
 const RFB: &str = "_rfb._tcp.local";
 const ITDA: &str = "_itda._tcp.local";
-const SERVICES: [&str; 2] = [RFB, ITDA];
+const SFTP: &str = "_sftp-ssh._tcp.local";
+const SSH: &str = "_ssh._tcp.local";
+const SERVICES: [&str; 4] = [RFB, ITDA, SFTP, SSH];
 
 fn query() -> Vec<u8> {
     let mut q = vec![0, 0, 0, 0, 0, SERVICES.len() as u8, 0, 0, 0, 0, 0, 0];
@@ -233,6 +242,7 @@ struct Dev {
     txt: HashMap<String, String>,
     share: bool,
     itda: bool,
+    ssh_port: u16,
 }
 
 impl Records {
@@ -308,8 +318,11 @@ impl Records {
                 d.share = true;
                 d.port = if port == 0 { 5900 } else { port };
                 d.name = name; // the Screen Sharing name is the one people know
-            } else {
+            } else if *svc == ITDA {
                 d.itda = true;
+            } else if d.ssh_port == 0 || *svc == SFTP {
+                // SFTP is what the files use; plain SSH stands in when that is all it says.
+                d.ssh_port = if port == 0 { 22 } else { port };
             }
             if d.hostname.is_empty() {
                 d.hostname = hostname;
@@ -327,10 +340,14 @@ impl Records {
                 #[cfg(not(windows))]
                 let resolvable = !d.hostname.is_empty();
                 let mut host = if resolvable { d.hostname.trim_end_matches('.').to_string() } else { d.ip.clone() };
+                let flag = |k: &str| d.txt.get(k).is_some_and(|v| v == "1");
+                // The same machine's screen or Itda wins: SSH alone makes a files-only device.
+                let files_only = d.ssh_port != 0 && !d.share && !d.itda && !flag("itda");
                 if d.share && d.port != 5900 {
                     host = format!("{host}:{}", d.port);
+                } else if files_only && d.ssh_port != 22 {
+                    host = format!("{host}:{}", d.ssh_port);
                 }
-                let flag = |k: &str| d.txt.get(k).is_some_and(|v| v == "1");
                 Found {
                     name: d.name,
                     host,
@@ -341,6 +358,8 @@ impl Records {
                     itda: d.itda || flag("itda"),
                     share: d.share,
                     rdp: flag("rdp"),
+                    ssh_port: d.ssh_port,
+                    files_only,
                 }
             })
             .collect()
@@ -672,5 +691,75 @@ mod tests {
         assert!(pc.itda && !pc.share && pc.rdp && pc.os == "windows" && pc.port == 0);
         let mac = f.iter().find(|d| d.ip == "192.168.0.55").unwrap();
         assert!(mac.itda && mac.share && mac.os == "mac" && mac.name == "Mac mini" && mac.port == 5900);
+    }
+
+    #[test]
+    fn a_device_found_only_through_ssh_is_files_only_with_its_port() {
+        let srv = |port: u16, target: &str| {
+            let mut v = vec![0, 0, 0, 0];
+            v.extend_from_slice(&port.to_be_bytes());
+            name(&mut v, target);
+            v
+        };
+        let ptr = |inst: &str| {
+            let mut v = Vec::new();
+            name(&mut v, inst);
+            v
+        };
+        // The query asks for all four services.
+        let q = query();
+        assert_eq!(q[5], 4);
+        for svc in [SFTP, SSH] {
+            let mut encoded = Vec::new();
+            name(&mut encoded, svc);
+            encoded.pop();
+            assert!(q.windows(encoded.len()).any(|w| w == encoded.as_slice()), "{svc} not asked");
+        }
+        let mut r = Records::default();
+        // A NAS: SFTP on 2222 and plain SSH on the same port.
+        r.parse(&response(|p| {
+            rr(p, SFTP, 12, &ptr("Backup NAS._sftp-ssh._tcp.local"));
+            rr(p, "Backup NAS._sftp-ssh._tcp.local", 33, &srv(2222, "nas.local"));
+            rr(p, SSH, 12, &ptr("Backup NAS._ssh._tcp.local"));
+            rr(p, "Backup NAS._ssh._tcp.local", 33, &srv(2222, "nas.local"));
+            rr(p, "nas.local", 1, &[192, 168, 0, 70]);
+            5
+        }), "192.168.0.70:5353".parse().unwrap());
+        // A Linux box with SSH on the usual port.
+        r.parse(&response(|p| {
+            rr(p, SSH, 12, &ptr("pi._ssh._tcp.local"));
+            rr(p, "pi._ssh._tcp.local", 33, &srv(22, "pi.local"));
+            rr(p, "pi.local", 1, &[192, 168, 0, 71]);
+            3
+        }), "192.168.0.71:5353".parse().unwrap());
+        // A Mac with Remote Login and Screen Sharing: one screen device, not a files-only one.
+        r.parse(&response(|p| {
+            rr(p, SSH, 12, &ptr("Studio._ssh._tcp.local"));
+            rr(p, "Studio._ssh._tcp.local", 33, &srv(22, "studio.local"));
+            rr(p, RFB, 12, &ptr("Studio._rfb._tcp.local"));
+            rr(p, "Studio._rfb._tcp.local", 33, &srv(5900, "studio.local"));
+            rr(p, "studio.local", 1, &[192, 168, 0, 72]);
+            5
+        }), "192.168.0.72:5353".parse().unwrap());
+        // A PC running Itda that also has SSH: Itda wins.
+        r.parse(&response(|p| {
+            rr(p, ITDA, 12, &ptr("Desk._itda._tcp.local"));
+            rr(p, "Desk._itda._tcp.local", 33, &srv(8780, "desk.local"));
+            rr(p, SFTP, 12, &ptr("Desk._sftp-ssh._tcp.local"));
+            rr(p, "Desk._sftp-ssh._tcp.local", 33, &srv(22, "desk.local"));
+            rr(p, "desk.local", 1, &[192, 168, 0, 73]);
+            5
+        }), "192.168.0.73:5353".parse().unwrap());
+        let f = r.found();
+        assert_eq!(f.len(), 4, "{f:?}");
+        let by = |ip: &str| f.iter().find(|d| d.ip == ip).unwrap();
+        let nas = by("192.168.0.70");
+        assert!(nas.files_only && nas.ssh_port == 2222 && nas.host == "nas.local:2222" && nas.name == "Backup NAS" && !nas.share);
+        let pi = by("192.168.0.71");
+        assert!(pi.files_only && pi.ssh_port == 22 && pi.host == "pi.local");
+        let studio = by("192.168.0.72");
+        assert!(!studio.files_only && studio.share && studio.ssh_port == 22 && studio.host == "studio.local" && studio.name == "Studio");
+        let desk = by("192.168.0.73");
+        assert!(!desk.files_only && desk.itda && desk.host == "desk.local");
     }
 }

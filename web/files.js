@@ -503,7 +503,7 @@
       matches(`${label(h)} ${h.host}`),
     );
     const found = S.found.filter(
-      (f) => f.itda && !inBook(f) && matches(`${f.name} ${f.host}`),
+      (f) => (f.itda || f.files_only) && !inBook(f) && matches(`${f.name} ${f.host}`),
     );
     const peers = tailPeers().filter(
       (p) => !peerInBook(p) && matches(`${p.name} ${p.dns} ${p.ip}`),
@@ -596,7 +596,7 @@
           openEdit({
             host: f.dns || f.host || f.ip,
             name: f.name,
-            os: f.os || "mac",
+            os: f.files_only ? "linux" : f.os || "mac",
             kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "",
           });
         }),
@@ -683,7 +683,7 @@
     if (found) {
       const data = networkData(S.query);
       const f = (found.dataset.foundKind === "peer" ? data.peers : data.found)[Number(found.dataset.foundDevice)];
-      if (f) openEdit({ host: f.dns || f.host || f.ip, name: f.name, os: f.os || "mac", kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "" });
+      if (f) openEdit({ host: f.dns || f.host || f.ip, name: f.name, os: f.files_only ? "linux" : f.os || "mac", kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "" });
     }
   }
   function browserSearch() {
