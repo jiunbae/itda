@@ -760,11 +760,11 @@ function open(h, rdpKey = '') {
         watchUnlock(context);
       }
     }).catch(() => {});
+    endRecovery(); // a working connection: the next drop starts from a 2 s wait
     if (!APP) return toast(T('viewer.toast.connected', { name: h.label }));
     post(S.tries ? { ev: 'reconnected' } : { ev: 'connected', name, w: rfb._fbWidth || 0, h: rfb._fbHeight || 0 });
     S.ever = true;
     S.tries = 0;
-    S.recoverN = 0; S.recoverAway = false; clearTimeout(S.recoverTimer);
     thumbSoon(2500);
   });
   rfb.addEventListener('pointermotion', (e) => {
@@ -836,57 +836,75 @@ function lockedDrop(h, info) {
 
 // ---------------------------------------------------------------- recovery (browser)
 
-// Asks the gateway (5 s at most): 200 still signed in, 401 signed out, 0 unreachable.
-async function probeGateway() {
-  try {
-    const r = await Promise.race([
-      fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' }),
-      new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 5000)),
-    ]);
-    return r.status;
-  } catch { return 0; }
+// One owner for a dropped browser connection's recovery: at most one gateway check (a
+// cancellable request) and one timer at a time. The attempt count grows the wait (2, 4,
+// 8 … 30 s) across reconnects of the same screen; a successful connection, leaving the
+// screen or signing in again ends it.
+const rec = { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false };
+function endRecovery() {
+  clearTimeout(rec.timer);
+  rec.ctl?.abort();
+  Object.assign(rec, { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false });
 }
 
-// A dropped connection in the browser: say what happened and what to do, and retry with a
-// growing wait (2, 4, 8 … 30 s) while the page is visible. The session cookie is kept:
-// when the computer is back and the session still valid, the screen reopens by itself; a
-// session that ended goes to sign-in (with the transport notice the sign-in page shows).
-async function recover(h, gen) {
-  if (S.gen !== gen || S.rfb) return;
-  clearTimeout(S.recoverTimer);
-  if (document.hidden) { S.recoverResume = () => recover(h, gen); return; }
-  const n = S.recoverN = (S.recoverN || 0) + 1;
+// A drop with no reason: find out what happened, say what to do, and keep trying while the
+// page is visible. The session cookie is kept: when the computer is back and the session
+// still valid the screen reopens by itself; a session that ended goes to sign-in (with the
+// transport notice the sign-in page shows), and nothing more is asked after that.
+function recover(h, gen) {
+  if (rec.h?.id !== h.id) Object.assign(rec, { n: 0, away: false });
+  Object.assign(rec, { h, gen });
+  recoverStep();
+}
+
+async function recoverStep() {
+  const { h, gen } = rec;
+  if (!h || S.gen !== gen || S.rfb || rec.ctl) return;
+  clearTimeout(rec.timer); rec.timer = 0;
+  if (document.hidden) { rec.paused = true; return; }
+  rec.paused = false;
+  const n = ++rec.n;
   // (Say so at once; the check below can take a few seconds on a network that is gone.)
   if (n === 1) status('error', () => T('viewer.err.lost.title'), () => T('viewer.recover.checking'), 0);
-  const state = navigator.onLine === false ? 0 : await probeGateway();
-  if (S.gen !== gen || S.rfb) return;
-  if (state === 401) return expired();
+  let state = 'offline';
+  if (navigator.onLine !== false) {
+    const ctl = rec.ctl = new AbortController();
+    const timeout = setTimeout(() => ctl.abort(), 5000);
+    try {
+      state = (await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal })).status;
+    } catch { state = 0; }
+    clearTimeout(timeout);
+    if (rec.ctl !== ctl) return; // ended or replaced meanwhile
+    rec.ctl = null;
+  }
+  if (rec.h !== h || S.gen !== gen || S.rfb) return;
+  if (state === 401) { endRecovery(); return expired(); }
   // The computer answers again after it was away: reopen the screen now.
-  if (state === 200 && S.recoverAway) { S.recoverAway = false; return open(h); }
-  const away = state !== 200;
-  S.recoverAway = away;
+  if (state === 200 && rec.away) { rec.away = false; return open(h); }
+  rec.away = state !== 200;
   const wait = Math.min(2 ** n, 30);
-  const offline = navigator.onLine === false;
-  status('error',
-    () => (offline ? T('viewer.recover.offline.title') : away ? T('viewer.recover.away.title') : T('viewer.status.dropped', { name: h.label })),
-    () => `${offline ? T('viewer.recover.offline.text') : away ? T('viewer.recover.away.text') : T('viewer.recover.dropped.text')} ${T('viewer.recover.retryIn', { count: wait })}`,
-    0);
-  S.recoverTimer = setTimeout(() => {
-    if (S.gen !== gen || S.rfb) return;
-    if (away) recover(h, gen); else open(h);
+  const [title, text] = state === 'offline' ? [T('viewer.recover.offline.title'), T('viewer.recover.offline.text')]
+    : state === 0 ? [T('viewer.recover.away.title'), T('viewer.recover.away.text')]
+      : state !== 200 ? [T('viewer.recover.error.title'), T('viewer.recover.error.text', { code: state })]
+        : [T('viewer.status.dropped', { name: h.label }), T('viewer.recover.dropped.text')];
+  status('error', title, `${text} ${T('viewer.recover.retryIn', { count: wait })}`, 0);
+  rec.timer = setTimeout(() => {
+    rec.timer = 0;
+    if (rec.h !== h || S.gen !== gen || S.rfb) return;
+    if (document.hidden) { rec.paused = true; return; }
+    if (rec.away) recoverStep(); else open(h);
   }, wait * 1000);
 }
-// Back on screen, or back online: try again now rather than after the wait.
-const recoverNow = () => {
-  if (document.hidden) return;
-  const resume = S.recoverResume;
-  S.recoverResume = null;
-  if (resume) { clearTimeout(S.recoverTimer); resume(); }
-};
-document.addEventListener('visibilitychange', recoverNow);
+
+// Hidden: the waiting stops. Visible again: one try at once.
+document.addEventListener('visibilitychange', () => {
+  if (!rec.h) return;
+  if (document.hidden) { clearTimeout(rec.timer); rec.timer = 0; rec.paused = true; return; }
+  if (rec.paused && !rec.ctl) recoverStep();
+});
+// Back online: one try at once (a check already running isn't doubled).
 window.addEventListener('online', () => {
-  if (S.status?.[0] === 'error' && S.recoverAway && S.host && !S.rfb) { const gen = S.gen; S.recoverN = 0; recover(S.host, gen); }
-  else recoverNow();
+  if (rec.h && !rec.ctl && !S.rfb && !document.hidden) recoverStep();
 });
 
 // App window: a first attempt that fails goes back to the home (which explains it); a drop
@@ -981,11 +999,6 @@ function close(notifyNative=true) {
   if (S.rfb) { const r = S.rfb; S.rfb = null; try { r.disconnect(); } catch (_) {} }
   S.mods.clear();
   $('#sheet').hidden = true;
-}
-
-// Leaving the screen (or signing in again) ends its recovery: the next one starts afresh.
-function endRecovery() {
-  S.recoverN = 0; S.recoverAway = false; S.recoverResume = null; clearTimeout(S.recoverTimer);
 }
 
 function leave() {

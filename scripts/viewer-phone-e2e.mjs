@@ -22,6 +22,7 @@ const json = (res, code, body) => { res.writeHead(code, { "Content-Type": "appli
 const body = (req) => new Promise((r) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => r(JSON.parse(b || "{}"))); });
 const server = http.createServer(async (req, res) => {
   const p = new URL(req.url, "http://x").pathname;
+  if (p === "/api/me") st.me = (st.me || 0) + 1;
   if (st.offline) return res.destroy(); // the computer running Itda is asleep or gone
   if (p === "/api/me" && st.holdMe) return st.held.push(res); // a network that doesn't answer
   if (p === "/api/me") return json(res, st.authed ? 200 : 401, {
@@ -72,7 +73,7 @@ try {
       constructor(u) {
         super(); window.wsUrls.push(u); this.url = u; this.readyState = 0; this.binaryType = "arraybuffer"; this.protocol = "binary";
         this.onopen = this.onclose = this.onerror = this.onmessage = null;
-        setTimeout(() => { this.readyState = 3; const e = new CloseEvent("close", { code: window.closeCode, reason: window.closeReason || "" }); this.onclose?.(e); this.dispatchEvent(e); }, 150);
+        setTimeout(() => { this.readyState = 3; const e = new CloseEvent("close", { code: window.closeCode, reason: window.closeReason || "" }); this.onclose?.(e); this.dispatchEvent(e); }, window.closeDelay || 150);
       }
       send() {} close() {}
     };
@@ -268,7 +269,8 @@ try {
     const answered = page.waitForResponse((r) => r.url().endsWith("/api/me"));
     st.holdMe = false;
     for (const res of st.held.splice(0)) json(res, code, { ok: code === 200 });
-    await answered;
+    // (Leaving the screen cancels its check, so the browser may never take this answer.)
+    await Promise.race([answered, page.waitForTimeout(500)]);
     await page.waitForTimeout(100); // the viewer's handling of that answer
   };
   st.holdMe = true;
@@ -363,6 +365,50 @@ try {
   assert(await page.locator("#login").isHidden(), "coming back lost the signed-in session");
   // It reopened; the fixture's socket drops again with the computer answering: a device drop.
   await page.waitForFunction(() => /그 기기와의 연결이 끊겼습니다/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 15000 });
+  // One recovery owner. Repeated "online" events while a check is running don't add one.
+  st.holdMe = true;
+  const heldBefore = st.held.length;
+  await page.evaluate(() => { dispatchEvent(new Event("online")); dispatchEvent(new Event("online")); dispatchEvent(new Event("online")); });
+  await page.waitForTimeout(300);
+  assert(st.held.length - heldBefore === 1, `online events stacked checks: ${st.held.length - heldBefore}`);
+  st.holdMe = false;
+  for (const res of st.held.splice(0)) json(res, 200, { ok: true });
+  await page.waitForTimeout(300); // that check's answer handled: a wait is scheduled
+  // Hidden: nothing more happens. Visible again: exactly one check.
+  await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); document.dispatchEvent(new Event("visibilitychange")); });
+  const [hiddenMe, hiddenWs] = [st.me, await page.evaluate(() => wsUrls.length)];
+  await page.waitForTimeout(5000);
+  assert(st.me === hiddenMe && await page.evaluate(() => wsUrls.length) === hiddenWs, "a hidden page kept checking or reconnecting");
+  await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => false }); document.dispatchEvent(new Event("visibilitychange")); document.dispatchEvent(new Event("visibilitychange")); });
+  await page.waitForTimeout(600);
+  assert(st.me === hiddenMe + 1, `becoming visible did not check exactly once: ${st.me - hiddenMe}`);
+  // Signed out meanwhile: sign-in, and no more requests after that.
+  st.authed = false;
+  await page.waitForSelector("#login:not([hidden])", { timeout: 45000 });
+  const [afterMe, afterWs] = [st.me, await page.evaluate(() => wsUrls.length)];
+  await page.waitForTimeout(5000);
+  assert(st.me === afterMe && await page.evaluate(() => wsUrls.length) === afterWs, "requests went on after a 401");
+  st.authed = true;
+  await page.fill("#pin", "123456");
+  await page.locator("#loginForm button").tap();
+  await page.waitForSelector("#list:not([hidden])");
+  // A working connection resets the wait: after two drops (2 s, then 4 s) the screen connects
+  // for real; the drop after that waits 2 s again.
+  await page.evaluate(() => { window.closeCode = 1006; window.closeDelay = 0; });
+  await page.locator(".host[data-id=mom] .open").tap();
+  await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
+  await page.waitForFunction(() => /4초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
+  // (The viewer's noVNC instance is told it connected, as a working session would be.)
+  await page.evaluate(() => {
+    window.closeDelay = 2500;
+    const Base = window.RFB;
+    window.RFB = class extends Base { constructor(...a) { super(...a); window.lastRfb = this; } };
+  });
+  await page.waitForFunction(() => window.lastRfb, null, { timeout: 15000 });
+  await page.evaluate(() => window.lastRfb.dispatchEvent(new Event("connect")));
+  await page.waitForFunction(() => /연결했습니다/.test(document.querySelector("#toast")?.textContent || ""), null, { timeout: 5000 });
+  await page.evaluate(() => { window.closeDelay = 0; });
+  await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
   await page.evaluate(() => { window.closeCode = 4012; });
   await page.locator("#status [data-a=list]").tap();
   await page.waitForSelector("#list:not([hidden])");
