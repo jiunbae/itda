@@ -101,6 +101,7 @@ pub struct Sftp {
     output: ChildStdout,
     next: u32,
     diagnostics: Arc<Mutex<String>>,
+    stderr_done: std::sync::mpsc::Receiver<()>,
     /// Requests whose reply is read and dropped when it arrives (a folder's CLOSE): nothing
     /// waits a round trip for it.
     deferred: std::collections::VecDeque<u32>,
@@ -177,7 +178,8 @@ impl Sftp {
     pub fn connect(cfg: &SshCfg, control: &Control) -> io::Result<Self> {
         let mut cmd = crate::tunnel::ssh_command(cfg)?;
         cmd.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
-        cmd.arg("-s")
+        // Keep OpenSSH's key-offer evidence in the bounded stderr buffer.
+        cmd.args(["-v", "-s"])
             .arg(crate::tunnel::ssh_target(cfg)?)
             .arg("sftp");
         let child = cmd
@@ -192,6 +194,7 @@ impl Sftp {
         let input = child.stdin.take().ok_or_else(|| err(tr!("fx.sftp.noInput")))?;
         let output = child.stdout.take().ok_or_else(|| err(tr!("fx.sftp.noOutput")))?;
         let diagnostics = Arc::new(Mutex::new(String::new()));
+        let (done, stderr_done) = std::sync::mpsc::channel();
         if let Some(pipe) = child.stderr.take() {
             let log = diagnostics.clone();
             std::thread::spawn(move || {
@@ -208,6 +211,7 @@ impl Sftp {
                         log.drain(..at);
                     }
                 }
+                let _ = done.send(());
             });
         }
         let child = Arc::new(Mutex::new(child));
@@ -218,9 +222,10 @@ impl Sftp {
             output,
             next: 0,
             diagnostics,
+            stderr_done,
             deferred: Default::default(),
         };
-        s.write_packet(&[1, 0, 0, 0, 3])?;
+        s.write_packet(&[1, 0, 0, 0, 3]).map_err(|_| s.transport_error())?;
         let p = s.packet()?;
         if p.t != 2 || p.id != 3 {
             return Err(err(tr!("fx.sftp.v3")));
@@ -249,14 +254,7 @@ impl Sftp {
     }
     fn raw_packet(&mut self) -> io::Result<Packet> {
         let mut len = [0; 4];
-        self.output.read_exact(&mut len).map_err(|_| {
-            let log = self.diagnostics.lock().unwrap();
-            if log.is_empty() {
-                err(tr!("fx.sftp.lost"))
-            } else {
-                crate::tunnel::classify(&log)
-            }
-        })?;
+        self.output.read_exact(&mut len).map_err(|_| self.transport_error())?;
         let n = u32::from_be_bytes(len) as usize;
         if !(5..=MAX_PACKET).contains(&n) {
             return Err(err(tr!("fx.sftp.badSize")));
@@ -269,6 +267,17 @@ impl Sftp {
             b: b[5..].to_vec(),
             at: 0,
         })
+    }
+    fn transport_error(&self) -> io::Error {
+        // stdout can close before the stderr reader sees OpenSSH's final diagnosis.
+        // Bound the wait in case a subprocess closes stdout without exiting.
+        let _ = self.stderr_done.recv_timeout(std::time::Duration::from_millis(250));
+        let log = self.diagnostics.lock().unwrap();
+        if log.is_empty() {
+            err(tr!("fx.sftp.lost"))
+        } else {
+            crate::tunnel::classify(&log)
+        }
     }
     fn send(&mut self, t: u8, b: &[u8]) -> io::Result<u32> {
         self.next = self.next.wrapping_add(1);
@@ -705,6 +714,21 @@ while True:
     if t == 3: send(102, id, struct.pack(">I", 1) + b"h")
     elif t == 5: send(reply[0], id, reply[1:])
 "#;
+    #[test]
+    fn handshake_eof_waits_for_the_final_ssh_diagnostic() {
+        let script = r#"
+import os, sys, time
+sys.stdin.buffer.read(9)
+os.close(1)
+time.sleep(0.05)
+sys.stderr.write("user@host: Permission denied (publickey).\n")
+"#;
+        let Ok(child) = std::process::Command::new("python3").args(["-c", script])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else { return };
+        let error = Sftp::start(child, &Control::default()).err().expect("SFTP handshake refused");
+        assert_eq!(crate::rfb::classify(&error), "ssh_auth_publickey");
+    }
+
     #[test]
     fn download_failure_never_waits_on_close() {
         // type byte + body: a proper refusal, a STATUS with only its code, an empty DATA, a

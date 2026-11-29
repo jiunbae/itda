@@ -64,13 +64,15 @@ try {
     ]);
     if (r.status) throw new Error(r.stderr.toString());
   }
+  const authorized = path.join(root, "authorized_keys");
+  fs.copyFileSync(path.join(root, "client.pub"), authorized);
   async function startServer(key) {
     if (server && server.exitCode === null && server.signalCode === null) {
       server.kill("SIGTERM");
       await new Promise(resolve => server.once("exit", resolve));
     }
     const config = path.join(root, "sshd_config");
-    fs.writeFileSync(config, `Port ${sshPort}\nListenAddress 127.0.0.1\nHostKey ${root}/${key}\nAuthorizedKeysFile ${root}/client.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPidFile ${root}/sshd.pid\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n`);
+    fs.writeFileSync(config, `Port ${sshPort}\nListenAddress 127.0.0.1\nHostKey ${root}/${key}\nAuthorizedKeysFile ${authorized}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPidFile ${root}/sshd.pid\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n`);
     server = spawn("/usr/sbin/sshd", ["-D", "-e", "-f", config], { stdio: ["ignore", "ignore", "pipe"] });
     children.push(server);
     let diagnostics = "";
@@ -264,6 +266,24 @@ try {
   const stored = spawnSync("/usr/bin/ssh-keygen", ["-lf", keyFile], { encoding: "utf8" });
   assert(stored.status === 0 && stored.stdout.split(/\s+/)[1] === fingerprint("server"), "known_hosts did not record the approved key");
   await page.close();
+
+  // Keep the trusted server identity, but authorize a different login key.
+  const goodKey = fs.readFileSync(authorized);
+  fs.copyFileSync(path.join(root, "replacement.pub"), authorized);
+  try {
+    const rejected = await browser.newPage();
+    await rejected.goto(`http://127.0.0.1:${appPort}/`);
+    await rejected.locator('.card[data-id="files-fixture"]').waitFor();
+    await askForFiles(rejected);
+    const hint = rejected.locator(".files-dialog-error").filter({ hasText: /\S/ });
+    await hint.waitFor();
+    const message = await hint.textContent();
+    assert(!message.includes(root), "SSH hint exposed the private-key path");
+    assert(message.includes("SSH 서버가 제시한 키를 거부했습니다"), `Unexpected SSH hint: ${message}`);
+    await rejected.close();
+  } finally {
+    fs.writeFileSync(authorized, goodKey);
+  }
 
   serverLog = await startServer("replacement");
   const changed = await browser.newPage();
