@@ -64,13 +64,15 @@ try {
     ]);
     if (r.status) throw new Error(r.stderr.toString());
   }
+  const authorized = path.join(root, "authorized_keys");
+  fs.copyFileSync(path.join(root, "client.pub"), authorized);
   async function startServer(key) {
     if (server && server.exitCode === null && server.signalCode === null) {
       server.kill("SIGTERM");
       await new Promise(resolve => server.once("exit", resolve));
     }
     const config = path.join(root, "sshd_config");
-    fs.writeFileSync(config, `Port ${sshPort}\nListenAddress 127.0.0.1\nHostKey ${root}/${key}\nAuthorizedKeysFile ${root}/client.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPidFile ${root}/sshd.pid\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n`);
+    fs.writeFileSync(config, `Port ${sshPort}\nListenAddress 127.0.0.1\nHostKey ${root}/${key}\nAuthorizedKeysFile ${authorized}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPidFile ${root}/sshd.pid\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n`);
     server = spawn("/usr/sbin/sshd", ["-D", "-e", "-f", config], { stdio: ["ignore", "ignore", "pipe"] });
     children.push(server);
     let diagnostics = "";
@@ -279,7 +281,6 @@ try {
   await changed.close();
   // Keep the trusted server identity, but authorize a different login key.
   serverLog = await startServer("server");
-  const authorized = path.join(root, "client.pub");
   const goodKey = fs.readFileSync(authorized);
   fs.copyFileSync(path.join(root, "replacement.pub"), authorized);
   try {

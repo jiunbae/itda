@@ -715,6 +715,21 @@ while True:
     elif t == 5: send(reply[0], id, reply[1:])
 "#;
     #[test]
+    fn handshake_eof_waits_for_the_final_ssh_diagnostic() {
+        let script = r#"
+import os, sys, time
+sys.stdin.buffer.read(9)
+os.close(1)
+time.sleep(0.05)
+sys.stderr.write("user@host: Permission denied (publickey).\n")
+"#;
+        let Ok(child) = std::process::Command::new("python3").args(["-c", script])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else { return };
+        let error = Sftp::start(child, &Control::default()).err().expect("SFTP handshake refused");
+        assert_eq!(crate::rfb::classify(&error), "ssh_auth_publickey");
+    }
+
+    #[test]
     fn download_failure_never_waits_on_close() {
         // type byte + body: a proper refusal, a STATUS with only its code, an empty DATA, a
         // DATA larger than asked, a reply type that doesn't belong.
