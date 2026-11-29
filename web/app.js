@@ -232,6 +232,7 @@ function onMessage(m) {
       if (JSON.stringify(m.tailnet) === JSON.stringify(S.tailnet)) break;
       S.tailnet = m.tailnet;
       render();
+      refreshAwayGuide();
       break;
     case 'found': {
       const same = m.scan_status === S.scanStatus && JSON.stringify(m.found) === JSON.stringify(S.found);
@@ -761,15 +762,16 @@ function renderNearby() {
   const all = tailPeers();
   const peers = all.filter((p) => !peerInBook(p));
   const t = S.tailnet;
-  const ts = !t
+  const away = `<div class="nearby-actions"><button class="btn sm" data-act="away-guide">${I('E774')}${T('away.open')}</button></div>`;
+  const ts = (!t
     ? `<p class="note-line">${T('nearby.ts.install')} <a href="https://tailscale.com/download" data-ext>${T('nearby.ts.get')}</a></p>`
     : !t.running
-      ? `<p class="note-line">${T('nearby.ts.off')}</p>`
+      ? `<p class="note-line">${T({ login: 'away.here.login', approval: 'away.here.approval', starting: 'away.here.starting', checking: 'away.here.checking' }[tailscaleState()] || 'nearby.ts.off')}</p>`
       : peers.length
         ? `<div class="found-list">${peers.map(peerRow).join('')}</div>`
         : all.length
           ? `<p class="note-line">${T('nearby.ts.allInBook')}</p>`
-          : `<p class="note-line">${T('nearby.ts.none')}</p>`;
+          : `<p class="note-line">${T('nearby.ts.none')}</p>`) + away;
   return `<div class="page">${head}
     <div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}
     <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}
@@ -1889,6 +1891,86 @@ const ERRORS = () => ({
   other: [T('error.other.title'), T('error.other.lead'), [T('error.other.tip1')]],
 });
 
+// This computer's Tailscale, from the status the app already reads: not installed (no
+// status at all), signed out, turned off, or running.
+function tailscaleState() {
+  const t = S.tailnet;
+  if (!t) return 'missing';
+  if (t.running) return 'running';
+  // Tailscale's BackendState: signed out, waiting for the tailnet admin to approve this
+  // device, connecting, still being read, or turned off.
+  return { NeedsLogin: 'login', NeedsMachineAuth: 'approval', Starting: 'starting', NoState: 'checking', '': 'checking' }[t.state || ''] || 'off';
+}
+
+// Copy a guide's text, or select it for copying by hand.
+async function copyGuide(m) {
+  const text = m.querySelector('textarea');
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text.value);
+    copied = true;
+  } catch {
+    text.focus();
+    text.select();
+    try { copied = document.execCommand('copy'); } catch {}
+  }
+  m.querySelector('[data-copy-status]').textContent = copied
+    ? T('nearby.macGuide.copied')
+    : T('nearby.macGuide.manualCopy', { mod: MOD });
+}
+
+// Helping a family Mac from outside its home: Tailscale on both sides. One place that says
+// what this computer needs next, what to send the other person, and offers the other Mac
+// once it appears on the tailnet.
+function awayGuideBody() {
+  const state = tailscaleState();
+  const here = {
+    missing: `${T('away.here.missing')} <a href="https://tailscale.com/download" data-ext>${T('nearby.ts.get')}</a>`,
+    login: T('away.here.login'),
+    approval: T('away.here.approval'),
+    starting: T('away.here.starting'),
+    checking: T('away.here.checking'),
+    off: T('away.here.off'),
+    running: T('away.here.running', { name: esc(S.tailnet?.me?.name || '') }),
+  }[state];
+  const macs = state === 'running' ? tailPeers().filter((p) => p.os === 'macOS' && p.online && !peerInBook(p)) : [];
+  const waiting = state !== 'running' ? T('away.there.afterHere')
+    : macs.length ? '' : T('away.there.waiting');
+  return `<h2>${T('away.title')}</h2>
+    <ol class="away-steps">
+      <li data-away-step="here" data-state="${state}"><b>${T('away.step.here')}</b><p class="note-line" role="status">${here}</p></li>
+      <li data-away-step="there"><b>${T('away.step.there')}</b>
+        <textarea class="input mac-setup-guide" rows="9" readonly aria-label="${T('nearby.macGuide.copy')}">${esc(`${T('away.guide.steps')}\n\n${T('nearby.macGuide.steps')}`)}</textarea>
+        <p class="note-line" data-copy-status role="status"></p></li>
+      <li data-away-step="add"><b>${T('away.step.add')}</b>
+        ${macs.length ? `<div class="found-list">${macs.map(peerRow).join('')}</div>` : `<p class="note-line">${waiting}</p>`}</li>
+    </ol>`;
+}
+
+function showAwayGuide() {
+  const m = openModal('away-guide', `<div class="dialog"><div class="body" data-away-body>${awayGuideBody()}</div>
+    <div class="foot"><button class="btn" data-x="close">${T('common.close')}</button>
+    <button class="btn primary" data-x="copy">${T('nearby.macGuide.copy')}</button></div></div>`);
+  m.querySelector('[data-x="close"]').onclick = () => closeModal('away-guide');
+  m.querySelector('[data-x="copy"]').onclick = () => copyGuide(m);
+  // Adding the other Mac from here opens its editor (this guide's job is done).
+  m.addEventListener('click', (e) => {
+    const add = e.target.closest('[data-act="add-found"]');
+    if (!add) return;
+    closeModal('away-guide');
+    act('add-found', add);
+  });
+}
+
+// The tailnet changed while the guide is open: this side's step and the Macs to add follow.
+function refreshAwayGuide() {
+  const body = document.querySelector('#modals [data-key="away-guide"] [data-away-body]');
+  if (!body) return;
+  const status = body.querySelector('[data-copy-status]')?.textContent || '';
+  body.innerHTML = awayGuideBody();
+  body.querySelector('[data-copy-status]').textContent = status;
+}
+
 function showMacSetupGuide() {
   const guide = T('nearby.macGuide.steps');
   const m = openModal('mac-setup-guide', `<div class="dialog"><div class="body">
@@ -2128,6 +2210,7 @@ function act(a, el) {
     }
     case 'permission-helper': return send('permission_helper');
     case 'mac-setup-guide': return showMacSetupGuide();
+    case 'away-guide': return showAwayGuide();
     case 'sys-local-network':
       if (MAC) send('url', { url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork' });
       return;
