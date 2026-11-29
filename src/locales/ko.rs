@@ -453,6 +453,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("app.remoteSetup.notClosedText", "전송 {count}개가 아직 정리 중입니다. 끝난 뒤 원격 설치를 다시 시도하세요."),
     ("app.remoteSetup.chooseAccount", "SSH에 사용할 계정을 다시 선택하세요"),
     ("app.remoteSetup.badPort", "SSH 포트는 1부터 65535 사이여야 합니다"),
+    ("app.remoteSetup.endpointMismatch", "저장된 기기의 파일 SSH 주소와 포트를 사용하세요. 다른 대상에 설치하려면 직접 입력을 선택하세요."),
     ("app.remoteSetup.needAddress", "설치할 기기의 SSH 주소를 입력하세요"),
     ("app.files.checkConnection", "파일 연결 설정을 확인하세요"),
     ("app.files.accountDeleted", "저장 계정이 삭제되었습니다. 사용할 계정을 다시 선택하세요"),

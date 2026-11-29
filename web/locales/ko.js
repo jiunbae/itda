@@ -1379,6 +1379,7 @@ I18N.add('ko', {
   'remoteSetup.trust.noDevice': '저장된 기기를 선택해야 파일 창을 열 수 있습니다.',
   'remoteSetup.trust.smb': '이 기기의 파일 연결은 SMB입니다. 파일 창에서 SSH 연결로 바꿔 같은 대상을 확인하세요.',
   'remoteSetup.trust.mismatch': '파일 연결의 SSH 주소·포트·사용자가 설치 대상과 다릅니다. 같은 대상으로 설정한 뒤 확인하세요.',
+  'remoteSetup.endpointMismatch': '저장된 기기의 파일 SSH 주소와 포트를 사용하세요. 다른 대상에 설치하려면 직접 입력을 선택하세요.',
   'remoteSetup.trust.target': '확인할 SSH 대상: {user}@{address} · 포트 {port}',
   'remoteSetup.trust.defaultUser': '(SSH 기본 사용자)',
   'remoteSetup.trust.needAddress': '(주소 입력 필요)',

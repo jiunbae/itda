@@ -523,7 +523,7 @@ fn ssh_addr(host: &str, port: u16) -> String {
     if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
-fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> {
+pub(crate) fn ssh_endpoint(h: &Host) -> (String, u16) {
     let o = &h.files;
     let (default, _) = crate::tunnel::split_host(&h.host, 0);
     let host = if o.host.is_empty() {
@@ -531,6 +531,17 @@ fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> 
     } else {
         o.host.clone()
     };
+    let port = if h.is_files() {
+        h.files_port()
+    } else {
+        [o.port, h.ssh.port].into_iter().find(|&p| p != 0).unwrap_or(22)
+    };
+    (host, port)
+}
+
+fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> {
+    let o = &h.files;
+    let (host, port) = ssh_endpoint(h);
     let user = if o.user.is_empty() {
         login.user.clone()
     } else {
@@ -552,17 +563,7 @@ fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> 
         host,
         user: user.clone(),
         pass,
-        port: if h.is_files() {
-            h.files_port()
-        } else if o.port == 0 {
-            if h.ssh.port == 0 {
-                22
-            } else {
-                h.ssh.port
-            }
-        } else {
-            o.port
-        },
+        port,
         vnc_port: 0,
         key: if user == login.user {
             login.ssh_key.clone()
