@@ -752,14 +752,15 @@ mod tests {
         }), "192.168.0.73:5353".parse().unwrap());
         let f = r.found();
         assert_eq!(f.len(), 4, "{f:?}");
+        // (Windows uses the IP when the .local name doesn't resolve there.)
         let by = |ip: &str| f.iter().find(|d| d.ip == ip).unwrap();
         let nas = by("192.168.0.70");
-        assert!(nas.files_only && nas.ssh_port == 2222 && nas.host == "nas.local:2222" && nas.name == "Backup NAS" && !nas.share);
+        assert!(nas.files_only && nas.ssh_port == 2222 && [format!("nas.local:2222"), format!("192.168.0.70:2222")].contains(&nas.host) && nas.name == "Backup NAS" && !nas.share);
         let pi = by("192.168.0.71");
-        assert!(pi.files_only && pi.ssh_port == 22 && pi.host == "pi.local");
+        assert!(pi.files_only && pi.ssh_port == 22 && ["pi.local", "192.168.0.71"].contains(&pi.host.as_str()));
         let studio = by("192.168.0.72");
-        assert!(!studio.files_only && studio.share && studio.ssh_port == 22 && studio.host == "studio.local" && studio.name == "Studio");
+        assert!(!studio.files_only && studio.share && studio.ssh_port == 22 && ["studio.local", "192.168.0.72"].contains(&studio.host.as_str()) && studio.name == "Studio");
         let desk = by("192.168.0.73");
-        assert!(!desk.files_only && desk.itda && desk.host == "desk.local");
+        assert!(!desk.files_only && desk.itda && ["desk.local", "192.168.0.73"].contains(&desk.host.as_str()));
     }
 }
