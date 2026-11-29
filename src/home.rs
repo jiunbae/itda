@@ -1352,10 +1352,13 @@ fn on_ipc(v: Value) {
             std::thread::spawn(move || post(Event::TsServe(crate::tailscale::serve(port, on))));
         }
         "web_reset_pin" => {
-            store::web_pin(true);
-            crate::gateway::stop(); // sign everyone out
+            crate::gateway::stop(); // sign everyone out before replacing the credentials
+            let reset = store::reset_web_pin();
             let w = home(|m| m.settings.web.clone());
             apply_web(&w);
+            if let Err(e) = reset {
+                send(json!({"type":"toast","text":tr!("store.saveFailed", error = e),"err":true}));
+            }
         }
         "scan" => scan(),
         "open" => {
@@ -1477,7 +1480,7 @@ fn web_info() -> Value {
         "port": port,
         "urls": urls,
         "qr": qr,
-        "pin": if port.is_some() { store::web_pin(false) } else { String::new() },
+        "pin": crate::gateway::access_pin(),
         "error": *WEB_ERR.lock().unwrap(),
         "tailscale": tailscale,
     })

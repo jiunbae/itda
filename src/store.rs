@@ -859,21 +859,67 @@ pub fn share_password(set: Option<&str>, reset: bool) -> String {
     p
 }
 
-/// The web viewer's access PIN (6 digits), created on first use.
-pub fn web_pin(reset: bool) -> String {
-    // Test runs keep their own PIN so they never touch the real one.
-    let key = if std::env::var_os("ITDA_TEST_HTTP").is_some() { "web-pin-test" } else { "web-pin" };
-    let t = target(key);
-    if !reset {
-        if let Some(p) = cred_read(&t) {
-            return p;
+// Test runs keep their own web credentials so they never touch the real ones.
+fn web_credential_id(pin: bool) -> &'static str {
+    match (pin, std::env::var_os("ITDA_TEST_HTTP").is_some()) {
+        (true, false) => "web-pin",
+        (true, true) => "web-pin-test",
+        (false, false) => "web-device-key",
+        (false, true) => "web-device-key-test",
+    }
+}
+
+fn make_web_pin() -> std::io::Result<String> {
+    let mut bytes = [0u8; 4];
+    // Rejection sampling keeps all six-digit PINs equally likely.
+    loop {
+        getrandom::getrandom(&mut bytes).map_err(std::io::Error::other)?;
+        let n = u32::from_le_bytes(bytes);
+        if n < u32::MAX / 1_000_000 * 1_000_000 {
+            return Ok(format!("{:06}", n % 1_000_000));
         }
     }
-    let mut b = [0u8; 4];
-    let _ = getrandom::getrandom(&mut b);
-    let pin = format!("{:06}", u32::from_le_bytes(b) % 1_000_000);
-    set_password(key, Some(&pin));
-    pin
+}
+
+pub fn web_pin() -> std::io::Result<zeroize::Zeroizing<String>> {
+    let id = web_credential_id(true);
+    if let Some(pin) = get_password_checked(id)?.map(zeroize::Zeroizing::new) {
+        if pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(pin);
+        }
+    }
+    let pin = zeroize::Zeroizing::new(make_web_pin()?);
+    set_password_checked(id, Some(&pin))?;
+    Ok(pin)
+}
+
+fn make_web_device_key() -> std::io::Result<zeroize::Zeroizing<String>> {
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(&mut *bytes).map_err(std::io::Error::other)?;
+    Ok(zeroize::Zeroizing::new(bytes.iter().map(|b| format!("{b:02x}")).collect()))
+}
+
+pub fn web_device_key() -> std::io::Result<zeroize::Zeroizing<String>> {
+    let id = web_credential_id(false);
+    if let Some(key) = get_password_checked(id)?.map(zeroize::Zeroizing::new) {
+        if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(key);
+        }
+    }
+    let key = make_web_device_key()?;
+    set_password_checked(id, Some(&key))?;
+    Ok(key)
+}
+
+pub fn reset_web_pin() -> std::io::Result<()> {
+    let old = web_pin()?;
+    let mut pin = zeroize::Zeroizing::new(make_web_pin()?);
+    while *pin == *old {
+        pin = zeroize::Zeroizing::new(make_web_pin()?);
+    }
+    // If rotating the signing key fails, leave the PIN alone and report the failure.
+    set_password_checked(web_credential_id(false), Some(&make_web_device_key()?))?;
+    set_password_checked(web_credential_id(true), Some(&pin))
 }
 
 pub fn get_password(id: &str) -> Option<String> {
