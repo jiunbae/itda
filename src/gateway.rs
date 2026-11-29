@@ -1177,17 +1177,7 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
     }
     let creds = Creds { user: login.user.clone(), pass: pass.clone() };
     if host.ssh.on {
-        let (h, vnc_port) = tunnel::split_host(&host.host, 5900);
-        let cfg = SshCfg {
-            host: h,
-            port: if host.ssh.port == 0 { 22 } else { host.ssh.port },
-            user: if host.ssh.user.is_empty() { login.user.clone() } else { host.ssh.user.clone() },
-            pass,
-            vnc_port,
-            key: login.ssh_key.clone(),
-            key_pass: login.key_pass.clone().unwrap_or_default(),
-            key_alias: host.key_alias.clone(),
-        };
+        let cfg = SshCfg::screen(&host.host, &host.ssh, login, pass, host.key_alias.clone());
         let t = Tunnel::open(cfg)?;
         let a = t.addr()?;
         *tunnel = Some(t);

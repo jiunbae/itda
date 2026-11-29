@@ -725,6 +725,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
         preview::begin(window_page(&v), &key).map(Some)
     } else { Ok(None) };
     std::thread::spawn(move || {
+        let mut ssh_challenge = None;
         let result = (|| -> io::Result<Value> {
             match op.as_str() {
                 "connect" => {
@@ -753,6 +754,15 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                             .filter(|p| !p.is_empty())
                             .map(str::to_string),
                     )?;
+                    let approval = serde_json::from_value(v["ssh_trust"].clone()).ok();
+                    match crate::tunnel::verify_host_key(&c, approval.as_ref(), || control.check()) {
+                        Ok(()) => {}
+                        Err(crate::tunnel::HostKeyError::Failed(e) | crate::tunnel::HostKeyError::Changed { error: e, .. }) => return Err(e),
+                        Err(crate::tunnel::HostKeyError::Unconfirmed(key)) => {
+                            ssh_challenge = Some(key);
+                            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("ssh.hostKeyCheckFailed")));
+                        }
+                    }
                     let mut s = Sftp::connect(&c, &control)?;
                     let root = s.realpath(&if host.files.path.is_empty() {
                         ".".to_string()
@@ -1145,7 +1155,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
             }
         }
         emit(
-            json!({"type":"files_result","id":id,"op":op,"seq":v["seq"],"side":v["side"],"ok":result.is_ok(),"data":result.as_ref().ok(),"error":result.err().map(|e|e.to_string())}),
+            json!({"type":"files_result","id":id,"op":op,"seq":v["seq"],"side":v["side"],"ok":result.is_ok(),"data":result.as_ref().ok(),"ssh_challenge":ssh_challenge,"error":result.err().map(|e|e.to_string())}),
         );
     });
 }

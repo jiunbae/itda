@@ -692,6 +692,12 @@
     if (devices.length === 1) launch(devices[0]);
     else document.querySelector('.files-home [data-device]')?.focus();
   }
+  function startFileConnect(payload) {
+    const attempt = { ...payload, seq: ++sequence };
+    setup.connectAttempt = attempt;
+    call("connect", attempt);
+  }
+
   function open(h, reuse = false) {
     if (!h) return;
     if (host && host.id !== h.id) {
@@ -714,7 +720,7 @@
       setup.querySelector("[data-connect]").disabled = true;
       setup.classList.add("is-connecting");
       setup.querySelector("[data-close]").focus();
-      call("connect", { options: { ...f, method: f.method || "auto" }, reuse: true });
+      startFileConnect({ options: { ...f, method: f.method || "auto" }, reuse: true });
     }
   }
   function showSetup(error = "") {
@@ -798,7 +804,7 @@
       setup.classList.add("is-connecting");
       setup.querySelector("[data-close]").focus();
       setup.querySelector(".files-dialog-error").textContent = "";
-      call("connect", {
+      startFileConnect({
         options: host.files,
         password: setup.querySelector('[name="password"]').value,
         save_password: setup.querySelector('[name="save_password"]').checked,
@@ -2373,6 +2379,26 @@
       folderCache.set(request.key, m.ok ? m.data.entries : []);
       if (view === "columns") renderPanes();
       return true;
+    }
+    if (m.op === "connect" && m.seq != null) {
+      const dialog = setup;
+      const attempt = dialog?.connectAttempt;
+      if (!attempt || m.seq !== attempt.seq) return true;
+      delete dialog.connectAttempt;
+      if (m.ssh_challenge) {
+        prompt(T("ssh.verify.title"), sshFingerprint(m.ssh_challenge), [
+          ["cancel", T("common.cancel")], ["trust-ssh", T("ssh.verify.confirm"), true],
+        ]).then(({ choice }) => {
+          if (setup !== dialog) return;
+          if (choice === "trust-ssh") startFileConnect({ ...attempt, ssh_trust: m.ssh_challenge });
+          else {
+            dialog.querySelector('[name="password"]').value = "";
+            fail("");
+            dialog.querySelector("[data-connect]").focus();
+          }
+        });
+        return true;
+      }
     }
     if (!m.ok) {
       if (m.op === "list") {

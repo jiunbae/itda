@@ -5,12 +5,13 @@
 //! web viewer).
 
 use crate::store::{self, Host, Settings};
+use crate::tunnel::{HostKey, HostKeyError, SshCfg};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -64,6 +65,7 @@ enum Event {
     Session(String, Value),
     /// A session ended.
     Exit(String),
+    SshScreen(Box<ScreenStart>, String, ScreenKeyResult),
     Online(HashMap<String, bool>),
     Found(Vec<crate::mdns::Found>),
     Tailnet(crate::tailscale::Status, bool),
@@ -103,12 +105,41 @@ struct Sess {
     save_pw: Option<String>,
 }
 
+struct ScreenStart {
+    host: Host,
+    login: store::Login,
+    pass: String,
+    settings: Settings,
+    hp: Option<Host>,
+    save_pw: Option<String>,
+    targets: VecDeque<ScreenKeyTarget>,
+}
+
+struct ScreenKeyTarget {
+    cfg: SshCfg,
+    fallback: bool,
+}
+
+enum ScreenKeyResult {
+    Ready,
+    Confirm(HostKey),
+    Failed(std::io::Error, Option<String>),
+}
+
+struct ScreenCheck {
+    token: String,
+    cancelled: Arc<AtomicBool>,
+    waiting: Option<(Box<ScreenStart>, HostKey)>,
+}
+
 #[derive(Default)]
 struct Home {
     hosts: Vec<Host>,
     accounts: Vec<store::Account>,
     settings: Settings,
     sessions: HashMap<String, Sess>,
+    screen_checks: HashMap<String, ScreenCheck>,
+    changed_screen_key: HashMap<String, String>,
     online: HashMap<String, bool>,
     found: Vec<crate::mdns::Found>,
     /// Address passed on the command line: offer to connect once the page is up.
@@ -906,6 +937,7 @@ fn on_ipc(v: Value) {
             let save = v.get("save").and_then(Value::as_bool).unwrap_or(false);
             connect(&id, pass, save);
         }
+        "ssh_screen_answer" => answer_screen_key(&id, &s(&v, "token"), v["approved"] == true),
         #[cfg(target_os = "macos")]
         "files_native_copy" => plat::native_file_copy(v),
         #[cfg(target_os = "macos")]
@@ -974,14 +1006,14 @@ fn on_ipc(v: Value) {
             if v["op"] == "connect" {
                 let options = match serde_json::from_value::<crate::files::Options>(v["options"].clone()) {
                     Ok(o) if ["auto", "sftp", "smb"].contains(&o.method.as_str()) => o,
-                    _ => { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","ok":false,"error":tr!("app.files.checkConnection")})); return; }
+                    _ => { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("app.files.checkConnection")})); return; }
                 };
                 {
                     host.files = options;
                     let saved = commit(HOSTS, |m| { if let Some(h) = m.hosts.iter_mut().find(|h| h.id == id) { h.files = host.files.clone(); } });
                     if let Err(e) = saved {
                         save_failed(&e);
-                        send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","ok":false,"error":tr!("store.saveFailed", error = e)}));
+                        send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("store.saveFailed", error = e)}));
                         return;
                     }
                     send_hosts();
@@ -1005,7 +1037,7 @@ fn on_ipc(v: Value) {
                     Some(store::resolve(&selected, &m.accounts))
                 } else { None }
             });
-            let Some(login) = login else { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","ok":false,"error":tr!("app.files.accountDeleted")})); return; };
+            let Some(login) = login else { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("app.files.accountDeleted")})); return; };
             crate::files::dispatch(v, host, login, std::sync::Arc::new(|v| post(Event::Page(v))));
         }
         "cancel" | "disconnect" => stop_session(&id),
@@ -1117,8 +1149,11 @@ fn on_ipc(v: Value) {
         "trust_new_key" => {
             // The person confirmed the Mac's SSH key legitimately changed.
             if let Some(h) = home(|m| m.hosts.iter().find(|x| x.id == id).cloned()) {
-                let (host, _) = crate::tunnel::split_host(&h.host, 5900);
-                crate::tunnel::forget_host_key(&host, if h.ssh.port == 0 { 22 } else { h.ssh.port });
+                let name = home(|m| m.changed_screen_key.remove(&id)).unwrap_or_else(|| {
+                    let (host, _) = crate::tunnel::split_host(&h.host, 5900);
+                    crate::tunnel::host_key_name(&host, if h.ssh.port == 0 { 22 } else { h.ssh.port })
+                });
+                crate::tunnel::forget_host_key(&name);
                 connect(&id, None, false);
             }
         }
@@ -1492,6 +1527,9 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
     if home(|m| m.sessions.contains_key(id)) {
         return focus_session(id);
     }
+    if home(|m| m.screen_checks.contains_key(id)) {
+        return;
+    }
     let Some(host) = home(|m| m.hosts.iter().find(|x| x.id == id).cloned()) else { return };
     // No screen there: opening it opens its files.
     if host.is_files() {
@@ -1526,6 +1564,122 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
     if let Some(route) = hp.as_ref().filter(|route| route.id != host.id) {
         crate::log!("{}: high-performance sharing through the connection saved as {}", host.label(), route.label());
     }
+    let needs_ssh_check = host.ssh.on || (host.hp.on && store::get_password(&crate::hp_upgrade::password_key(id)).is_some());
+    let start = ScreenStart { host, login, pass, settings, hp, save_pw: if save { typed } else { None }, targets: VecDeque::new() };
+    if !needs_ssh_check {
+        return start_screen(start);
+    }
+
+    let token = store::new_id();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    home(|m| {
+        m.changed_screen_key.remove(id);
+        m.screen_checks.insert(id.to_string(), ScreenCheck { token: token.clone(), cancelled: cancelled.clone(), waiting: None });
+    });
+    std::thread::spawn(move || {
+        let mut start = start;
+        // The macOS viewer uses the gateway's saved-or-LAN route. A LAN alias must already
+        // be trusted. The Windows session uses the saved address.
+        #[cfg(target_os = "macos")]
+        let target = start.host.reachable();
+        #[cfg(windows)]
+        let target = &start.host;
+        if target.hp.on && store::get_password(&crate::hp_upgrade::password_key(&target.id)).is_some() {
+            let cfg = crate::hp_upgrade::ssh_cfg_with(&target, &start.login, String::new());
+            start.targets.push_back(ScreenKeyTarget { cfg, fallback: true });
+        }
+        if target.ssh.on {
+            let cfg = SshCfg::screen(&target.host, &target.ssh, &start.login, String::new(), target.key_alias.clone());
+            if !start.targets.iter().any(|t| t.cfg.host == cfg.host && t.cfg.port == cfg.port
+                && t.cfg.key_alias == cfg.key_alias && t.cfg.user == cfg.user)
+            {
+                start.targets.push_back(ScreenKeyTarget { cfg, fallback: false });
+            } else if let Some(target) = start.targets.front_mut() {
+                target.fallback = false;
+            }
+        }
+        check_screen_keys(Box::new(start), token, &cancelled, None);
+    });
+}
+
+fn check_screen_keys(mut start: Box<ScreenStart>, token: String, cancelled: &AtomicBool, mut approval: Option<HostKey>) {
+    let check = || {
+        if cancelled.load(Relaxed) {
+            Err(std::io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    };
+    while let Some(route) = start.targets.front() {
+        let approved = approval.take();
+        let result = match crate::tunnel::verify_host_key(&route.cfg, approved.as_ref(), check) {
+            Ok(()) => {
+                start.targets.pop_front();
+                continue;
+            }
+            Err(HostKeyError::Unconfirmed(key)) => ScreenKeyResult::Confirm(key),
+            Err(HostKeyError::Changed { name, error }) => ScreenKeyResult::Failed(error, name),
+            // Keep the existing fallback for an unavailable high-performance route.
+            Err(HostKeyError::Failed(e)) if route.fallback && approved.is_none()
+                && crate::rfb::classify(&e) != "ssh_hostkey" && !cancelled.load(Relaxed) =>
+            {
+                start.targets.pop_front();
+                continue;
+            }
+            Err(HostKeyError::Failed(e)) => ScreenKeyResult::Failed(e, None),
+        };
+        return post(Event::SshScreen(start, token, result));
+    }
+    post(Event::SshScreen(start, token, ScreenKeyResult::Ready));
+}
+
+fn finish_screen_check(start: Box<ScreenStart>, token: String, result: ScreenKeyResult) {
+    let id = start.host.id.clone();
+    if !home(|m| m.screen_checks.get(&id).is_some_and(|entry| entry.token == token)) {
+        return;
+    }
+    match result {
+        ScreenKeyResult::Ready => {
+            home(|m| m.screen_checks.remove(&id));
+            start_screen(*start);
+        }
+        ScreenKeyResult::Confirm(key) => {
+            let msg = json!({"type":"ssh_screen_challenge","id":id,"token":token,"key":key});
+            home(|m| m.screen_checks.get_mut(&id).unwrap().waiting = Some((start, key)));
+            send(msg);
+        }
+        ScreenKeyResult::Failed(e, name) => {
+            let kind = crate::rfb::classify(&e);
+            let can_forget = name.is_some();
+            home(|m| {
+                m.screen_checks.remove(&id);
+                if let Some(name) = name {
+                    m.changed_screen_key.insert(id.clone(), name);
+                }
+            });
+            send(json!({"type":"error","id":id,"kind":kind,"msg":e.to_string(),"can_forget_ssh":can_forget}));
+        }
+    }
+}
+
+fn answer_screen_key(id: &str, token: &str, approved: bool) {
+    let pending = home(|m| {
+        let entry = m.screen_checks.get_mut(id)?;
+        if entry.token != token { return None; }
+        let waiting = entry.waiting.take()?;
+        let cancelled = entry.cancelled.clone();
+        if !approved { m.screen_checks.remove(id); }
+        Some((waiting, cancelled))
+    });
+    if let Some(((start, key), cancelled)) = pending.filter(|_| approved) {
+        let token = token.to_string();
+        std::thread::spawn(move || check_screen_keys(start, token, &cancelled, Some(key)));
+    }
+}
+
+fn start_screen(start: ScreenStart) {
+    let ScreenStart { host, login, pass, settings, hp, save_pw, .. } = start;
+    let id = host.id.as_str();
     let proc = match plat::spawn_session(&host, &login, pass, &settings, hp.as_ref()) {
         Ok(p) => p,
         Err(e) => {
@@ -1533,7 +1687,6 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
             return;
         }
     };
-    let save_pw = if save { typed } else { None };
     home(|m| {
         m.sessions.insert(id.to_string(), Sess { proc, state: "connecting".into(), stage: "start".into(), save_pw });
     });
@@ -1541,6 +1694,9 @@ fn connect(id: &str, typed: Option<String>, save: bool) {
 }
 
 fn stop_session(id: &str) {
+    if let Some(entry) = home(|m| m.screen_checks.remove(id)) {
+        entry.cancelled.store(true, Relaxed);
+    }
     home(|m| {
         if let Some(s) = m.sessions.get_mut(id) {
             plat::stop_session(&mut s.proc);
@@ -1788,6 +1944,7 @@ fn drain() {
             Event::Session(id, v) if id == "__ipc" => on_ipc(v),
             Event::Session(id, v) => on_session(&id, v),
             Event::Exit(id) => on_exit(&id),
+            Event::SshScreen(start, token, result) => finish_screen_check(start, token, result),
             Event::Online(map) => {
                 let changed = home(|m| {
                     let mut c = false;

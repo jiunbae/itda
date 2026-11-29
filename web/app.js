@@ -239,8 +239,25 @@ function onMessage(m) {
     }
     case 'error':
       closeModal('connecting');
-      showError(m.id, m.kind, m.msg);
+      showError(m.id, m.kind, m.msg, m.can_forget_ssh !== false);
       break;
+    case 'ssh_screen_challenge': {
+      closeModal('connecting');
+      const mkey = 'ssh-key';
+      const modal = openModal(mkey, `<div class="dialog small"><div class="body">
+        <h2>${T('ssh.verify.title')}</h2>${sshFingerprint(m.key)}</div>
+        <div class="foot"><button class="btn" data-x="cancel" autofocus>${T('common.cancel')}</button>
+        <button class="btn primary" data-x="trust-ssh">${T('ssh.verify.confirm')}</button></div></div>`);
+      let approved = false;
+      modal.addEventListener('itda-modal-close', () => send('ssh_screen_answer', { id: m.id, token: m.token, approved }));
+      modal.querySelector('[data-x="cancel"]').onclick = () => closeModal(mkey);
+      modal.querySelector('[data-x="trust-ssh"]').onclick = () => {
+        approved = true;
+        closeModal(mkey);
+        showConnecting(m.id);
+      };
+      break;
+    }
     case 'need_password':
       closeModal('connecting');
       showPassword(m.id);
@@ -1663,6 +1680,11 @@ function askDelete(id) {
 
 // ---------------------------------------------------------------- connect flow
 
+function sshFingerprint(key) {
+  return `<p>${esc(key.host)}</p><p class="lead">${T('ssh.verify.text')}</p>
+    <p><code class="ssh-fingerprint">${esc(key.fingerprint)}</code></p>`;
+}
+
 function connect(id) {
   // A files-only device has no screen: opening it opens its files.
   if (filesOnly(hostById(id))) return window.ItdaFiles.launch(hostById(id));
@@ -1757,7 +1779,7 @@ const ERRORS = () => ({
   other: [T('error.other.title'), T('error.other.lead'), [T('error.other.tip1')]],
 });
 
-function showError(id, kind, msg) {
+function showError(id, kind, msg, canForgetSsh = true) {
   const h = hostById(id);
   const table = ERRORS();
   let [title, lead, tips] = table[kind] || table.other;
@@ -1788,7 +1810,7 @@ function showError(id, kind, msg) {
   const primary = kind === 'auth' || kind === 'ssh_auth'
     ? `<button class="btn primary" data-x="password" autofocus>${I('E72E')}${T('error.btn.password')}</button>`
     : kind === 'ssh_hostkey'
-      ? `<button class="btn danger" data-x="trust">${I('E8D7')}${T('error.btn.trust')}</button>`
+      ? (canForgetSsh ? `<button class="btn danger" data-x="trust">${I('E8D7')}${T('error.btn.trust')}</button>` : '')
       : kind === 'ssh_missing'
         ? ''
         : kind === 'need_user'
