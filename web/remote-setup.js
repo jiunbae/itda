@@ -25,7 +25,7 @@
    <section class="rs-review" data-review hidden></section><p class="rs-stage" data-stage role="status" aria-live="polite"></p><p class="rs-error" data-error role="alert" hidden></p>
   </div><div class="foot"><button class="btn" data-close>${T('common.cancel')}</button><button class="btn" data-new hidden>${T('remoteSetup.new')}</button><button class="btn" data-back hidden>${T('remoteSetup.back')}</button><button class="btn primary" data-probe>${T('remoteSetup.probe')}</button><button class="btn primary" data-apply hidden>${T('remoteSetup.apply')}</button></div></div>`,{sticky:true});
   const q=s=>panel.querySelector(s),c=current={panel,request,send,toast,close,esc,phase:'form',token:null,options};
-  const {splitAddress,defaultFilesPort}=window.ItdaFiles;
+  const {splitAddress,defaultFilesPort}=window.ItdaSshAddress;
   const selectedTarget=()=>hosts.find(h=>h.id===q('[data-target]').value);
   const sshPort=h=>h.files?.port||defaultFilesPort(h);
   const endpointDiffers=(h,address,port)=>{

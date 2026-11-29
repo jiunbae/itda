@@ -42,7 +42,7 @@ node scripts/files-windows-e2e.mjs
 
 Other focused suites include `files-tabs-e2e.mjs`, `files-network-local-e2e.mjs`, `editor-e2e.mjs`, `permissions-e2e.mjs`, `remote-setup-e2e.mjs`, `update-e2e.mjs`, and `monitors-e2e.mjs`. See `.github/workflows/ci.yml` for current CI coverage. Browser IPC fixtures verify the frontend, not real SSH, native OS drag acceptance, macOS permission grants or physical monitor behavior. Record those runtime checks separately when relevant.
 
-CI also runs `scripts/site-check.mjs` against the local checkout. To run the same check locally, serve the repository root with `python3 -m http.server 4186 --bind 127.0.0.1` and run `node scripts/site-check.mjs` from another terminal.
+Run `node scripts/site-check.mjs` to check the landing page and guide from the local checkout, as CI does. Set `SITE_URL` to run the same checks on the deployed site.
 
 ### Dependency audit
 

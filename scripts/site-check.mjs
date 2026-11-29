@@ -2,27 +2,80 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const pw=await import(process.env.PLAYWRIGHT?pathToFileURL(process.env.PLAYWRIGHT).href:'playwright');
-const base=(process.env.SITE_URL||'http://127.0.0.1:4186/docs/').replace(/\/?$/,'/');
+const local=!process.env.SITE_URL;
+const base=(process.env.SITE_URL||'http://itda.test/docs/').replace(/\/?$/,'/');
+const docs=fileURLToPath(new URL('../docs/',import.meta.url));
+const fontAssets=new Map();
 const out=process.env.SCREENSHOT_DIR||path.join(os.tmpdir(),'itda-landing-qa');fs.mkdirSync(out,{recursive:true});
 const browser=await pw.chromium.launch({headless:true,...(process.env.CHROMIUM?{executablePath:process.env.CHROMIUM}:{})});
 const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
+async function checkoutAssets(context,errors){
+  // Serve the actual checkout bytes directly. The CI browser no longer has to race a
+  // separate static server for the stylesheet, startup script or lazy images.
+  await context.route('http://itda.test/docs/**',async route=>{
+    const name=decodeURIComponent(new URL(route.request().url()).pathname.slice('/docs/'.length))||'index.html';
+    const file=path.resolve(docs,name);
+    const relative=path.relative(docs,file);
+    if(relative.startsWith('..')||path.isAbsolute(relative)||!fs.statSync(file,{throwIfNoEntry:false})?.isFile()){
+      return route.fulfill({status:404,body:'Missing checkout asset'});
+    }
+    return route.fulfill({path:file});
+  });
+  // Each viewport gets a fresh browser context, but uses the same pinned CSS and font bytes.
+  // A failed download reports the asset immediately instead of measuring fallback metrics.
+  await context.route('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@**',async route=>{
+    const url=route.request().url();
+    if(!fontAssets.has(url)){
+      fontAssets.set(url,(async()=>{
+        const response=await route.fetch({maxRetries:2,timeout:15000});
+        try{
+          if(!response.ok())throw Error(`HTTP ${response.status()}`);
+          const headers=response.headers();
+          delete headers['content-encoding'];
+          delete headers['content-length'];
+          return {headers,body:await response.body()};
+        }finally{await response.dispose();}
+      })());
+    }
+    try{await route.fulfill(await fontAssets.get(url));}
+    catch(error){errors.push(`Font asset ${url}: ${error.message}`);await route.abort();}
+  });
+}
 try{
   for(const width of [360,390,768,1024,1440]) for(const colorScheme of ['light','dark']) for(const lang of ['ko','en']){
     const context=await browser.newContext({locale:'ko-KR',viewport:{width,height:1100},colorScheme,reducedMotion:'reduce'});
-    const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    const errors=[];
+    if(local)await checkoutAssets(context,errors);
+    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
     page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
     // A browser aborts in-flight film range requests when the page moves on: not a failure.
     page.on('requestfailed',r=>{if(/\/media\/itda-film\.(webm|mp4)$/.test(r.url())&&r.failure()?.errorText==='net::ERR_ABORTED')return;errors.push(r.url()+': '+r.failure()?.errorText);});
+    page.on('response',r=>{if(r.status()>=400)errors.push(`${r.url()}: HTTP ${r.status()}`);});
     for(const name of ['', 'start.html']){
-      await page.goto(base+name+'?lang='+lang,{waitUntil:'networkidle'});
-      await page.evaluate(async()=>{await document.fonts.ready;for(const image of document.images){image.loading='eager';await image.decode().catch(()=>{});}});
+      const where=`${width}/${colorScheme}/${lang}/${name||'index.html'}`;
+      await page.goto(base+name+'?lang='+lang,{waitUntil:'load'});
+      await page.evaluate(async()=>{
+        const images=[...document.images];
+        for(const image of images)image.loading='eager';
+        await Promise.all(images.map(image=>image.decode().catch(()=>{})));
+        await document.fonts.ready;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      assert(!errors.length,`Assets/initialization at ${where}: ${errors.join('; ')}`);
+      const ready=await page.evaluate(()=>({
+        script:document.documentElement.classList.contains('js'),
+        style:[...document.styleSheets].some(sheet=>sheet.href&&new URL(sheet.href).pathname.endsWith('/style.css')),
+        galleries:[...document.querySelectorAll('[data-platform-gallery]')].every(g=>g.classList.contains('ready')),
+      }));
+      assert(ready.script&&ready.style&&ready.galleries,`Site assets did not initialize at ${where}: ${JSON.stringify(ready)}`);
       assert(await page.evaluate(()=>document.documentElement.lang)===lang,'Language switch failed');
       assert((await page.locator('meta[name="description"]').getAttribute('content')).includes(lang==='ko'?'파일 브라우저':'file browser'),'Description language stale');
       const broken=await page.evaluate(()=>[...document.images].filter(i=>!i.complete||!i.naturalWidth).map(i=>i.currentSrc));
       assert(!broken.length,`Broken images: ${broken}`);
-      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Document overflow');
+      const dimensions=await page.evaluate(()=>({document:document.documentElement.scrollWidth,viewport:innerWidth}));
+      assert(dimensions.document<=dimensions.viewport,`Document overflow at ${where}: ${dimensions.document} > ${dimensions.viewport}`);
       const overflow=await page.evaluate(()=>[...document.querySelectorAll('.nav .wrap,.hero-copy,.device-scene,.device-phone,.device-tablet,.show-copy,.features,.paths,.phone-row,.final,.product-visual,.discovery-detail,.capture-heading')].filter(e=>{const r=e.getBoundingClientRect();return r.width&& (r.left < -2||r.right>innerWidth+2);}).map(e=>e.className));
       assert(!overflow.length,`Overflow ${width}/${colorScheme}/${lang}/${name}: ${overflow}`);
       const readable=await page.evaluate(()=>[...document.querySelectorAll('img[data-ui-font]')].map(i=>({src:i.currentSrc,size:Number(i.dataset.uiFont)*i.getBoundingClientRect().width/i.naturalWidth})).filter(i=>i.size>0&&i.size<11.5));
@@ -34,6 +87,7 @@ try{
         await gallery.locator('[data-platform="windows"]').click();
         const win=gallery.locator('[data-platform-panel="windows"]');
         assert(await win.isVisible(),'Windows file browser did not appear');
+        await win.locator('img').evaluateAll(images=>Promise.all(images.map(image=>image.decode())));
         const winReadable=await win.locator('img[data-ui-font]').evaluateAll(images=>images.every(i=>Number(i.dataset.uiFont)*i.getBoundingClientRect().width/i.naturalWidth>=11.5));
         assert(winReadable,'Windows file detail text too small');
         assert(!await gallery.locator('[data-platform-panel="mac"]').isVisible(),'Mac panel did not hide');

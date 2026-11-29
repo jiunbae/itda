@@ -202,17 +202,7 @@ jobs:
       - name: English interface (home, files, help, permissions, phone viewer)
         run: node scripts/i18n-en-e2e.mjs
       - name: Static landing page and quick-start guide
-        shell: pwsh
-        run: |
-          $server = Start-Process python -ArgumentList '-m', 'http.server', '4186', '--bind', '127.0.0.1' -PassThru
-          try {
-            curl.exe --fail --silent --show-error --output NUL --retry 5 --retry-connrefused http://127.0.0.1:4186/docs/
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            node scripts/site-check.mjs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
-          }
+        run: node scripts/site-check.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

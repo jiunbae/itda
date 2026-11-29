@@ -332,21 +332,42 @@ pub fn split_host(s: &str, default: u16) -> (String, u16) {
     }
 }
 
-/// Log only OpenSSH's own connection milestones while the tunnel is starting.
-fn log_now(line: &str) -> bool {
-    line.strip_prefix("debug1: ").is_some_and(|d| {
-        ["Connecting to ", "Connection established", "Local forwarding listening on"]
-            .iter().any(|m| d.starts_with(m))
-    })
+/// Use fixed labels for milestones and forwarding errors. Server text and paths stay off
+/// the log, including the suffix that a remote server can send for a channel rejection.
+fn tunnel_event(line: &str) -> Option<String> {
+    if let Some(debug) = line.strip_prefix("debug1: ") {
+        return ["Connecting to ", "Connection established", "Local forwarding listening on"]
+            .into_iter()
+            .zip(["connecting", "connection established", "local forwarding ready"])
+            .find_map(|(prefix, event)| debug.starts_with(prefix).then(|| event.to_string()));
+    }
+    let (channel, reason) = line.strip_prefix("channel ")?.split_once(": open failed: connect failed")?;
+    let channel = channel.parse::<u32>().ok()?;
+    let cause = match reason {
+        "" => "unspecified",
+        ": Connection refused" => "refused",
+        ": Connection timed out" | ": Operation timed out" => "timeout",
+        ": No route to host" | ": Network is unreachable" => "unreachable",
+        _ if reason.starts_with(": ") => "other",
+        _ => return None,
+    };
+    Some(format!("channel {channel}: open failed: connect failed ({cause})"))
 }
 
-/// The tunnel failed: write the debug lines `log_now` held back.
-fn log_debug(log: &str) {
-    for line in log.lines().filter(|l| l.starts_with("debug") && !log_now(l)) {
-        if !line.starts_with("debug1: Reading configuration") && !line.contains("identity file") {
-            crate::log!("ssh: {line}");
-        }
-    }
+fn refused_auth_methods(log: &str) -> Option<&str> {
+    log.lines().map(str::trim).rev().find(|line| !line.starts_with("debug") && !line.is_empty())?
+        .split_once(": Permission denied (")?.1.strip_suffix(").")
+}
+
+fn failure_summary(kind: &str, log: &str) -> String {
+    let methods = refused_auth_methods(log).or_else(|| log.lines().rev().find_map(|line| {
+        line.trim().strip_prefix("debug1: Authentications that can continue: ")
+    })).unwrap_or_default();
+    let allowed = ["publickey", "password", "keyboard-interactive", "hostbased", "gssapi-with-mic", "gssapi-keyex", "none"];
+    let methods = allowed.into_iter().filter(|name| methods.split(',').any(|text| text.trim() == *name))
+        .collect::<Vec<_>>().join(",");
+    let methods = if methods.is_empty() { "unknown" } else { &methods };
+    format!("failure kind={kind} auth_methods={methods}")
 }
 
 fn err(kind: io::ErrorKind, msg: &str) -> io::Error {
@@ -358,8 +379,7 @@ fn err(kind: io::ErrorKind, msg: &str) -> io::Error {
 fn auth_hint(log: &str) -> Option<(&'static str, &'static str)> {
     let lines = || log.lines().map(str::trim);
     let has = |phrase: &str| lines().any(|line| line.contains(phrase));
-    let terminal = lines().rev().find(|line| !line.starts_with("debug") && !line.is_empty()).unwrap_or("");
-    let refused_methods = terminal.split_once(": Permission denied (").and_then(|(_, methods)| methods.strip_suffix(")."));
+    let refused_methods = refused_auth_methods(log);
     if lines().any(|line| line.starts_with("Received disconnect from ")
         && line.ends_with(": Too many authentication failures")) {
         Some(("ssh_auth_too_many", "ssh.authTooMany"))
@@ -513,8 +533,8 @@ impl Tunnel {
         let (log, err_pipe) = (self.log.clone(), child.stderr.take().unwrap());
         std::thread::spawn(move || {
             for line in BufReader::new(err_pipe).lines().map_while(Result::ok) {
-                if log_now(&line) {
-                    crate::log!("ssh: {line}");
+                if let Some(event) = tunnel_event(&line) {
+                    crate::log!("ssh: {event}");
                 }
                 let mut l = log.lock().unwrap();
                 l.push_str(&line);
@@ -526,20 +546,16 @@ impl Tunnel {
             if self.log.lock().unwrap().contains("Local forwarding listening on") {
                 break;
             }
-            if let Some(st) = child.try_wait()? {
+            if child.try_wait()?.is_some() {
                 std::thread::sleep(Duration::from_millis(100)); // let the reader drain
                 let log = self.log.lock().unwrap();
                 let e = classify(&log);
-                if !is_auth_failure(crate::rfb::classify(&e)) {
-                    log_debug(&log);
-                }
-                crate::log!("ssh exited ({st}): {e}");
+                crate::log!("ssh: {}", failure_summary(crate::rfb::classify(&e), &log));
                 return Err(e);
             }
             if Instant::now() > end {
                 kill_and_reap(child);
-                log_debug(&self.log.lock().unwrap());
-                crate::log!("ssh timed out");
+                crate::log!("ssh: {}", failure_summary("timeout", &self.log.lock().unwrap()));
                 return Err(err(io::ErrorKind::TimedOut, tr!("ssh.timeout")));
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -646,14 +662,18 @@ mod tests {
     }
 
     #[test]
-    fn ssh_debug_lines_wait_for_failure() {
-        use super::log_now;
-        assert!(!log_now("arbitrary text sent by the server"));
-        assert!(!log_now("user@h: Permission denied (publickey)."));
-        assert!(log_now("debug1: Local forwarding listening on 127.0.0.1 port 52117."));
-        assert!(!log_now("debug1: kex: algorithm: ecdh-sha2-nistp256"));
-        assert!(!log_now("debug1: Authentications that can continue: publickey,password"));
-        assert!(!log_now("debug2: channel 0: rcvd adjust"));
+    fn ssh_logging_only_exposes_fixed_labels_and_allowed_methods() {
+        assert_eq!(tunnel_event("arbitrary text sent by the server"), None);
+        assert_eq!(tunnel_event("debug1: identity file /private/fixture"), None);
+        assert_eq!(tunnel_event("debug1: Local forwarding listening on 127.0.0.1 port 52117.").as_deref(), Some("local forwarding ready"));
+        assert_eq!(tunnel_event("channel 3: open failed: connect failed: Connection refused").as_deref(), Some("channel 3: open failed: connect failed (refused)"));
+        assert_eq!(tunnel_event("channel 3: open failed: connect failed: redacted-user /private/fixture").as_deref(), Some("channel 3: open failed: connect failed (other)"));
+        assert_eq!(tunnel_event("channel redacted-user: open failed: connect failed"), None);
+        let auth = "debug1: identity file /private/fixture\nredacted-user@h: Permission denied (publickey,password,redacted-user,/private/fixture).";
+        let kind = crate::rfb::classify(&classify(auth));
+        assert_eq!(failure_summary(kind, auth), "failure kind=ssh_auth auth_methods=publickey,password");
+        assert_eq!(failure_summary("ssh_auth_too_many", "debug1: Authentications that can continue: gssapi-with-mic,private"), "failure kind=ssh_auth_too_many auth_methods=gssapi-with-mic");
+        assert_eq!(failure_summary("timeout", "error: /private/fixture"), "failure kind=timeout auth_methods=unknown");
     }
 
     #[test]
