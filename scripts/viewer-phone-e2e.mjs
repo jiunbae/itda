@@ -148,6 +148,29 @@ try {
   assert(await shownQr() === "tailnet-http" && /Tailscale only.*not encrypted/.test(await transport()), "Tailscale HTTP fallback is mislabeled");
   await report(null, "", [{ url: "http://100.64.1.2:8780/", kind: "tailscale" }]);
   assert(/Tailscale only.*not encrypted/.test(await transport()), "tailnet-only IP was labeled as a LAN QR");
+  // Signed-in browsers: what kind, from where, returning or not; sign one or all out.
+  await home.evaluate(() => { window.sent = []; window.ipc = { postMessage: (m) => window.sent.push(JSON.parse(m)) }; });
+  const browsersList = [
+    { id: "s1", agent: "iPhone · Safari", source: "192.0.2.21", known: true, signed_in: 1780000000, last_seen: 1780000600, viewing: 1 },
+    { id: "s2", agent: "Android · Chrome", source: "member@example.test", known: false, expired: true, signed_in: 1780000100, last_seen: 1780000200, viewing: 1 },
+  ];
+  await home.evaluate((sessions) => itda.recv({ type: "web_sessions", sessions }), browsersList);
+  const sessionRows = home.locator(".web-session");
+  assert(await sessionRows.count() === 2, "signed-in browsers are not listed");
+  const first = await sessionRows.first().innerText();
+  assert(/iPhone · Safari/.test(first) && /Returning browser/.test(first) && /Viewing 1/.test(first) && /192\.0\.2\.21/.test(first), `browser row: ${first}`);
+  assert(!(await home.locator(".web-sessions").innerText()).includes("itda="), "a token reached the Sharing page");
+  assert(/Session ended · screen open/.test(await sessionRows.nth(1).innerText()), "a viewer outliving its session is not marked");
+  await home.getByRole("button", { name: "Sign out iPhone · Safari", exact: true }).click();
+  assert(JSON.stringify(await home.evaluate(() => sent.filter(m => m.cmd === "web_revoke"))) === JSON.stringify([{ cmd: "web_revoke", session: "s1" }]), "sign-out did not name that browser");
+  await home.evaluate((sessions) => itda.recv({ type: "web_sessions", sessions }), browsersList.slice(1));
+  assert(await sessionRows.count() === 1 && await home.getByRole("button", { name: "Sign out all", exact: true }).count() === 0, "list did not follow the sign-out");
+  await home.evaluate((sessions) => itda.recv({ type: "web_sessions", sessions }), browsersList);
+  await home.getByRole("button", { name: "Sign out all", exact: true }).click();
+  await home.locator("#modals .dialog .btn.danger, #modals .dialog [data-x=ok]").last().click();
+  assert(await home.evaluate(() => sent.some(m => m.cmd === "web_revoke_all")), "sign out all was not sent");
+  await home.evaluate(() => itda.recv({ type: "web_sessions", sessions: [] }));
+  assert(/No browser is signed in/.test(await home.locator(".web-sessions").innerText()), "empty list is not explained");
   await home.close();
 
   // Wrong PIN: says how to check it and the limit; then the lockout counts down and blocks.
@@ -309,6 +332,18 @@ try {
   await page.locator("#logout").tap();
   await page.waitForSelector("#login:not([hidden])");
   assert(await page.locator("#loginNote").isHidden(), "no expiry note after logging out");
+
+  // Signed out from the app's Sharing page while viewing: the viewer drops (its socket is
+  // closed with no code) and the browser lands on sign-in, with the reason.
+  st.authed = true;
+  await page.fill("#pin", "123456");
+  await page.locator("#loginForm button").tap();
+  await page.waitForSelector("#list:not([hidden])");
+  await page.evaluate(() => { window.closeCode = 1006; window.closeReason = ""; });
+  await page.locator(".host[data-id=mom] .open").tap();
+  st.authed = false;
+  await page.waitForSelector("#login:not([hidden])", { timeout: 10000 });
+  assert(/다시 PIN을 넣어야/.test(await text("#loginNote")), "a signed-out browser is not told to sign in again");
 
   const fingerprint = "ab".repeat(32);
   st.hosts.push({ id: "rdp", label: "RDP fixture", host: "rdp.example", user: "alex", os: "windows", kind: "rdp", has_pw: true });

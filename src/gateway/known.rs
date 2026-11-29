@@ -43,7 +43,8 @@ impl Devices {
         format!("{value}.{}", hex(mac.as_ref()))
     }
 
-    pub(super) fn cookie(&self, id: Option<Id>, now: u64, secure: bool) -> Option<String> {
+    /// The browser's id (kept, or new) and its Set-Cookie line.
+    pub(super) fn cookie(&self, id: Option<Id>, now: u64, secure: bool) -> Option<(Id, String)> {
         let id = match id {
             Some(id) => id,
             None => {
@@ -54,7 +55,7 @@ impl Devices {
         };
         let token = self.seal(id, now, secure);
         let secure_attr = if secure { "; Secure" } else { "" };
-        Some(format!("Set-Cookie: {COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL}{secure_attr}\r\n"))
+        Some((id, format!("Set-Cookie: {COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL}{secure_attr}\r\n")))
     }
 }
 
@@ -89,7 +90,8 @@ mod tests {
         assert_eq!(devices.validate(&token, now + TTL, true), None);
         let changed = format!("0{}", &token[1..]);
         assert_eq!(devices.validate(&changed, now, true), None);
-        let renewed = devices.cookie(Some(id), now + 1, true).unwrap();
+        let (renewed_id, renewed) = devices.cookie(Some(id), now + 1, true).unwrap();
+        assert_eq!(renewed_id, id);
         assert!(renewed.ends_with("; Secure\r\n"));
         let token = renewed
             .strip_prefix(&format!("Set-Cookie: {COOKIE}="))
