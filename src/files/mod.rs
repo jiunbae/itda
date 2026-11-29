@@ -1677,6 +1677,20 @@ mod tests {
         host.kind = "files".into();
         let c = cfg(&host, &login, None).unwrap();
         assert_eq!((c.pass.as_str(), c.port), ("device-pass", 5901));
+        // A password typed for this connection (not saved) comes first.
+        assert_eq!(cfg(&host, &login, Some("typed".into())).unwrap().pass, "typed");
+        // An unbracketed IPv6 address stays whole, on the SSH port; a bracketed one keeps its port.
+        host.host = "2001:db8::1".into();
+        let c = cfg(&host, &login, None).unwrap();
+        assert_eq!((c.host.as_str(), c.port), ("2001:db8::1", 22));
+        host.host = "[2001:db8::1]:2222".into();
+        let c = cfg(&host, &login, None).unwrap();
+        assert_eq!((c.host.as_str(), c.port), ("2001:db8::1", 2222));
+        // An explicit files port wins over the address's.
+        host.files.port = 2022;
+        assert_eq!(cfg(&host, &login, None).unwrap().port, 2022);
+        host.files.port = 0;
+        host.host = "pi.local:5901".into();
         // A Mac's own password is its account's.
         host.kind.clear();
         host.os = "mac".into();

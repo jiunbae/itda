@@ -1657,7 +1657,12 @@ function askDelete(id) {
 
 function connect(id) {
   // A files-only device has no screen: opening it opens its files.
-  if (filesOnly(hostById(id))) return window.ItdaFiles.launch(hostById(id));
+  // (A password typed in its editor but not saved goes with this first connection only.)
+  if (filesOnly(hostById(id))) {
+    const pw = S.pendingPw[id];
+    delete S.pendingPw[id];
+    return window.ItdaFiles.launch(hostById(id), false, null, pw || "");
+  }
   const s = S.sessions[id];
   if (s && s.state !== 'connecting') return send('focus', { id });
   showConnecting(id);
