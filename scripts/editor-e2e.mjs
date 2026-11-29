@@ -368,6 +368,7 @@ try {
     ['rfb_refused', '화면 공유를 알렸지만 연결 요청은 거부'],
     ['reset', '화면 공유를 알렸지만 연결을 여는 중 끊겼습니다'],
     ['auth', ''],
+    ...['ssh_auth', 'ssh_auth_publickey', 'ssh_auth_key_rejected', 'ssh_auth_passphrase', 'ssh_auth_agent', 'ssh_auth_password', 'ssh_auth_too_many', 'ssh_auth_account', 'ssh_auth_hint'].map(kind => [kind, '']),
   ]) {
     await page.evaluate(kind => itda.recv({ type: 'error', id: 'mac', kind }), kind);
     await error.waitFor();
