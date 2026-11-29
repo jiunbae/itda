@@ -1878,7 +1878,9 @@ function advertisedMacScreen(h) {
 function showError(id, kind, msg, canForgetSsh = true) {
   const h = hostById(id);
   const table = ERRORS();
-  let [title, lead, tips] = table[kind] || table.other;
+  const sshHint = kind.startsWith('ssh_auth_');
+  let [title, lead, tips] = table[sshHint ? 'ssh_auth' : kind] || table.other;
+  if (sshHint && msg) { lead = msg; tips = []; msg = ''; }
   const k = h ? kindOf(h) : 'mac';
   if (k !== 'mac') {
     // The tables speak about Macs; reword for PCs and other VNC servers.
@@ -1908,7 +1910,7 @@ function showError(id, kind, msg, canForgetSsh = true) {
   }
   if (MAC && ['timeout', 'unreachable', 'dns'].includes(kind)) tips = [...tips, T('error.localNetworkTip')];
   const name = h ? label(h) : 'Mac';
-  const primary = kind === 'auth' || kind === 'ssh_auth'
+  const primary = kind === 'auth' || kind === 'ssh_auth' || kind === 'ssh_auth_password'
     ? `<button class="btn primary" data-x="password" autofocus>${I('E72E')}${T('error.btn.password')}</button>`
     : kind === 'ssh_hostkey'
       ? (canForgetSsh ? `<button class="btn danger" data-x="trust">${I('E8D7')}${T('error.btn.trust')}</button>` : '')
@@ -1918,7 +1920,7 @@ function showError(id, kind, msg, canForgetSsh = true) {
       ? `<button class="btn primary" data-x="edit" autofocus>${I('E70F')}${T('editor.title.edit')}</button>`
       : `<button class="btn primary" data-x="retry" autofocus>${I('E72C')}${T('error.btn.retry')}</button>`;
   const secondary = kind !== 'need_user' ? `<button class="btn" data-x="edit">${I('E70F')}${T('editor.title.edit')}</button>` : '';
-  const topic = { refused: 'mac', auth: 'mac', need_user: 'mac', ssh_auth: 'accounts', ssh_refused: 'mac', ssh_hostkey: 'accounts', timeout: 'outside', unreachable: 'outside', dns: 'trouble', declined: 'windows' }[kind] || 'trouble';
+  const topic = sshHint ? 'accounts' : { refused: 'mac', auth: 'mac', need_user: 'mac', ssh_auth: 'accounts', ssh_refused: 'mac', ssh_hostkey: 'accounts', timeout: 'outside', unreachable: 'outside', dns: 'trouble', declined: 'windows' }[kind] || 'trouble';
   const help = `<button class="btn subtle left" data-x="help">${I('E897')}${T('error.btn.help')}</button>`;
   const guide = showGuide ? `<button class="btn sm" data-x="mac-setup-guide">${T('nearby.macGuide.title')}</button>` : '';
   const m = openModal('error', `<div class="dialog"><div class="body">

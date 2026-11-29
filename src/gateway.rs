@@ -1092,7 +1092,10 @@ fn proxy(c: TcpStream, id: &str, peer: SocketAddr, local: bool, size: Option<(u3
     };
     let raw = match raw {
         Ok(r) => r,
-        Err(e) => return fail(4000 + kind_code(rfb::classify(&e)), e.to_string()),
+        Err(e) => {
+            let kind = rfb::classify(&e);
+            return fail(4000 + kind_code(kind), ssh_auth_hint_code(kind).map(str::to_string).unwrap_or_else(|| e.to_string()));
+        }
     };
     // A high-performance session the Mac ends asks it why: one that ended because its screen
     // locked (the capture there shows only the lock screen's picture) or another user took it
@@ -1244,12 +1247,25 @@ pub(crate) fn open_hp(host: &store::Host, login: &store::Login, ssh_pass: &str) 
 }
 
 /// Prefer language-independent codes for the causes the existing SSH/RFB attempt identified.
+fn ssh_auth_hint_code(kind: &str) -> Option<&'static str> {
+    match kind {
+        "ssh_auth_publickey" => Some("srv.sshAuthPublicKey"),
+        "ssh_auth_key_rejected" => Some("srv.sshAuthKeyRejected"),
+        "ssh_auth_passphrase" => Some("srv.sshAuthPassphrase"),
+        "ssh_auth_agent" => Some("srv.sshAuthAgent"),
+        "ssh_auth_password" => Some("srv.sshAuthPassword"),
+        "ssh_auth_too_many" => Some("srv.sshAuthTooMany"),
+        "ssh_auth_account" => Some("srv.sshAuthAccount"),
+        _ => None,
+    }
+}
+
 fn hp_fallback_code(error: &io::Error) -> Option<&'static str> {
     match rfb::classify(error) {
         "ssh_refused" => Some("srv.hpSshRefused"),
         "ssh_auth" => Some("srv.hpSshAuth"),
         "hp_screen_denied" => Some("srv.hpScreenDenied"),
-        _ => None,
+        kind => ssh_auth_hint_code(kind),
     }
 }
 
@@ -1412,7 +1428,7 @@ fn kind_code(kind: &str) -> u16 {
         "refused" => 12,
         "timeout" | "unreachable" => 13,
         "dns" => 14,
-        "ssh_auth" => 20,
+        kind if tunnel::is_auth_failure(kind) => 20,
         "ssh_hostkey" => 21,
         "ssh_refused" => 22,
         "ssh_missing" => 23,
