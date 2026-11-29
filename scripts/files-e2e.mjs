@@ -287,9 +287,11 @@ try {
     await rejected.goto(`http://127.0.0.1:${appPort}/`);
     await rejected.locator('.card[data-id="files-fixture"]').waitFor();
     await askForFiles(rejected);
-    const hint = rejected.locator(".files-dialog-error").filter({ hasText: "SSH 서버가 제시한 키를 거부했습니다" });
+    const hint = rejected.locator(".files-dialog-error").filter({ hasText: /\S/ });
     await hint.waitFor();
-    assert(!(await hint.textContent()).includes(root), "SSH hint exposed the private-key path");
+    const message = await hint.textContent();
+    assert(!message.includes(root), "SSH hint exposed the private-key path");
+    assert(message.includes("SSH 서버가 제시한 키를 거부했습니다"), `Unexpected SSH hint: ${message}`);
     await rejected.close();
   } finally {
     fs.writeFileSync(authorized, goodKey);
