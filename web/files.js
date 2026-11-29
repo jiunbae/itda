@@ -409,8 +409,12 @@
       const policy = el.querySelector('[name="policy"]'), engine = el.querySelector('[name="engine"]');
       if (policy && engine) {
         const option = engine.querySelector('[value="rsync"]'), supported = !option.disabled;
-        const update = () => { option.disabled = !supported || policy.value !== "replace"; if (option.disabled && engine.value === "rsync") engine.value = "auto"; };
-        policy.addEventListener("change", update); update();
+        const update = () => {
+          option.disabled = !supported || !["replace", "compare"].includes(policy.value);
+          if (option.disabled && engine.value === "rsync") engine.value = "auto";
+        };
+        policy.addEventListener("change", update);
+        update();
       }
       el.querySelectorAll(".field").forEach((field, index) => {
         const label = field.querySelector("label"), input = field.querySelector("input,select,textarea");
@@ -1662,14 +1666,24 @@
     const partialFile = retry?.partial && !retry.partial.dir && move && names.includes(retry.partial.name) ? retry.partial.name : "";
     // Merging is proposed only when the cut-off folder is all that is left: for the other
     // names it would replace files the person chose to keep.
-    const policy = retry ? (partialFolder && names.length === 1 ? "replace" : retry.policy) : "keep";
+    const policy = retry ? (partialFolder && names.length === 1 && retry.policy !== "compare" ? "replace" : retry.policy) : "keep";
     const option = (value, text) => `<option value="${value}" ${value === policy ? "selected" : ""}>${text}</option>`;
+    const conflictField = `<div class="field">
+      <label>${T("files.transfer.policy")}</label>
+      <select class="input" name="policy" aria-describedby="files-prompt-policy-hint">
+        ${option("keep", T("files.policy.keep"))}
+        ${option("replace", T("files.policy.replace"))}
+        ${option("compare", T("files.policy.compare"))}
+        ${option("skip", T("files.policy.skip"))}
+      </select>
+      <p class="hint" id="files-prompt-policy-hint">${T(move ? "files.policy.compareMoveHint" : "files.policy.compareHint")}</p>
+    </div>`;
     const cancelled = retry?.state === "cancelled", count = names.length;
     const retryLead = move ? cancelled ? T("files.retry.lead.cancelled.move", { count }) : T("files.retry.lead.failed.move", { count }) : cancelled ? T("files.retry.lead.cancelled.copy", { count }) : T("files.retry.lead.failed.copy", { count });
     const retryNote = retry ? `<div class="files-retry-note"><p>${retryLead}${retry.done ? ` ${T("files.retry.done", { count: retry.done })}` : ""}</p>${partialFolder ? `<p>${move ? T("files.retry.partialFolder.move", { name: esc(partialFolder) }) : T("files.retry.partialFolder.copy", { name: esc(partialFolder) })} ${names.length > 1 ? T("files.retry.mergeOthers") : T("files.retry.merge")} ${move ? T("files.retry.skipKeep.move") : T("files.retry.skipKeep.copy")}</p>` : ""}${partialFile ? `<p>${T("files.retry.partialFile", { name: esc(partialFile) })}</p>` : ""}<p class="hint">${move ? T("files.retry.check.move") : T("files.retry.check.copy")}</p></div>` : "";
     const r = await prompt(
       retry ? move ? T("files.transfer.retryMove") : T("files.transfer.retryCopy") : move ? T("files.transfer.move") : T("files.transfer.copy"),
-      `${retryNote}<p><b>${esc(names.length === 1 ? names[0] : T("files.items", { count: names.length }))}</b></p><p class="hint">${esc(where(from, source, cross ? origin.id : id))} → ${esc(where(to, destination, id))}</p>${collisions.length ? `<p>${T("files.transfer.collisions", { count: collisions.length })}</p>` : listed ? "" : `<p class="hint">${T("files.transfer.unlisted")}</p>`}<div class="field"><label>${T("files.transfer.policy")}</label><select class="input" name="policy">${option("keep", T("files.policy.keep"))}${option("replace", T("files.policy.replace"))}${option("skip", T("files.policy.skip"))}</select></div><details><summary>${T("files.transfer.options")}</summary><div class="field"><label>${T("files.transfer.engine")}</label><select class="input" name="engine"><option value="auto">${T("files.engine.auto")}</option><option value="sftp" ${retry?.engine === "sftp" ? "selected" : ""}>${T("files.engine.sftp")}</option><option value="rsync" ${deltaEligible ? "" : "disabled"} ${retry?.engine === "rsync" && deltaEligible ? "selected" : ""}>${T("files.engine.rsync")}</option></select></div><p class="hint">${T("files.engine.hint")}</p></details>${move ? `<p class="hint">${T("files.transfer.moveHint")}</p>` : ""}`,
+      `${retryNote}<p><b>${esc(names.length === 1 ? names[0] : T("files.items", { count: names.length }))}</b></p><p class="hint">${esc(where(from, source, cross ? origin.id : id))} → ${esc(where(to, destination, id))}</p>${collisions.length ? `<p>${T("files.transfer.collisions", { count: collisions.length })}</p>` : listed ? "" : `<p class="hint">${T("files.transfer.unlisted")}</p>`}${conflictField}<details><summary>${T("files.transfer.options")}</summary><div class="field"><label>${T("files.transfer.engine")}</label><select class="input" name="engine"><option value="auto">${T("files.engine.auto")}</option><option value="sftp" ${retry?.engine === "sftp" ? "selected" : ""}>${T("files.engine.sftp")}</option><option value="rsync" ${deltaEligible ? "" : "disabled"} ${retry?.engine === "rsync" && deltaEligible ? "selected" : ""}>${T("files.engine.rsync")}</option></select></div><p class="hint">${T("files.engine.hint")}</p></details>${move ? `<p class="hint">${T("files.transfer.moveHint")}</p>` : ""}`,
       [
         ["cancel", T("common.cancel")],
         ["ok", retry ? move ? T("files.transfer.retryMoveButton") : T("files.transfer.retryCopyButton") : move ? T("transfers.move") : T("transfers.copy"), true],

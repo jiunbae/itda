@@ -274,6 +274,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("fx.transfer.kindConflict", "A file and a folder conflict, or the destination is a symbolic link"),
     ("fx.transfer.nfcRsync", "To save Korean file names on Windows in composed form, choose Auto or Standard transfer"),
     ("fx.transfer.rsyncNotHere", "rsync can’t be used for this operation. Choose Auto or Standard transfer"),
+    ("fx.transfer.contentsComparing", "Comparing file contents"),
     ("fx.transfer.rsyncComparing", "Comparing changed files and blocks"),
     ("fx.transfer.rsyncUnavailable", "rsync isn’t available"),
     ("fx.transfer.rsyncFallback", "rsync isn’t available, so copying with standard transfer"),

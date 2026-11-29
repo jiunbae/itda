@@ -274,6 +274,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("fx.transfer.kindConflict", "파일/폴더 종류가 충돌하거나 대상이 심볼릭 링크입니다"),
     ("fx.transfer.nfcRsync", "Windows에 한글 파일명을 완성형으로 저장하려면 자동 또는 일반 전송을 선택하세요"),
     ("fx.transfer.rsyncNotHere", "이 작업은 rsync를 사용할 수 없습니다. 자동 또는 일반 전송을 선택하세요"),
+    ("fx.transfer.contentsComparing", "파일 내용을 비교하고 있습니다"),
     ("fx.transfer.rsyncComparing", "변경된 파일과 블록을 비교하고 있습니다"),
     ("fx.transfer.rsyncUnavailable", "rsync를 사용할 수 없습니다"),
     ("fx.transfer.rsyncFallback", "rsync를 쓸 수 없어 일반 전송으로 복사합니다"),
