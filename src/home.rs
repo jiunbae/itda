@@ -66,6 +66,7 @@ enum Event {
     /// A session ended.
     Exit(String),
     SshChecked(Box<SshStart>, String, SshCheckResult),
+    RemoteSetupKeyExpired(String, String),
     Online(HashMap<String, bool>),
     Found(crate::mdns::Browse),
     Tailnet(crate::tailscale::Status, Option<u16>),
@@ -124,6 +125,17 @@ struct SshStart {
 enum SshOperation {
     Screen(ScreenStart),
     HighPerformance { cfg: SshCfg, action: HpAction },
+    RemoteSetup(Box<RemoteSetupStart>),
+}
+
+struct RemoteSetupStart {
+    request: String,
+    cfg: SshCfg,
+    choice: crate::remote_setup::Selection,
+    hosts: Vec<Host>,
+    accounts: Vec<store::Account>,
+    settings: Settings,
+    _busy: crate::remote_setup::Busy,
 }
 
 enum HpAction {
@@ -442,7 +454,12 @@ fn send(v: Value) {
         return test_bridge::push(v.to_string());
     }
     let script = format!("window.itda&&itda.recv({v})");
-    if v["type"] == "files_result" {
+    // Browser sharing information and remote-setup checks belong to the home window.
+    if v["type"] == "web" || v["type"] == "web_sessions" || v["type"] == "remote_setup"
+        || (v["type"] == "ssh_screen_challenge" && v["request"].is_string())
+    {
+        plat::eval_files("home", &script);
+    } else if v["type"] == "files_result" {
         if let Some(owner) = crate::files::preview::result_owner(&v) {
             plat::eval_files(&owner, &script);
         }
@@ -1343,6 +1360,9 @@ fn on_ipc(v: Value) {
             }
         }
         "web_info" => send(web_info()),
+        // Sign one browser (or every one) out of the web viewer; the list updates itself.
+        "web_revoke" => { crate::gateway::revoke(Some(&s(&v, "session"))); }
+        "web_revoke_all" => { crate::gateway::revoke(None); }
         "share_info" => send(share_info()),
         #[cfg(windows)]
         "share_reset_pw" | "share_set_pw" => {
@@ -1377,6 +1397,7 @@ fn on_ipc(v: Value) {
         "update_install" => update_install(),
         "quit_choice" => quit_choice(&s(&v, "choice"), match s(&v, "reason").as_str() { "update" => QuitReason::Update, _ => QuitReason::User }, v["ticket"].as_u64().unwrap_or(0)),
         "remote_setup_probe"=>remote_setup_probe(v),
+        "remote_setup_cancel_probe" => cancel_remote_setup_probe(&s(&v, "request"), None),
         "remote_setup_apply"=>{
             let request=s(&v,"request");let token=s(&v,"token");
             match crate::remote_setup::begin() {
@@ -1508,6 +1529,8 @@ static SERVING_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16
 
 /// Start/stop the gateway to match the settings, then tell the page.
 fn apply_web(w: &store::Web) {
+    // A browser signing in or out of the web viewer: the Sharing page's list follows.
+    let _ = crate::gateway::ON_SESSIONS.set(|| post(Event::Page(json!({"type": "web_sessions", "sessions": crate::gateway::sessions()}))));
     let r = if w.on { crate::gateway::start(w) } else { crate::gateway::stop(); Ok(()) };
     *WEB_ERR.lock().unwrap() = r.err().map(|e| e.to_string()).unwrap_or_default();
     send(web_info());
@@ -1541,6 +1564,7 @@ fn web_info() -> Value {
         "error": *WEB_ERR.lock().unwrap(),
         "tailscale": tailscale,
         "tailscale_error": *TS_ERR.lock().unwrap(),
+        "sessions": crate::gateway::sessions(),
     })
 }
 
@@ -1687,14 +1711,26 @@ fn finish_ssh_check(start: Box<SshStart>, token: String, result: SshCheckResult)
                 SshOperation::HighPerformance { cfg, action } => {
                     std::thread::spawn(move || run_hp(id, cfg, action));
                 }
+                SshOperation::RemoteSetup(setup) => {
+                    std::thread::spawn(move || run_remote_setup(*setup));
+                }
             }
         }
         SshCheckResult::Confirm(key) => {
             let cfg = &start.targets.front().expect("the pending SSH target").cfg;
             let screen = matches!(start.operation, SshOperation::Screen(_));
             let token = store::new_id();
-            let msg = json!({"type":"ssh_screen_challenge","id":id,"token":token,"screen":screen,
+            let mut msg = json!({"type":"ssh_screen_challenge","id":id,"token":token,"screen":screen,
                 "key":crate::tunnel::host_key_prompt(&key, &start.address, cfg)});
+            if let SshOperation::RemoteSetup(setup) = &start.operation {
+                msg["request"] = json!(setup.request);
+                let request = setup.request.clone();
+                let challenge = token.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(300));
+                    post(Event::RemoteSetupKeyExpired(request, challenge));
+                });
+            }
             home(|m| {
                 let entry = m.ssh_checks.get_mut(&id).unwrap();
                 entry.token = token;
@@ -1715,6 +1751,7 @@ fn finish_ssh_check(start: Box<SshStart>, token: String, result: SshCheckResult)
                     send(json!({"type":"error","id":id,"kind":kind,"msg":e.to_string(),"can_forget_ssh":can_forget}));
                 }
                 SshOperation::HighPerformance { action, .. } => hp_error(&id, &action, e.to_string()),
+                SshOperation::RemoteSetup(setup) => remote_setup_error(&setup.request, e.to_string()),
             }
         }
     }
@@ -1733,8 +1770,12 @@ fn answer_screen_key(id: &str, token: &str, approved: bool) {
         if approved {
             let token = token.to_string();
             std::thread::spawn(move || check_ssh_keys(start, token, &cancelled, Some(key)));
-        } else if let SshOperation::HighPerformance { action, .. } = start.operation {
-            hp_error(id, &action, tr!("ssh.hostKeyDeclined").into());
+        } else {
+            match start.operation {
+                SshOperation::HighPerformance { action, .. } => hp_error(id, &action, tr!("ssh.hostKeyDeclined").into()),
+                SshOperation::RemoteSetup(setup) => remote_setup_error(&setup.request, tr!("ssh.hostKeyDeclined").into()),
+                SshOperation::Screen(_) => {}
+            }
         }
     }
 }
@@ -1877,17 +1918,66 @@ fn remote_setup_probe(v:Value) {
         let cfg=crate::tunnel::SshCfg{host,port,user:s(&v,"user"),pass,vnc_port:0,key:login.ssh_key,key_pass:login.key_pass.unwrap_or_default(),key_alias:String::new()};
         crate::tunnel::ssh_target(&cfg)?;
         if cfg.host.trim().is_empty(){return Err(std::io::Error::other(tr!("app.remoteSetup.needAddress")));}
-        let busy=crate::remote_setup::begin()?;
-        Ok::<_,std::io::Error>((cfg,choice,hosts,accounts,settings,busy))
+        crate::remote_setup::validate_selection(&hosts, &accounts, &choice)?;
+        let busy = crate::remote_setup::begin()?;
+        Ok::<_, std::io::Error>(RemoteSetupStart {
+            request: request.clone(), cfg, choice, hosts, accounts, settings, _busy: busy,
+        })
     })();
     match result {
-        Err(e)=>send(json!({"type":"remote_setup","request":request,"error":e.to_string()})),
-        Ok((cfg,choice,hosts,accounts,settings,busy))=>{std::thread::spawn(move|| {
-            let _busy=busy;let progress=|stage:&str|post(Event::Page(json!({"type":"remote_setup","request":request,"stage":stage})));
-            let mut result=match crate::remote_setup::prepare(cfg,choice,hosts,accounts,settings,&progress){Ok(v)=>v,Err(e)=>json!({"type":"remote_setup","error":e.to_string()})};
-            result["request"]=json!(request);post(Event::Page(result));
-        });}
+        Err(e) => remote_setup_error(&request, e.to_string()),
+        Ok(setup) => {
+            let id = remote_setup_check_id(&request);
+            let (token, cancelled) = begin_ssh_check(&id);
+            let mut cfg = setup.cfg.clone();
+            cfg.pass.clear();
+            cfg.key.clear();
+            cfg.key_pass.clear();
+            let start = SshStart {
+                id,
+                address: cfg.host.clone(),
+                targets: VecDeque::from([SshTarget { cfg, fallback: false }]),
+                operation: SshOperation::RemoteSetup(Box::new(setup)),
+            };
+            std::thread::spawn(move || check_ssh_keys(Box::new(start), token, &cancelled, None));
+        }
     }
+}
+
+fn remote_setup_check_id(request: &str) -> String {
+    format!("remote-setup:{request}")
+}
+
+fn remote_setup_error(request: &str, error: String) {
+    send(json!({"type":"remote_setup","request":request,"error":error}));
+}
+
+fn cancel_remote_setup_probe(request: &str, expired_token: Option<&str>) {
+    let id = remote_setup_check_id(request);
+    let cancelled = home(|m| {
+        let entry = m.ssh_checks.get(&id)?;
+        if expired_token.is_some_and(|token| entry.token != token || entry.waiting.is_none()) {
+            return None;
+        }
+        m.ssh_checks.remove(&id)
+    });
+    if let Some(entry) = cancelled {
+        entry.cancelled.store(true, Relaxed);
+        if expired_token.is_some() {
+            remote_setup_error(request, tr!("ssh.hostKeyExpired").into());
+        }
+    }
+}
+
+fn run_remote_setup(setup: RemoteSetupStart) {
+    let RemoteSetupStart { request, cfg, choice, hosts, accounts, settings, _busy } = setup;
+    let progress = |stage: &str| post(Event::Page(json!({"type":"remote_setup","request":request,"stage":stage})));
+    let mut result = match crate::remote_setup::prepare(cfg, choice, hosts, accounts, settings, &progress) {
+        Ok(v) => v,
+        Err(e) => json!({"type":"remote_setup","error":e.to_string()}),
+    };
+    result["request"] = json!(request);
+    post(Event::Page(result));
 }
 
 fn on_session(id: &str, v: Value) {
@@ -2007,6 +2097,7 @@ fn drain() {
             Event::Session(id, v) => on_session(&id, v),
             Event::Exit(id) => on_exit(&id),
             Event::SshChecked(start, token, result) => finish_ssh_check(start, token, result),
+            Event::RemoteSetupKeyExpired(request, token) => cancel_remote_setup_probe(&request, Some(&token)),
             Event::Online(map) => {
                 let changed = home(|m| {
                     let mut c = false;
@@ -2346,7 +2437,7 @@ fn bonjour_changes<'a>(seen: &mut std::collections::BTreeMap<String, u32>, found
 /// Devices on the user's tailnet: reachable from anywhere, not just this Wi-Fi.
 fn scan_tailnet() {
     std::thread::spawn(|| {
-        let st = crate::tailscale::status();
+        let st = crate::tailscale::status(Some(&store::load_hosts()));
         if !st.installed {
             return;
         }

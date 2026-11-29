@@ -249,8 +249,9 @@ function onMessage(m) {
       showError(m.id, m.kind, m.msg, m.can_forget_ssh !== false);
       break;
     case 'ssh_screen_challenge': {
+      if (m.request && !window.ItdaRemoteSetup?.acceptsChallenge(m.request)) break;
       if (m.screen) closeModal('connecting');
-      const mkey = 'ssh-key';
+      const mkey = m.request ? 'ssh-setup-key' : 'ssh-key';
       const modal = openModal(mkey, `<div class="dialog small"><div class="body">
         <h2>${T('ssh.verify.title')}</h2>${sshFingerprint(m.key)}</div>
         <div class="foot"><button class="btn" data-x="cancel" autofocus>${T('common.cancel')}</button>
@@ -368,6 +369,11 @@ function onMessage(m) {
     case 'web':
       if (S.web?.tailscale?.serving && !m.tailscale?.serving && S.qrMode === 'ts') S.qrMode = null;
       S.web = m;
+      if (S.page === 'share') render();
+      break;
+    case 'web_sessions':
+      if (!S.web) break;
+      S.web = { ...S.web, sessions: m.sessions || [] };
       if (S.page === 'share') render();
       break;
     case 'system_theme':
@@ -527,7 +533,37 @@ function tailPeers() {
 
 function peerInBook(p) {
   const keys = [p.dns, p.ip, p.name, `${p.name}.local`].filter(Boolean).map((v) => v.toLowerCase());
-  return S.hosts.find((h) => keys.includes(h.host.toLowerCase().replace(/:\d+$/, '')));
+  const { splitAddress, defaultFilesPort } = window.ItdaSshAddress;
+  return S.hosts.find((h) => {
+    if ((h.kind === 'files') !== !!p.files_only) return false;
+    const address = (p.files_only && h.files?.host || splitAddress(h.host)[0]).toLowerCase().replace(/\.$/, '');
+    const port = h.files?.port || defaultFilesPort(h);
+    return keys.includes(address) && (!p.files_only || !p.ssh_port || p.ssh_port === port);
+  });
+}
+
+function addTailnetFiles(p) {
+  const host = p.dns || p.ip;
+  const add = (port) => openEdit({
+    host: host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`,
+    name: p.name, kind: 'files', os: 'linux',
+  });
+  if (p.ssh_port) return add(p.ssh_port);
+  const key = 'tailnet-ssh-port';
+  const modal = openModal(key, `<div class="dialog small"><form>
+    <div class="body"><h2>${T('nearby.sshPort.add')}</h2><p>${esc(host)}</p>
+    <div class="field"><label>${T('editor.ssh.port')}</label>
+      <input class="input" type="number" required min="1" max="65535" step="1" inputmode="numeric" autofocus></div></div>
+    <div class="foot"><button type="button" class="btn" data-x="cancel">${T('common.cancel')}</button>
+      <button class="btn primary">${T('nearby.add')}</button></div></form></div>`);
+  modal.querySelector('[data-x="cancel"]').onclick = () => closeModal(key);
+  modal.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    const port = modal.querySelector('input').valueAsNumber;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+    closeModal(key);
+    add(port);
+  };
 }
 
 function foundBanner() {
@@ -692,8 +728,11 @@ function foundRow(f) {
 
 function peerRow(p) {
   const os = { macOS: 'Mac', windows: 'Windows', linux: 'Linux' }[p.os] || p.os;
-  const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-files="${p.files_only ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
-  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${p.files_only ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}</span></div>${act}</div>`;
+  const files = p.files_only;
+  const label = T(files && !p.ssh_port ? 'nearby.sshPort.add' : 'nearby.add');
+  const act = `<button class="btn sm primary" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
+  const hint = files ? p.ssh_port ? ` · SSH ${esc(String(p.ssh_port))}` : ` · ${T('nearby.sshPort.unknown')}` : '';
+  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
 }
 
 function renderNearby() {
@@ -835,11 +874,25 @@ function webPanel(w) {
           <button class="btn sm subtle" data-act="pin-reset">${I('E72C')}${T('share.web.newPin')}</button></div>
         <span>${MAC ? T('share.web.safety.mac') : T('share.web.safety.pc')}</span>
       </div></div>
+    ${webSessions(info.sessions || [])}
     ${setting('E8D7', T('share.web.restrictDevices'), T('share.web.restrictDevices.desc'), toggle('restrict_devices', w.restrict_devices, 'web'))}
     ${deviceList}
     ${w.restrict_devices ? '' : setting('E8D7', T('share.web.allowEdits'), T('share.web.allowEdits.desc'), toggle('allow_edits', w.allow_edits !== false, 'web'))}
     <div class="setting last">${I('E968')}<div class="txt"><b>${T('share.port')}</b><span>${T('share.web.port.desc')}</span></div>
       <input class="input port" id="web-port" value="${esc(w.port)}" inputmode="numeric" aria-label="${T('share.port')}"></div>`;
+}
+
+// Browsers signed in to the web viewer: what kind, from where, since when, and a way to sign
+// each one (or all) out. (No tokens reach this page.)
+function webSessions(list) {
+  const time = (secs) => secs ? new Date(secs * 1000).toLocaleString(I18N.lang || undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  const rows = list.map((b) => `<li class="web-session" data-web-session="${esc(b.id)}">
+      <div class="txt"><b>${esc(b.agent || T('share.web.sessions.unknownBrowser'))}${b.known ? ` <span class="pill mute">${T('share.web.sessions.known')}</span>` : ''}${b.viewing ? ` <span class="pill ok">${T('share.web.sessions.viewing', { n: b.viewing })}</span>` : ''}${b.expired ? ` <span class="pill mute">${T('share.web.sessions.expired')}</span>` : ''}</b>
+      <span>${esc(b.source || '')} · ${T('share.web.sessions.since', { time: time(b.signed_in) })} · ${T('share.web.sessions.seen', { time: time(b.last_seen) })}</span></div>
+      <button class="btn sm" data-act="web-revoke" data-session="${esc(b.id)}" aria-label="${esc(T('share.web.sessions.revokeOne', { name: b.agent || T('share.web.sessions.unknownBrowser') }))}">${T('share.web.sessions.revoke')}</button></li>`).join('');
+  return `<section class="setting web-sessions" aria-label="${T('share.web.sessions.title')}">${I('E77B')}<div class="txt"><b>${T('share.web.sessions.title')}</b>
+      ${list.length ? `<ul class="web-session-list">${rows}</ul>` : `<span>${T('share.web.sessions.none')}</span>`}</div>
+      ${list.length > 1 ? `<button class="btn sm subtle" data-act="web-revoke-all">${T('share.web.sessions.revokeAll')}</button>` : ''}</section>`;
 }
 
 // One place for everything other devices use: the web viewer (browsers) and this PC's
@@ -2118,6 +2171,7 @@ function act(a, el) {
     case 'page': return go(el.dataset.page);
     case 'login-item-settings': return send('login_item_settings');
     case 'scan': return scan();
+    case 'add-tailnet-files': return addTailnetFiles({ dns: el.dataset.host, name: el.dataset.name, ssh_port: Number(el.dataset.port) });
     case 'add-found': {
       const os = el.dataset.os;
       const rdp = os === 'windows' && !el.dataset.itda;
@@ -2175,6 +2229,11 @@ function act(a, el) {
       const os = el.dataset.os;
       return openEdit(os === 'rdp' ? { kind: 'rdp', os: 'windows' } : { os });
     }
+    case 'web-revoke':
+      send('web_revoke', { session: el.dataset.session });
+      return toast(T('share.web.sessions.revoked'), 'E8D7');
+    case 'web-revoke-all':
+      return confirmDialog(T('share.web.sessions.revokeAll'), T('share.web.sessions.revokeAllText'), T('share.web.sessions.revokeAll'), true, () => { send('web_revoke_all'); toast(T('share.web.sessions.revoked'), 'E8D7'); });
     case 'pin-reset':
       return confirmDialog(T('share.resetPin.title'), T('share.resetPin.text'), T('share.resetPin.ok'), false, () => { S.web = {}; send('web_reset_pin'); toast(T('share.resetPin.done'), 'E72C'); });
   }
