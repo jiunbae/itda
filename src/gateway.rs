@@ -1174,7 +1174,7 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
                 // be over and switches back.)
                 let why = unavailable(&e);
                 LOCKED_FALLBACK.with(|l| l.set(why.is_some()));
-                record_mode(&host.id, json!({"hp": false, "setup": setup.is_some(), "locked": why.is_some(), "other_user": why == Some(Unavailable::OtherUser), "other_user_name": other_user_name(&e), "reason": e.to_string(), "code": setup}));
+                record_mode(&host.id, json!({"hp": false, "setup": setup.is_some(), "locked": why.is_some(), "other_user": why == Some(Unavailable::OtherUser), "other_user_name": other_user_name(&e), "reason": e.to_string(), "code": setup.or_else(|| hp_fallback_code(&e))}));
             }
         }
     }
@@ -1238,6 +1238,16 @@ pub(crate) fn open_hp(host: &store::Host, login: &store::Login, ssh_pass: &str) 
         _ => e,
     })?;
     Ok((t, raw))
+}
+
+/// Prefer language-independent codes for the causes the existing SSH/RFB attempt identified.
+fn hp_fallback_code(error: &io::Error) -> Option<&'static str> {
+    match rfb::classify(error) {
+        "ssh_refused" => Some("srv.hpSshRefused"),
+        "ssh_auth" => Some("srv.hpSshAuth"),
+        "hp_screen_denied" => Some("srv.hpScreenDenied"),
+        _ => None,
+    }
 }
 
 /// Why the Mac's high-performance sharing can't show its screen now, from its refusal: locked,
@@ -1415,6 +1425,16 @@ fn kind_code(kind: &str) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hp_fallback_codes_require_observed_failures() {
+        use super::*;
+        let refused = tunnel::classify("ssh: connect to host test port 22: Connection refused");
+        assert_eq!(hp_fallback_code(&refused), Some("srv.hpSshRefused"));
+        let denied = rfb::kinded(io::ErrorKind::PermissionDenied, "hp_screen_denied", "Screen Recording is disabled");
+        assert_eq!(hp_fallback_code(&denied), Some("srv.hpScreenDenied"));
+        assert_eq!(hp_fallback_code(&io::ErrorKind::TimedOut.into()), None);
+    }
+
     #[test]
     fn proxy_https_cookies_stay_on_the_https_listener_path() {
         use super::*;

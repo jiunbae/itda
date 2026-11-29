@@ -1822,7 +1822,7 @@ fn run_hp(id: String, cfg: SshCfg, action: HpAction) {
         }
         HpAction::Status(req) => hp_upgrade::status(&cfg).map(|status| {
             json!({"req":req,"status":true,"screen":status.screen,"access":status.access,"running":status.running,"quality":status.quality,
-                "quality_active":status.quality_active,"capture_width":status.capture.0,"capture_height":status.capture.1,
+                "quality_selected":status.quality_selected,"quality_active":status.quality_active,"capture_width":status.capture.0,"capture_height":status.capture.1,
                 "actions":status.actions,"curtain":status.curtain,"curtain_error":status.curtain_error})
         }),
         HpAction::Permissions(permission) => hp_upgrade::show_permissions(&cfg, permission.as_deref()).map(|()| json!({"helper":true})),

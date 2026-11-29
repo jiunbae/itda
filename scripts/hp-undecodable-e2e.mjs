@@ -54,13 +54,16 @@ try{
  assert((await p.evaluate(()=>wsUrls[1])).includes('nohp=1'),'did not reconnect through Screen Sharing');
  assert(!(await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off'))),'turned the saved high-performance choice off');
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('다시 시도'));
+ await p.locator('[data-t=hp-info]').click();
+ const details = p.locator('#sheet[data-kind=hp-info]');
+ assert((await details.innerText()).includes('고성능 영상을 표시하지 못했습니다'),'decoder fallback lacks a persistent explanation');
  // Another decoder error now (no H.264 on Screen Sharing, but whatever it is) doesn't loop.
  await p.evaluate(()=>{try{fixtureDecoder.fail();}catch(_){}});
  await p.waitForTimeout(300);
  assert(await p.evaluate(()=>wsUrls.length)===2,'a decoder error in Screen Sharing reconnected again');
  // The mode button tries high-performance again.
  globalThis.nextMode={hp:true};
- await hp.click();
+ await details.locator('[data-a=hp-action]').click();
  await p.waitForFunction(()=>wsUrls.length===3);
  assert(!(await p.evaluate(()=>wsUrls[2])).includes('nohp'),'retry still skipped high-performance');
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.classList.contains('on'));

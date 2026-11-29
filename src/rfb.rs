@@ -83,6 +83,9 @@ pub fn kinded(kind: io::ErrorKind, class: &'static str, msg: impl Into<String>) 
     io::Error::new(kind, Kinded(class, msg.into()))
 }
 
+/// Appended to the RFB refusal reason. Older viewers can still display the human-readable reason.
+pub(crate) const SCREEN_RECORDING_DENIED_SUFFIX: &str = "\nitda:screen-recording-denied";
+
 /// The server turned down the password itself (not a reason it gave, like a locked screen).
 pub fn auth_failed(e: &io::Error) -> bool {
     e.get_ref().and_then(|i| i.downcast_ref::<Kinded>()).is_some_and(|k| k.0 == "auth")
@@ -158,6 +161,19 @@ pub fn classify(e: &io::Error) -> &'static str {
         (ConnectionReset | ConnectionAborted | UnexpectedEof, _) => "reset",
         _ => "other",
     }
+}
+
+fn security_refusal(reason: &str) -> io::Error {
+    let reason = reason.trim();
+    if let Some(message) = reason.strip_suffix(SCREEN_RECORDING_DENIED_SUFFIX) {
+        return kinded(io::ErrorKind::PermissionDenied, "hp_screen_denied", message);
+    }
+    // A server that took the password but can't serve now can send a reason (e.g. screen locked).
+    let lower = reason.to_ascii_lowercase();
+    if !reason.is_empty() && !lower.contains("authentic") && !lower.contains("password") {
+        return denied(reason);
+    }
+    kinded(io::ErrorKind::PermissionDenied, "auth", tr!("rfb.authFailed", reason = reason))
 }
 
 fn refused_by_service(reason: String) -> io::Error {
@@ -253,12 +269,7 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     if sec != 1 || minor == 8 {
         if rd_u32(&mut r)? != 0 {
             let why = if minor == 8 { rd_reason(&mut r).unwrap_or_default() } else { String::new() };
-            // A server that took the password but can't serve now (Itda: the screen is
-            // locked, permission missing) says why; only a plain refusal is a wrong password.
-            if !why.trim().is_empty() && !why.to_ascii_lowercase().contains("authentic") && !why.to_ascii_lowercase().contains("password") {
-                return Err(denied(why.trim().to_string()));
-            }
-            return Err(kinded(io::ErrorKind::PermissionDenied, "auth", tr!("rfb.authFailed", reason = why)));
+            return Err(security_refusal(&why));
         }
     }
 
@@ -493,6 +504,18 @@ mod tests {
         assert!(super::check_size(15360, 4320).is_ok()); // three 5K side by side
         assert!(super::check_size(65535, 65535).is_err());
         assert!(super::check_size(40000, 10).is_err());
+    }
+
+    #[test]
+    fn screen_recording_refusal_has_a_stable_kind() {
+        use super::*;
+        let message = "Screen Recording permission is needed";
+        let tagged = security_refusal(&format!("{message}{SCREEN_RECORDING_DENIED_SUFFIX}"));
+        assert_eq!(classify(&tagged), "hp_screen_denied");
+        assert_eq!(tagged.to_string(), message);
+        assert!(!auth_failed(&tagged));
+        assert_ne!(classify(&security_refusal(message)), "hp_screen_denied");
+        assert!(auth_failed(&security_refusal("Authentication failed")));
     }
 
     #[test]
