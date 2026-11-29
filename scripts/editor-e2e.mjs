@@ -21,6 +21,70 @@ const engine = process.env.ENGINE || "chromium";
 const exe = engine === "chromium" ? process.env.CHROMIUM : process.env.WEBKIT;
 const browser = await pw[engine].launch(exe ? { executablePath: exe } : {});
 try {
+  // On Windows the editor has both display and input tabs to skip for files-only devices.
+  const windows = await browser.newPage({
+    locale: "en-US",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+  });
+  const windowsErrors = [];
+  windows.on("pageerror", (e) => windowsErrors.push(e.message));
+  await windows.addInitScript(() => (window.ipc = { postMessage: (s) => (window.sent ??= []).push(JSON.parse(s)) }));
+  await windows.goto(`http://127.0.0.1:${server.address().port}/?lang=en`);
+  await windows.evaluate(() => itda.recv({
+    type: "state",
+    hosts: [],
+    settings: { onboarded: false, theme: "light", defaults: {} },
+  }));
+  await windows.getByRole("button", { name: /^Files only \(NAS\/server\)/ }).click();
+  const windowsEditor = windows.locator('[data-key="edit"]');
+  assert(await windowsEditor.locator('[data-kind="files"]').getAttribute("class") === "on", "onboarding did not select files only");
+  assert(await windowsEditor.getByLabel("SSH password", { exact: true }).isVisible(), "onboarding did not open the SSH login editor");
+  const tablist = windowsEditor.getByRole("tablist");
+  assert(await tablist.getByRole("tab").count() === 2, "files-only editor exposes a display or input tab");
+  assert(await windowsEditor.locator('[data-tab="display"]').isHidden(), "Windows display tab is visible for files only");
+  assert(await windowsEditor.locator('[data-tab="input"]').isHidden(), "Windows input tab is visible for files only");
+  const generalTab = tablist.locator('[data-tab="general"]');
+  const connectionTab = tablist.locator('[data-tab="conn"]');
+  await windows.waitForTimeout(150); // Let the editor's initial-focus timer finish.
+  await generalTab.focus();
+  for (const [key, tab] of [
+    ["ArrowRight", connectionTab], ["ArrowRight", generalTab],
+    ["ArrowLeft", connectionTab], ["Home", generalTab], ["End", connectionTab],
+  ]) {
+    await windows.keyboard.press(key);
+    assert(await tab.getAttribute("aria-selected") === "true", `${key} selected the wrong files-only tab`);
+    assert(await tab.evaluate(el => document.activeElement === el), `${key} did not focus the selected files-only tab`);
+  }
+  await windows.keyboard.press("Home");
+
+  const addressCases = [
+    ["host:0", false], ["host:70000", false], ["host:", false], ["host:abc", false],
+    ["[::1]:0", false], ["[::1]:65536", false], ["[::1]:", false], ["[::1]:bad", false],
+    ["2001:db8:1::0", true], ["fe80::", true], ["::1", true], ["2001:db8::1", true],
+    ["[::1]", true], ["[::1]:65535", true], ["host:1", true], ["192.0.2.5:2222", true],
+  ];
+  const windowsSaved = () => windows.evaluate(() => (window.sent || []).filter(x => x.cmd === "save_host"));
+  const address = windowsEditor.getByRole("textbox", { name: "Address", exact: true });
+  for (const [value, valid] of addressCases) {
+    const before = (await windowsSaved()).length;
+    await address.fill(value);
+    await windowsEditor.locator('[data-x="save"]').click();
+    const saves = await windowsSaved();
+    assert(saves.length === before + Number(valid), `unexpected validation result for ${value}`);
+    if (!valid) {
+      assert(await windowsEditor.locator("#e-host").innerText(), `no validation message for ${value}`);
+      continue;
+    }
+    const { host, request } = saves.at(-1);
+    assert(host.host === value && host.kind === "files" && host.os === "linux", `changed submitted file profile for ${value}`);
+    await windows.evaluate(request => {
+      itda.recv({ type: "saved", id: "nas", request });
+      openEdit({ kind: "files", os: "linux" });
+    }, request);
+  }
+  assert(!windowsErrors.length, `Windows fixture errors: ${windowsErrors}`);
+  await windows.close();
+
   const page = await browser.newPage({locale:'ko-KR', userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36" });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -46,7 +110,12 @@ try {
   // A keyboard-only user must stay in the modal, including reverse traversal and
   // nested confirmations; closing restores the actual trigger rather than <body>.
   assert(await page.getByRole('dialog', { name: '연결 편집' }).count() === 1, 'editor has no named dialog');
-  assert(await page.locator('#user-label').getAttribute('for') === 'f-user', 'login label is not associated');
+  const namedEditor = page.getByRole('dialog', { name: '연결 편집' });
+  for (const name of ['이름', '주소', 'Mac 계정 이름']) {
+    assert(await namedEditor.getByRole('textbox', { name, exact: true }).isVisible(), `missing textbox label: ${name}`);
+  }
+  assert(await namedEditor.getByLabel('Mac 로그인 암호', { exact: true }).isVisible(), 'password field is unnamed');
+  assert(await namedEditor.getByRole('combobox', { name: '로그인', exact: true }).isVisible(), 'account selector is unnamed');
   for (let i = 0; i < 50; i++) {
     await page.keyboard.press(i < 25 ? 'Tab' : 'Shift+Tab');
     assert(await page.evaluate(() => !!document.activeElement.closest('#modals [data-key="edit"]')), 'Tab escaped the editor');
@@ -54,6 +123,7 @@ try {
   await page.locator('[data-tab=general]').focus();
   await page.keyboard.press('ArrowRight');
   assert(await page.locator('[data-tab=display]').getAttribute('aria-selected') === 'true', 'arrow key did not select display tab');
+  assert(await namedEditor.getByRole('combobox', { name: '다중 모니터 표시', exact: true }).isVisible(), 'monitor selector is unnamed');
   await page.keyboard.press('Home');
   assert(await page.locator('[data-tab=general]').getAttribute('aria-selected') === 'true', 'Home did not select first tab');
   await page.locator('#f-host').focus();
@@ -83,6 +153,13 @@ try {
   assert((await saved()).length === 0, "composing Enter saved the dialog");
   // HP turned on from the editor, then saved: the setup stays on.
   await page.locator("[data-tab=conn]").click();
+  assert(await namedEditor.getByRole('textbox', { name: '같은 네트워크 주소 (선택)', exact: true }).isVisible(), 'LAN address is unnamed');
+  assert(await namedEditor.getByRole('checkbox', { name: '클립보드 공유', exact: true }).isVisible(), 'clipboard option is unnamed');
+  const sshToggle = namedEditor.getByRole('checkbox', { name: 'SSH로 암호화해서 연결', exact: true });
+  await sshToggle.check();
+  assert(await namedEditor.getByLabel('SSH 사용자', { exact: true }).isVisible(), 'SSH user field is unnamed');
+  assert(await namedEditor.getByLabel('SSH 포트', { exact: true }).isVisible(), 'SSH port field is unnamed');
+  await sshToggle.uncheck();
   await page.locator("#hp-enable").click();
   assert((await page.evaluate(() => sent.at(-1))).cmd === "hp_upgrade", "켜기 did not ask for the upgrade");
   assert(await page.locator('[data-key=edit] .hp-setup').count() === 1, 'HP guide is outside editor keyboard scope');
@@ -221,7 +298,7 @@ try {
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only peer not added as files-only");
   await page.evaluate(() => { closeModal(); go("all"); });
   assert(!errors.length, `page errors: ${errors}`);
-  console.log("PASS: group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
+  console.log("PASS: address validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
   await browser.close();
   server.close();
