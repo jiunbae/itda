@@ -131,7 +131,7 @@ impl Endpoint {
             }
         }
     }
-    fn hash(&mut self, p: &str, size: u64, c: &Control) -> io::Result<Vec<u8>> {
+    fn hash(&mut self, p: &str, size: u64, c: &Control) -> io::Result<[u8; 32]> {
         struct Hash(Sha256);
         impl Write for Hash {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -157,7 +157,7 @@ impl Endpoint {
                 sink.write_all(&buf[..n])?;
             }
         }
-        Ok(sink.0.finalize().to_vec())
+        Ok(sink.0.finalize().into())
     }
 }
 struct Temp(PathBuf);
@@ -584,6 +584,7 @@ impl Context {
             }
             return Ok(());
         }
+        let mut compared_source_hash = None;
         if let Some(e) = existing {
             if e.dir {
                 return Err(error(tr!("fx.transfer.fileVsFolder", name = before.name)));
@@ -613,6 +614,7 @@ impl Context {
                         self.done += 1;
                         return Ok(());
                     }
+                    compared_source_hash = Some(source_hash);
                 } else if !self.moving {
                     self.done += 1;
                     return Ok(());
@@ -622,9 +624,10 @@ impl Context {
                 return Err(error(tr!("fx.transfer.fileExists", name = before.name)));
             }
         }
-        // Only a regular managed SFTP download can reuse a checkpoint. Moves and Finder
-        // exports keep their existing staging and deletion rules.
+        // A content comparison that found a difference requires a fresh copy. A checkpoint
+        // can contain older bytes even when its metadata and sampled regions still match.
         let download = if dst.sftp.is_none() && src.sftp.is_some() && !self.moving
+            && compared_source_hash.is_none()
             && self.policy != "exclusive" && before.size >= 8 << 20 && before.modified != 0
         {
             src.cfg.as_ref().and_then(|cfg| DownloadStage::new(cfg, from, &to).ok())
@@ -648,7 +651,7 @@ impl Context {
         };
         let control = self.control.clone();
         let result = (|| -> io::Result<()> {
-            let mut expected_hash = None;
+            let mut expected_hash = compared_source_hash;
             if let Some(s) = &mut dst.sftp {
                 if let Some(source) = &mut src.sftp {
                     if !self.same_fs {
@@ -731,18 +734,13 @@ impl Context {
             {
                 return Err(error(tr!("fx.transfer.changed")));
             }
-            if let Some(expected) = expected_hash {
-                if dst.hash(&staging, before.size, &control)? != expected {
+            if self.moving || expected_hash.is_some() {
+                let staged_hash = dst.hash(&staging, before.size, &control)?;
+                if expected_hash.is_some_and(|expected| expected != staged_hash)
+                    || (self.moving && src.hash(from, before.size, &control)? != staged_hash)
+                {
                     return Err(error(tr!("fx.transfer.hash")));
                 }
-            }
-            if self.moving
-                && src.hash(from, before.size, &control)?
-                    != dst.hash(&staging, before.size, &control)?
-            {
-                return Err(error(
-                    tr!("fx.transfer.hash"),
-                ));
             }
             control.check()?;
             let replace = dst.stat(&to)?.is_some();
@@ -1374,7 +1372,7 @@ mod tests {
                 .and_then(|(_, suffix)| suffix.split_whitespace().next()?.parse::<u64>().ok()))
                 .sum()
         };
-        for (index, change) in ["none", "mtime", "head", "tail"].into_iter().enumerate() {
+        for (index, change) in ["none", "mtime", "head", "tail", "compare"].into_iter().enumerate() {
             let seconds = 1_780_000_000 + index as u64 * 10;
             write_source(&payload, seconds);
             let transport = Arc::new(Control::default());
@@ -1391,9 +1389,21 @@ mod tests {
 
             let mut expected = payload.clone();
             if change != "none" {
-                let changed_at = if change == "tail" { checkpoint.bytes as usize - 1 } else { 0 };
+                let changed_at = match change {
+                    "tail" => checkpoint.bytes as usize - 1,
+                    "compare" => RESUME_SAMPLE as usize,
+                    _ => 0,
+                };
                 expected[changed_at] ^= 1;
                 write_source(&expected, seconds + u64::from(change == "mtime"));
+            }
+            let compare = change == "compare";
+            cx.compare_contents = compare;
+            if compare {
+                fs::write(&to, &payload).unwrap();
+                File::open(&to).unwrap().set_times(
+                    fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)),
+                ).unwrap();
             }
             let resumed = Arc::new(Mutex::new(Vec::new()));
             let events = resumed.clone();
@@ -1406,13 +1416,22 @@ mod tests {
                 "head" => RESUME_SAMPLE,
                 _ => 0,
             };
-            assert_eq!(recorded_reads(), expected.len() as u64 - offset + sampled, "SFTP server byte count: {change}");
+            let comparison_bytes = if compare { expected.len() as u64 } else { 0 };
+            assert_eq!(recorded_reads(), expected.len() as u64 - offset + sampled + comparison_bytes, "SFTP server byte count: {change}");
             assert_eq!(Sha256::digest(fs::read(&to).unwrap()), Sha256::digest(expected));
             let events = resumed.lock().unwrap();
-            assert!(!events.is_empty() && events.iter().all(|e| e["resumed_bytes"].as_u64() == Some(offset)));
+            if compare {
+                assert!(events.iter().any(|e| e["bytes"].is_number()));
+                assert!(events.iter().all(|e| e["resumed_bytes"].as_u64().unwrap_or(0) == 0));
+                assert_eq!(saved().bytes, checkpoint.bytes);
+                DownloadStage::discard(&stage.checkpoint);
+            } else {
+                assert!(!events.is_empty() && events.iter().all(|e| e["resumed_bytes"].as_u64() == Some(offset)));
+            }
             assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
         }
 
+        cx.compare_contents = false;
         write_source(&payload, 1_780_000_030);
         let control = cx.control.clone();
         let stop = control.clone();
