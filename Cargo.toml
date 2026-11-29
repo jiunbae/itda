@@ -27,6 +27,7 @@ ironrdp-graphics = "0.9"
 ironrdp-pdu = "0.9"
 ironrdp-dvc = "0.8"
 ironrdp-displaycontrol = "0.8"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 unicode-normalization = "0.1"

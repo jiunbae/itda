@@ -13,10 +13,13 @@ use crate::ws;
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod known;
+mod pin;
 
 const INDEX: &str = include_str!("../web/viewer/index.html");
 const CSS: &str = include_str!("../web/viewer/viewer.css");
@@ -31,12 +34,16 @@ const ICON_PNG_512: &[u8] = include_bytes!("../assets/itda-512.png");
 const SW: &str = include_str!("../web/viewer/sw.js");
 
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
-const MAX_FAILS: u32 = 5;
-const LOCKOUT: Duration = Duration::from_secs(60);
+
+struct WebCredentials {
+    pin: zeroize::Zeroizing<String>,
+    known_devices: Option<known::Devices>,
+}
 
 struct Running {
     port: u16,
     policy: Arc<store::Web>,
+    credentials: Arc<WebCredentials>,
     stop: Arc<AtomicBool>,
     /// The accept loop; joined on stop so the port is free again right away.
     thread: std::thread::JoinHandle<()>,
@@ -51,17 +58,9 @@ struct SessionToken {
     secure: bool,
 }
 static TOKENS: Mutex<Vec<SessionToken>> = Mutex::new(Vec::new());
-/// Wrong PINs per source (address): (count, locked until). One device guessing locks only
-/// itself out; ALL_FAILS bounds guessing from many addresses at once.
-static FAILS: Mutex<Option<Fails>> = Mutex::new(None);
-const MAX_ALL_FAILS: u32 = 50;
-const MAX_SOURCES: usize = 1024;
+// Survives viewer restarts and settings changes within the process.
+static PIN_LIMITER: Mutex<Option<pin::Limiter>> = Mutex::new(None);
 
-#[derive(Default)]
-struct Fails {
-    per: HashMap<std::net::IpAddr, (u32, Option<Instant>)>,
-    all: (u32, Option<Instant>),
-}
 /// Open browser sessions of the web viewer, closed when it stops.
 /// Each entry leaves with its connection (`LiveConn`), so remote viewers don't pile up sockets.
 static LIVE: Mutex<Vec<(u64, TcpStream)>> = Mutex::new(Vec::new());
@@ -116,6 +115,10 @@ pub fn running() -> Option<u16> {
     RUNNING.lock().unwrap().as_ref().map(|r| r.port)
 }
 
+pub fn access_pin() -> String {
+    RUNNING.lock().unwrap().as_ref().map_or_else(String::new, |running| running.credentials.pin.as_str().to_owned())
+}
+
 /// Start (or restart on a new port). Errors are for the person: port busy etc.
 pub fn start(policy: &store::Web) -> io::Result<()> {
     if RUNNING.lock().unwrap().as_ref().is_some_and(|running| running.policy.as_ref() == policy) {
@@ -127,9 +130,19 @@ pub fn start(policy: &store::Web) -> io::Result<()> {
     let port = l.local_addr()?.port(); // the real one, also when asked for 0
     let stop = Arc::new(AtomicBool::new(false));
     let policy = Arc::new(policy.clone());
-    let thread = serve(l, Some(policy.clone()), stop.clone())?;
+    // Vault I/O happens once when opening the listener, never in a request or the limiter.
+    let pin = store::web_pin()?;
+    let known_devices = match store::web_device_key() {
+        Ok(key) => Some(known::Devices::new(key.as_bytes())),
+        Err(e) => {
+            crate::log!("web: returning-browser cookies unavailable: {e}");
+            None
+        }
+    };
+    let credentials = Arc::new(WebCredentials { pin, known_devices });
+    let thread = serve(l, Some(policy.clone()), Some(credentials.clone()), stop.clone())?;
     crate::log!("web viewer on port {port}");
-    *RUNNING.lock().unwrap() = Some(Running { port, policy, stop, thread });
+    *RUNNING.lock().unwrap() = Some(Running { port, policy, credentials, stop, thread });
     Ok(())
 }
 
@@ -141,7 +154,7 @@ pub fn local_url(id: &str) -> io::Result<String> {
     if g.is_none() {
         let l = TcpListener::bind(("127.0.0.1", 0))?;
         let port = l.local_addr()?.port();
-        serve(l, None, Arc::new(AtomicBool::new(false)))?;
+        serve(l, None, None, Arc::new(AtomicBool::new(false)))?;
         crate::log!("local viewer on port {port}");
         *g = Some((port, random_token()));
     }
@@ -180,7 +193,10 @@ const MAX_LINE: u64 = 8 << 10;
 const REQUEST_TIME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 
 /// Blocking accept, so a new connection is served at once; `stop()` wakes it with a connect.
-fn serve(l: TcpListener, policy: Option<Arc<store::Web>>, stop: Arc<AtomicBool>) -> io::Result<std::thread::JoinHandle<()>> {
+fn serve(
+    l: TcpListener, policy: Option<Arc<store::Web>>, credentials: Option<Arc<WebCredentials>>,
+    stop: Arc<AtomicBool>,
+) -> io::Result<std::thread::JoinHandle<()>> {
     Ok(std::thread::spawn(move || {
         while !stop.load(Relaxed) {
             match l.accept() {
@@ -196,9 +212,10 @@ fn serve(l: TcpListener, policy: Option<Arc<store::Web>>, stop: Arc<AtomicBool>)
                     // Small frames (cursor, one tile) must not wait for Nagle + delayed ACK.
                     let _ = c.set_nodelay(true);
                     let policy = policy.clone();
+                    let credentials = credentials.clone();
                     let stop = stop.clone();
                     std::thread::spawn(move || {
-                        if let Err(e) = handle(c, peer, policy.as_deref(), &stop) {
+                        if let Err(e) = handle(c, peer, policy.as_deref(), credentials.as_deref(), &stop) {
                             crate::log!("web {peer}: {e}");
                         }
                         OPEN.fetch_sub(1, Relaxed);
@@ -230,7 +247,6 @@ pub fn stop() {
         let _ = s.shutdown(Shutdown::Both);
     }
     TOKENS.lock().unwrap().retain(|t| t.local);
-    *FAILS.lock().unwrap() = None;
 }
 
 /// Addresses other devices can use: every LAN IPv4 (Tailscale's 100.x included).
@@ -428,8 +444,15 @@ fn api_error(code: &str, text: &str) -> serde_json::Value {
     json!({"error": text, "code": code})
 }
 
-fn token_of(req: &Req) -> Option<String> {
-    req.headers.get("cookie")?.split(';').find_map(|kv| kv.trim().strip_prefix("itda=").map(str::to_string))
+fn cookie_of<'a>(req: &'a Req, name: &str) -> Option<&'a str> {
+    req.headers.get("cookie")?.split(';').find_map(|pair| {
+        let (key, value) = pair.trim().split_once('=')?;
+        (key == name).then_some(value)
+    })
+}
+
+fn token_of(req: &Req) -> Option<&str> {
+    cookie_of(req, "itda")
 }
 
 fn authed(req: &Req, local: bool, secure: bool) -> bool {
@@ -460,58 +483,59 @@ fn same_origin(req: &Req) -> bool {
     }
 }
 
-/// Who is signing in, for counting wrong PINs: the peer, or behind `tailscale serve` (which
-/// connects from this machine) the address it forwards for.
-fn source(req: &Req, peer: SocketAddr) -> std::net::IpAddr {
-    let fwd = || req.headers.get("x-forwarded-for").and_then(|v| v.split(',').next()).and_then(|v| v.trim().parse().ok());
-    if peer.ip().is_loopback() { fwd().unwrap_or(peer.ip()) } else { peer.ip() }
+/// Direct connections use the peer. Only a local proxy may assert a tailnet login
+/// or forward an address, and its appended address is last in X-Forwarded-For.
+fn source(req: &Req, peer: SocketAddr) -> pin::Source {
+    if !peer.ip().is_loopback() {
+        return peer.ip().into();
+    }
+    if let Some(login) = req.headers.get("tailscale-user-login").map(|s| s.trim()).filter(|s| !s.is_empty() && s.len() <= 256) {
+        return pin::Source::Tailnet(login.to_string());
+    }
+    let forwarded = req.headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse::<IpAddr>().ok());
+    forwarded.unwrap_or(peer.ip()).into()
 }
 
-fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, stop: &AtomicBool) -> io::Result<()> {
-    let from = source(req, peer);
-    // (A lock that has run out starts the count afresh.)
-    let locked = |f: &mut (u32, Option<Instant>)| match f.1 {
-        Some(until) if Instant::now() < until => true,
-        Some(_) => { *f = (0, None); false }
-        None => false,
-    };
-    {
-        let mut g = FAILS.lock().unwrap();
-        let f = g.get_or_insert_with(Fails::default);
-        if locked(&mut f.all) || f.per.get_mut(&from).is_some_and(locked) {
-            return json_resp(c, "429 Too Many Requests", api_error("srv.pinLocked", tr!("gw.pinLocked")));
-        }
-    }
+fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentials: &WebCredentials, stop: &AtomicBool) -> io::Result<()> {
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
+    let signed_devices = credentials.known_devices.as_ref().zip(wall);
+    let known_id = signed_devices.and_then(|(key, now)| key.validate(cookie_of(req, known::COOKIE)?, now, secure));
+    let from = known_id.map_or_else(|| source(req, peer), pin::Source::Device);
     let pin = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v["pin"].as_str().map(str::to_string)).unwrap_or_default();
-    if !eq_ct(pin.trim().as_bytes(), store::web_pin(false).as_bytes()) {
-        let mut g = FAILS.lock().unwrap();
-        let f = g.get_or_insert_with(Fails::default);
-        if !f.per.contains_key(&from) && f.per.len() >= MAX_SOURCES {
-            // Bounded memory: keep the sources still locked out; past that, only the total counts.
-            f.per.retain(|_, x| x.1.is_some_and(|u| Instant::now() < u));
+    let decision = {
+        let mut limiter = PIN_LIMITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stop.load(Relaxed) {
+            return Ok(());
         }
-        let n = if f.per.contains_key(&from) || f.per.len() < MAX_SOURCES {
-            let mine = f.per.entry(from).or_insert((0, None));
-            mine.0 += 1;
-            if mine.0 >= MAX_FAILS {
-                mine.1 = Some(Instant::now() + LOCKOUT);
+        let now = Instant::now();
+        limiter.get_or_insert_with(|| pin::Limiter::new(now)).check(now, from, || {
+            eq_ct(pin.trim().as_bytes(), credentials.pin.as_bytes())
+        })
+    };
+    match decision {
+        pin::Decision::Accepted => {}
+        pin::Decision::Wrong { source_delay, budget_exhausted } => {
+            if !source_delay.is_zero() {
+                crate::log!("web: PIN attempts for one source paused for {} s", source_delay.as_secs());
             }
-            mine.0
-        } else {
-            0
-        };
-        f.all.0 += 1;
-        if f.all.0 >= MAX_ALL_FAILS {
-            f.all.1 = Some(Instant::now() + LOCKOUT);
+            if budget_exhausted {
+                crate::log!("web: a PIN attempt budget is depleted; waiting for refill");
+            }
+            return json_resp(c, "401 Unauthorized", api_error("srv.pinWrong", tr!("gw.pinWrong")));
         }
-        crate::log!("web: wrong PIN from {from} ({n})");
-        return json_resp(c, "401 Unauthorized", api_error("srv.pinWrong", tr!("gw.pinWrong")));
+        pin::Decision::RetryAfter(wait) => {
+            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() != 0);
+            let mut body = api_error("srv.pinLocked", tr!("gw.pinLocked"));
+            body["retry_after"] = json!(seconds);
+            return respond(c, "429 Too Many Requests", "application/json; charset=utf-8",
+                &format!("Retry-After: {seconds}\r\n"), body.to_string().as_bytes());
+        }
     }
-    if let Some(f) = FAILS.lock().unwrap().as_mut() {
-        f.per.remove(&from);
+    let mut headers = new_session(false, secure, Some(stop))?;
+    if let Some(cookie) = signed_devices.and_then(|(key, now)| key.cookie(known_id, now, secure)) {
+        headers.push_str(&cookie);
     }
-    let cookie = new_session(false, secure, Some(stop))?;
-    respond(c, "200 OK", "application/json; charset=utf-8", &cookie, b"{\"ok\":true}")
+    respond(c, "200 OK", "application/json; charset=utf-8", &headers, b"{\"ok\":true}")
 }
 
 /// A fresh session; returns its Set-Cookie header line.
@@ -876,7 +900,10 @@ fn web_device_path(path: &str) -> Option<&str> {
         .or_else(|| path.strip_prefix("/thumb/").map(|id| id.trim_end_matches(".png")))
 }
 
-fn handle(mut c: TcpStream, peer: SocketAddr, policy: Option<&store::Web>, stop: &AtomicBool) -> io::Result<()> {
+fn handle(
+    mut c: TcpStream, peer: SocketAddr, policy: Option<&store::Web>, credentials: Option<&WebCredentials>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     let local = policy.is_none();
     c.set_read_timeout(Some(Duration::from_secs(15)))?;
     let mut r = BufReader::new(c.try_clone()?);
@@ -910,7 +937,10 @@ fn handle(mut c: TcpStream, peer: SocketAddr, policy: Option<&store::Web>, stop:
         ("GET", "/icon-512.png") => asset(&mut c, &req, "image/png", ICON_PNG_512),
         ("GET", "/sw.js") => respond(&mut c, "200 OK", "text/javascript; charset=utf-8", "", SW.as_bytes()),
         ("GET", "/auth") if local => local_auth(&mut c, &req),
-        ("POST", "/api/login") if same_origin(&req) && !local => login(&mut c, &req, peer, secure, stop),
+        ("POST", "/api/login") if same_origin(&req) && !local => {
+            let credentials = credentials.ok_or_else(|| io::Error::other("web viewer credentials unavailable"))?;
+            login(&mut c, &req, peer, secure, credentials, stop)
+        }
         ("POST", "/api/logout") if ok && same_origin(&req) => {
             if let Some(t) = token_of(&req) {
                 TOKENS.lock().unwrap().retain(|token| token.value != t);
@@ -1412,6 +1442,39 @@ mod tests {
     }
 
     #[test]
+    fn known_device_cookie_does_not_authenticate_a_browser() {
+        use super::*;
+        let policy = store::Web::default();
+        let credentials = WebCredentials {
+            pin: zeroize::Zeroizing::new("123456".into()),
+            known_devices: Some(known::Devices::new(&[41; 32])),
+        };
+        let exchange = |method: &str, path: &str, cookie: &str, body: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            write!(client, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            handle(server, peer, Some(&policy), Some(&credentials), &AtomicBool::new(false)).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            response
+        };
+        let response = exchange("POST", "/api/login", "", r#"{"pin":"123456"}"#);
+        assert!(response.starts_with("HTTP/1.1 200"));
+        let cookies: Vec<_> = response.lines().filter_map(|line| line.strip_prefix("Set-Cookie: "))
+            .filter_map(|cookie| cookie.split(';').next()).collect();
+        assert_eq!(cookies.len(), 2);
+        let device = cookies.iter().find(|cookie| cookie.starts_with("itda_known_device=")).unwrap();
+        assert!(exchange("GET", "/api/me", device, "").starts_with("HTTP/1.1 401"));
+        let wrong = exchange("POST", "/api/login", device, r#"{"pin":"654321"}"#);
+        assert!(wrong.starts_with("HTTP/1.1 401"));
+        assert!(!wrong.contains("Set-Cookie"));
+        let login = exchange("POST", "/api/login", device, r#"{"pin":"123456"}"#);
+        assert!(login.starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
     fn web_device_limit_covers_connections_previews_and_diagnostics() {
         use super::*;
         let web = store::Web { restrict_devices: true, allowed_hosts: vec!["abc".into()], ..Default::default() };
@@ -1446,7 +1509,7 @@ mod tests {
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             write!(client, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n").unwrap();
             let (server, peer) = listener.accept().unwrap();
-            handle(server, peer, Some(&policy), &AtomicBool::new(false)).unwrap();
+            handle(server, peer, Some(&policy), None, &AtomicBool::new(false)).unwrap();
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
             assert!(response.starts_with("HTTP/1.1 403"), "{method} {path}: {response}");
@@ -1610,15 +1673,49 @@ mod tests {
     }
 
     #[test]
-    fn wrong_pins_count_per_source() {
-        let req = |xff: Option<&str>| super::Req { method: "POST".into(), path: "/api/login".into(), query: String::new(), headers: xff.map(|v| [("x-forwarded-for".to_string(), v.to_string())].into_iter().collect()).unwrap_or_default(), body: Vec::new() };
-        let lan: std::net::SocketAddr = "192.168.0.9:5000".parse().unwrap();
+    fn login_source_prefers_tailnet_identity_only_from_loopback() {
+        let req = |headers: &[(&str, &str)]| super::Req {
+            method: "POST".into(),
+            path: "/api/login".into(),
+            query: String::new(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            body: Vec::new(),
+        };
+        let lan: std::net::SocketAddr = "192.0.2.9:5000".parse().unwrap();
         let local: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
-        // Direct clients can't pick their own source with a header.
-        assert_eq!(super::source(&req(Some("10.9.9.9")), lan), lan.ip());
-        // Behind tailscale serve (from this machine): the address it forwards for.
-        assert_eq!(super::source(&req(Some("100.64.1.2, 127.0.0.1")), local).to_string(), "100.64.1.2");
-        assert_eq!(super::source(&req(None), local), local.ip());
+        let xff = ("x-forwarded-for", "192.0.2.8, 100.64.1.2");
+        let user = ("tailscale-user-login", "member@example.test");
+        assert_eq!(super::source(&req(&[xff, user]), lan), lan.ip().into());
+        assert_eq!(super::source(&req(&[xff, user]), local), super::pin::Source::Tailnet("member@example.test".into()));
+        assert_eq!(super::source(&req(&[xff]), local), "100.64.1.2".parse::<std::net::IpAddr>().unwrap().into());
+        assert_eq!(super::source(&req(&[("x-forwarded-for", "100.64.1.2, invalid")]), local), local.ip().into());
+        assert_eq!(super::source(&req(&[]), local), local.ip().into());
+    }
+
+    #[test]
+    fn proxy_prefixes_do_not_bypass_source_backoff() {
+        use super::{pin, source, Req};
+        let now = std::time::Instant::now();
+        let mut limiter = pin::Limiter::new(now);
+        let peer = "127.0.0.1:5000".parse().unwrap();
+        let mut verified = 0;
+        for n in 1..=12 {
+            let req = Req {
+                method: "POST".into(),
+                path: "/api/login".into(),
+                query: String::new(),
+                headers: [("x-forwarded-for".into(), format!("192.0.2.{n}, 100.64.1.2"))].into(),
+                body: Vec::new(),
+            };
+            let decision = limiter.check(now, source(&req, peer), || {
+                verified += 1;
+                false
+            });
+            if n > 5 {
+                assert!(matches!(decision, pin::Decision::RetryAfter(_)));
+            }
+        }
+        assert_eq!(verified, 5);
     }
 
     #[test]

@@ -119,6 +119,7 @@ I18N.add('en', {
   'onboard.choice.phone.sub': 'Opens in a browser with one QR code',
   'onboard.choice.linux': 'Linux · other VNC',
   'onboard.choice.linux.sub': 'Devices with a VNC server',
+  'onboard.choice.files': 'Files only (NAS/server)',
   'onboard.skip': 'Skip',
   'onboard.mac.step1': 'On the Mac, open <b>System Settings → General → Sharing</b> and turn on <b>Screen Sharing</b>. If <b>Remote Management</b> is on, you can leave it on; that works too.',
   'onboard.mac.step2': 'Click ⓘ next to Screen Sharing and check that your account is under <b>Allow access for</b>. With Remote Management, click ⓘ → <b>Options</b> and turn on <b>Observe</b> and <b>Control</b> for your account.',

@@ -2002,6 +2002,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-video-toolbox",
  "qrcode",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

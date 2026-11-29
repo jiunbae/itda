@@ -859,21 +859,81 @@ pub fn share_password(set: Option<&str>, reset: bool) -> String {
     p
 }
 
-/// The web viewer's access PIN (6 digits), created on first use.
-pub fn web_pin(reset: bool) -> String {
-    // Test runs keep their own PIN so they never touch the real one.
-    let key = if std::env::var_os("ITDA_TEST_HTTP").is_some() { "web-pin-test" } else { "web-pin" };
-    let t = target(key);
-    if !reset {
-        if let Some(p) = cred_read(&t) {
-            return p;
+// Test runs keep their own web credentials so they never touch the real ones.
+fn web_credential_id(pin: bool) -> &'static str {
+    match (pin, std::env::var_os("ITDA_TEST_HTTP").is_some()) {
+        (true, false) => "web-pin",
+        (true, true) => "web-pin-test",
+        (false, false) => "web-device-key",
+        (false, true) => "web-device-key-test",
+    }
+}
+
+fn make_web_pin() -> std::io::Result<String> {
+    let mut bytes = [0u8; 4];
+    // Rejection sampling keeps all six-digit PINs equally likely.
+    loop {
+        getrandom::getrandom(&mut bytes).map_err(std::io::Error::other)?;
+        let n = u32::from_le_bytes(bytes);
+        if n < u32::MAX / 1_000_000 * 1_000_000 {
+            return Ok(format!("{:06}", n % 1_000_000));
         }
     }
-    let mut b = [0u8; 4];
-    let _ = getrandom::getrandom(&mut b);
-    let pin = format!("{:06}", u32::from_le_bytes(b) % 1_000_000);
-    set_password(key, Some(&pin));
-    pin
+}
+
+pub fn web_pin() -> std::io::Result<zeroize::Zeroizing<String>> {
+    let saved = get_password_checked(web_credential_id(true))?;
+    web_pin_or_create(saved, set_password_checked)
+}
+
+fn web_pin_or_create(
+    saved: Option<String>,
+    write: impl FnMut(&str, Option<&str>) -> std::io::Result<()>,
+) -> std::io::Result<zeroize::Zeroizing<String>> {
+    if let Some(pin) = saved.map(zeroize::Zeroizing::new) {
+        if pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(pin);
+        }
+    }
+    let pin = zeroize::Zeroizing::new(make_web_pin()?);
+    write_new_web_pin(&pin, write)?;
+    Ok(pin)
+}
+
+fn write_new_web_pin(
+    pin: &str,
+    mut write: impl FnMut(&str, Option<&str>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    // Never publish a new PIN while cookies signed by the previous key still work.
+    write(web_credential_id(false), Some(&make_web_device_key()?))?;
+    write(web_credential_id(true), Some(pin))
+}
+
+fn make_web_device_key() -> std::io::Result<zeroize::Zeroizing<String>> {
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(&mut *bytes).map_err(std::io::Error::other)?;
+    Ok(zeroize::Zeroizing::new(bytes.iter().map(|b| format!("{b:02x}")).collect()))
+}
+
+pub fn web_device_key() -> std::io::Result<zeroize::Zeroizing<String>> {
+    let id = web_credential_id(false);
+    if let Some(key) = get_password_checked(id)?.map(zeroize::Zeroizing::new) {
+        if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(key);
+        }
+    }
+    let key = make_web_device_key()?;
+    set_password_checked(id, Some(&key))?;
+    Ok(key)
+}
+
+pub fn reset_web_pin() -> std::io::Result<()> {
+    let old = get_password_checked(web_credential_id(true))?.map(zeroize::Zeroizing::new);
+    let mut pin = zeroize::Zeroizing::new(make_web_pin()?);
+    while old.as_ref().is_some_and(|old| **old == *pin) {
+        pin = zeroize::Zeroizing::new(make_web_pin()?);
+    }
+    write_new_web_pin(&pin, set_password_checked)
 }
 
 pub fn get_password(id: &str) -> Option<String> {
@@ -934,6 +994,32 @@ pub fn set_password_checked(id: &str, pass: Option<&str>) -> std::io::Result<()>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_or_invalid_web_pin_replaces_signing_key_before_saving_pin() {
+        for stored in [None, Some("invalid".to_owned())] {
+            let mut written = Vec::new();
+            let pin = super::web_pin_or_create(stored, |id, value| {
+                written.push((id.to_owned(), value.unwrap().to_owned()));
+                Ok(())
+            }).unwrap();
+            assert_eq!(written.len(), 2);
+            assert_eq!(written[0].0, super::web_credential_id(false));
+            assert_eq!(written[0].1.len(), 64);
+            assert!(written[0].1.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!(written[1], (super::web_credential_id(true).into(), pin.to_string()));
+            assert_eq!(pin.len(), 6);
+            assert!(pin.bytes().all(|b| b.is_ascii_digit()));
+        }
+        let pin = super::web_pin_or_create(Some("012345".into()), |_, _| panic!("valid PIN must not rotate the key")).unwrap();
+        assert_eq!(pin.as_str(), "012345");
+
+        let result = super::web_pin_or_create(None, |id, _| {
+            assert_eq!(id, super::web_credential_id(false), "must not save a PIN after key rotation fails");
+            Err(std::io::Error::other("test vault rejected the signing key"))
+        });
+        assert!(result.is_err());
+    }
+
     use super::*;
 
     #[test]

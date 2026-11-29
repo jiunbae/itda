@@ -235,14 +235,13 @@ function signIn(why = '') {
 // stops or restarts (the web viewer turned off, the computer restarted).
 const expired = () => signIn(() => T('viewer.login.expired'));
 
-// Wrong PINs: 5 from one device lock it out for 1 minute (src/gateway.rs MAX_FAILS, LOCKOUT).
-// The lock started at the latest with the first refusal seen here, so 60 s is an upper bound.
-const LOCK_SECS = 60;
+// Older gateways omit the remaining time and use a one-minute lockout.
 let lockTimer;
-function lockedOut() {
+function lockedOut(retryAfter) {
   const btn = $('#loginForm button');
   if (lockTimer) return;
-  const until = Date.now() + LOCK_SECS * 1000;
+  const seconds = Number.isInteger(retryAfter) && retryAfter > 0 ? retryAfter : 60;
+  const until = Date.now() + seconds * 1000;
   btn.disabled = true;
   const tick = () => {
     const left = Math.ceil((until - Date.now()) / 1000);
@@ -268,7 +267,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
     $('#pin').value = '';
     return loadHosts();
   }
-  if (r.status === 429) { $('#pin').value = ''; return lockedOut(); }
+  if (r.status === 429) { $('#pin').value = ''; return lockedOut(r.data.retry_after); }
   tx($('#loginError'), r.status === 401 ? () => T('viewer.login.wrongPin') : r.data.error ? () => srvText(r.data.error, r.data.code) : () => T('viewer.login.failed'));
   $('#pin').select();
 });

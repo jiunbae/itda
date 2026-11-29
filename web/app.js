@@ -570,6 +570,7 @@ function showOnboarding(step = 'welcome') {
         ${choice('win', 'E7F8', T('onboard.choice.win'), T('onboard.choice.win.sub'))}
         ${choice('phone', 'E8EA', MAC ? T('onboard.choice.phone.mac') : T('onboard.choice.phone.pc'), T('onboard.choice.phone.sub'))}
         ${choice('linux', 'E756', T('onboard.choice.linux'), T('onboard.choice.linux.sub'))}
+        ${choice('files', 'E8B7', T('onboard.choice.files'), T('kind.files.hint'))}
       </div>
       <div class="foot"><span class="ob-dots"><i class="on"></i><i></i><i></i></span><button class="btn subtle" data-ob="skip">${T('onboard.skip')}</button></div>`,
     mac: () => `<div class="ob-body"><h2>${I('E7F4')} ${T('onboard.choice.mac')}</h2>
@@ -620,6 +621,7 @@ function showOnboarding(step = 'welcome') {
     else if (a === 'win-itda') openEdit({ os: 'windows' });
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
     else if (a === 'linux') openEdit({ os: 'linux' });
+    else if (a === 'files') openEdit({ kind: 'files', os: 'linux' });
     else if (a === 'phone-on') { go('share'); act('share-all-on'); }
   }));
 }
@@ -1147,7 +1149,10 @@ function openModal(key, html, opts = {}) {
   scrim.querySelectorAll('.opt').forEach(opt => {
     const label = opt.querySelector('.txt b');
     const input = opt.querySelector('input[type=checkbox]');
-    if (label && input) { label.id ||= `option-label-${++accessibleId}`; input.setAttribute('aria-labelledby', label.id); }
+    if (label && input && !input.hasAttribute('aria-label') && !input.hasAttribute('aria-labelledby')) {
+      label.id ||= `option-label-${++accessibleId}`;
+      input.setAttribute('aria-labelledby', label.id);
+    }
   });
   scrim.querySelectorAll('.reveal').forEach(button => { button.removeAttribute('tabindex'); });
   scrim.addEventListener('keydown', e => {
@@ -1366,7 +1371,7 @@ function openEdit(init = {}, mode = {}) {
       <span class="hint">${T('editor.group.hint')}</span></div>`;
   const sshBox = `<div class="ssh-box" ${KD.ssh ? '' : 'hidden'}>
         <div class="opt"><span class="i ssh-ico">&#xE72E;</span><div class="txt"><b>${T('editor.ssh')} <a href="#" class="help-link" data-help="accounts">${T('common.learnMore')}</a></b><span>${T('editor.ssh.desc')}</span></div>
-          <label class="switch"><input type="checkbox" id="f-ssh" ${ssh.on ? 'checked' : ''}><span></span></label></div>
+          <label class="switch"><input type="checkbox" id="f-ssh" aria-label="${esc(T('editor.ssh'))}" ${ssh.on ? 'checked' : ''}><span></span></label></div>
         <div class="row" id="ssh-fields" ${ssh.on ? '' : 'hidden'}>
           <div class="field"><label>${T('editor.ssh.user')}</label><input class="input" id="f-ssh-user" value="${esc(ssh.user)}" placeholder="${T('editor.ssh.user.ph')}"></div>
           <div class="field"><label>${T('editor.ssh.port')}</label><input class="input" id="f-ssh-port" value="${ssh.port || ''}" placeholder="22" inputmode="numeric"><span class="err" id="e-ssh"></span></div>
@@ -1379,11 +1384,11 @@ function openEdit(init = {}, mode = {}) {
         ${hp.on ? '<label class="switch"><input type="checkbox" id="f-hp" checked><span></span></label>' : (existing ? `<button type="button" class="btn sm" id="hp-enable">${T('editor.hp.enable')}</button>` : '')}</div>
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
   const general = `<div data-pane="general">
-      ${quick ? '' : `<div class="field"><label>${T('editor.kind')}</label><div class="seg kind-seg">
+      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="group" aria-labelledby="f-kind-title">
           ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
-      ${quick ? '' : `<div class="field"><label>${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host"></span></div>`}
+      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host"></span></div>`}
       ${groupField}
       <div class="field"><label>${T('editor.login')}</label>
         <select class="input" id="f-account">
@@ -1394,8 +1399,8 @@ function openEdit(init = {}, mode = {}) {
         <span class="hint" id="acct-hint">${h.account ? acctHint(h.account) : T('editor.accountHint')}</span></div>
       <div id="own-creds" ${h.account ? 'hidden' : ''}>
         <div class="row">
-          <div class="field" id="user-field" ${KD.user ? '' : 'hidden'}><label id="user-label">${KD.user || ''}</label><input class="input" id="f-user" value="${esc(h.user)}" placeholder="${KD.userPh || ''}" ${quick || existing ? 'autofocus' : ''}><span class="hint" id="user-hint">${KD.userHint || ''}</span><button type="button" class="btn sm subtle" id="account-name-help" data-act="account-name-help" ${K0 === 'mac' ? '' : 'hidden'}>${T('common.findAccountName')}</button></div>
-          <div class="field"><label id="pass-label">${KD.pass}</label><div class="input-wrap"><input class="input" id="f-pass" type="password" placeholder="${hasPw && !h.account ? T('common.pwSavedPh') : KD.pass}"><button class="reveal i" tabindex="-1" title="${T('common.showPassword')}">&#xE7B3;</button></div></div>
+          <div class="field" id="user-field" ${KD.user ? '' : 'hidden'}><label id="user-label" for="f-user">${KD.user || ''}</label><input class="input" id="f-user" value="${esc(h.user)}" placeholder="${KD.userPh || ''}" ${quick || existing ? 'autofocus' : ''}><span class="hint" id="user-hint">${KD.userHint || ''}</span><button type="button" class="btn sm subtle" id="account-name-help" data-act="account-name-help" ${K0 === 'mac' ? '' : 'hidden'}>${T('common.findAccountName')}</button></div>
+          <div class="field"><label id="pass-label" for="f-pass">${KD.pass}</label><div class="input-wrap"><input class="input" id="f-pass" type="password" placeholder="${hasPw && !h.account ? T('common.pwSavedPh') : KD.pass}"><button class="reveal i" tabindex="-1" title="${T('common.showPassword')}">&#xE7B3;</button></div></div>
         </div>
         <label class="check"><input type="checkbox" id="f-save" ${hasPw || !existing ? 'checked' : ''}>${T('common.savePassword')} <span style="color:var(--text-3);font-size:12px">${MAC ? T('editor.savePw.where.mac') : T('editor.savePw.where.pc')}</span></label>
       </div>
@@ -1443,7 +1448,8 @@ ${quick ? sshBox : ''}
     m.querySelectorAll('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== b.dataset.tab));
   }));
   m.querySelector('.tabs')?.addEventListener('keydown', e => {
-    const tabs = [...m.querySelectorAll('[role=tab]')], i = tabs.indexOf(document.activeElement);
+    const tabs = [...e.currentTarget.querySelectorAll('[role=tab]:not([hidden])')];
+    const i = tabs.indexOf(document.activeElement);
     if (i < 0 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
@@ -1609,8 +1615,10 @@ ${quick ? sshBox : ''}
     if (!host.host) msg = T('editor.err.hostRequired');
     else if (/\s/.test(host.host)) msg = T('editor.err.hostSpace');
     else {
-      const port = host.host.match(/^[^\[\]]+:(\d*)$/) || host.host.match(/^\[.*\]:(\d*)$/);
-      if (port && !(+port[1] > 0 && +port[1] < 65536)) msg = T('editor.err.port');
+      // Like split_host, only brackets or a single colon delimit an explicit port.
+      const port = (host.host.match(/^\[[^\]]+\]:(.*)$/)
+        || host.host.match(/^[^:\[\]]+:([^:]*)$/))?.[1];
+      if (port !== undefined && !(/^\d+$/.test(port) && +port > 0 && +port < 65536)) msg = T('editor.err.port');
     }
     if (e) { e.textContent = msg; m.querySelector('#f-host').classList.toggle('bad', !!msg); }
     const raw = m.querySelector('#f-ssh-port').value.trim();

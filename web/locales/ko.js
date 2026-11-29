@@ -119,6 +119,7 @@ I18N.add('ko', {
   'onboard.choice.phone.sub': 'QR 하나로 브라우저에서 엽니다',
   'onboard.choice.linux': 'Linux · 기타 VNC',
   'onboard.choice.linux.sub': 'VNC 서버가 있는 기기',
+  'onboard.choice.files': '파일만 열기 (NAS·서버)',
   'onboard.skip': '건너뛰기',
   'onboard.mac.step1': 'Mac에서 <b>시스템 설정 → 일반 → 공유</b>를 열고 <b>화면 공유</b>를 켭니다. <b>원격 관리</b>가 켜져 있다면 그대로 두어도 연결됩니다.',
   'onboard.mac.step2': '화면 공유 옆 ⓘ → <b>접근 허용</b>에 내 계정이 있는지 확인합니다. 원격 관리라면 ⓘ → <b>옵션</b>에서 내 계정에 <b>관찰</b>과 <b>제어</b>를 켭니다.',
