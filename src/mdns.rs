@@ -7,6 +7,7 @@
 
 use serde::Serialize;
 use std::collections::HashMap;
+use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 #[cfg(windows)]
 use std::net::ToSocketAddrs;
@@ -86,7 +87,7 @@ fn lan(ip: Ipv4Addr) -> bool {
 }
 
 #[cfg(not(windows))]
-fn set_multicast_if(s: &UdpSocket, ip: Ipv4Addr) {
+fn set_multicast_if(s: &UdpSocket, ip: Ipv4Addr) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     extern "C" {
         fn setsockopt(fd: i32, level: i32, name: i32, value: *const core::ffi::c_void, len: u32) -> i32;
@@ -94,46 +95,108 @@ fn set_multicast_if(s: &UdpSocket, ip: Ipv4Addr) {
     const IPPROTO_IP: i32 = 0;
     const IP_MULTICAST_IF: i32 = 9;
     if ip.is_unspecified() {
-        return;
+        return Ok(());
     }
     let addr = u32::from_ne_bytes(ip.octets());
-    unsafe { setsockopt(s.as_raw_fd(), IPPROTO_IP, IP_MULTICAST_IF, (&addr as *const u32).cast(), 4) };
+    let result = unsafe { setsockopt(s.as_raw_fd(), IPPROTO_IP, IP_MULTICAST_IF, (&addr as *const u32).cast(), 4) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 #[cfg(windows)]
-fn set_multicast_if(s: &UdpSocket, ip: Ipv4Addr) {
+fn set_multicast_if(s: &UdpSocket, ip: Ipv4Addr) -> io::Result<()> {
     use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IP_MULTICAST_IF};
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, WSAGetLastError, IPPROTO_IP, IP_MULTICAST_IF};
+    if ip.is_unspecified() {
+        return Ok(());
+    }
     let addr = u32::from_ne_bytes(ip.octets());
-    unsafe { setsockopt(s.as_raw_socket() as usize, IPPROTO_IP, IP_MULTICAST_IF, &addr as *const u32 as *const u8, 4) };
+    let result = unsafe { setsockopt(s.as_raw_socket() as usize, IPPROTO_IP, IP_MULTICAST_IF, &addr as *const u32 as *const u8, 4) };
+    if result == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() })) }
 }
 
-/// Browse for about `wait`, returning every device that answered.
-pub fn browse(wait: Duration) -> Vec<Found> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStatus {
+    Finished,
+    PermissionDenied,
+    SocketError,
+}
+
+pub struct Browse {
+    pub found: Vec<Found>,
+    pub status: ScanStatus,
+}
+
+#[derive(Default)]
+struct ScanSockets {
+    denied: bool,
+}
+
+impl ScanSockets {
+    /// A timeout keeps the interface in play. A hard error removes it from this scan.
+    fn failed(&mut self, error: &io::Error) -> bool {
+        match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => false,
+            kind => {
+                self.denied |= kind == io::ErrorKind::PermissionDenied;
+                true
+            }
+        }
+    }
+
+    fn status(&self, listening: bool) -> ScanStatus {
+        if listening {
+            ScanStatus::Finished
+        } else if self.denied {
+            ScanStatus::PermissionDenied
+        } else {
+            ScanStatus::SocketError
+        }
+    }
+}
+
+/// Browse for about `wait`. Keep socket failures distinct from a completed scan.
+pub fn browse(wait: Duration) -> Browse {
     let q = query();
-    let socks: Vec<UdpSocket> = local_ipv4()
+    let mut outcome = ScanSockets::default();
+    let mut socks: Vec<UdpSocket> = local_ipv4()
         .into_iter()
         .filter_map(|ip| {
-            let s = UdpSocket::bind((ip, 0)).ok()?;
-            set_multicast_if(&s, ip);
-            s.send_to(&q, "224.0.0.251:5353").ok()?;
-            s.set_read_timeout(Some(Duration::from_millis(100))).ok()?;
-            Some(s)
+            let open = || -> io::Result<UdpSocket> {
+                let s = UdpSocket::bind((ip, 0))?;
+                set_multicast_if(&s, ip)?;
+                s.set_read_timeout(Some(Duration::from_millis(100)))?;
+                s.send_to(&q, "224.0.0.251:5353")?;
+                Ok(s)
+            };
+            match open() {
+                Ok(s) => Some(s),
+                Err(error) => {
+                    outcome.failed(&error);
+                    None
+                }
+            }
         })
         .collect();
     let mut recs = Records::default();
     let end = Instant::now() + wait;
     let mut buf = [0u8; 9000];
-    // A busy network never goes quiet, so keep to the deadline even mid-burst.
-    while Instant::now() < end {
-        for s in &socks {
-            while Instant::now() < end {
-                let Ok((n, from)) = s.recv_from(&mut buf) else { break };
-                recs.parse(&buf[..n], from);
+    // A busy interface must not get more than one turn before the others can read.
+    while !socks.is_empty() && Instant::now() < end {
+        socks.retain(|s| {
+            if Instant::now() >= end {
+                return true;
             }
-        }
+            match s.recv_from(&mut buf) {
+                Ok((n, from)) => {
+                    recs.parse(&buf[..n], from);
+                    true
+                }
+                Err(error) => !outcome.failed(&error),
+            }
+        });
     }
-    recs.found()
+    Browse { found: recs.found(), status: outcome.status(!socks.is_empty()) }
 }
 
 #[derive(Default)]
@@ -486,6 +549,21 @@ mod tests {
         let n = rrs(&mut p);
         p[7] = n as u8;
         p
+    }
+
+    #[test]
+    fn classifies_injected_socket_errors_and_timeouts() {
+        use io::ErrorKind::*;
+        let mut sockets = ScanSockets::default();
+        for kind in [WouldBlock, TimedOut, Interrupted] {
+            assert!(!sockets.failed(&kind.into()));
+            assert_eq!(sockets.status(true), ScanStatus::Finished);
+        }
+        assert!(sockets.failed(&NetworkUnreachable.into()));
+        assert_eq!(sockets.status(false), ScanStatus::SocketError);
+        assert!(sockets.failed(&PermissionDenied.into()));
+        assert_eq!(sockets.status(false), ScanStatus::PermissionDenied);
+        assert_eq!(sockets.status(true), ScanStatus::Finished, "another interface could listen");
     }
 
     #[test]

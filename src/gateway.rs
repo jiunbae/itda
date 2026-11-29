@@ -623,7 +623,7 @@ fn hosts_json() -> serde_json::Value {
 fn nearby_json() -> serde_json::Value {
     let ts = std::thread::spawn(crate::tailscale::status);
     let mut out: Vec<serde_json::Value> = crate::mdns::browse(Duration::from_millis(1500))
-        .into_iter()
+        .found.into_iter()
         .map(|f| {
             let os = if f.os == "windows" { "windows" } else { "mac" };
             // A PC with Itda but sharing off can still be opened over Remote Desktop.
@@ -1410,6 +1410,8 @@ fn kind_code(kind: &str) -> u16 {
         "ssh_hostkey" => 21,
         "ssh_refused" => 22,
         "ssh_missing" => 23,
+        "reset" => 24,
+        "rfb_refused" => 25,
         "rdp_confirm_key" => 35,
         "rdp_needs_owner" => 36,
         "rdp_changed_key" => 37,

@@ -401,6 +401,8 @@ fieldset.web-devices { display: flex; flex-wrap: wrap; gap: 8px 16px; min-inline
 .found.acct .btn { flex: none; }
 .section-head .btn { margin-left: 4px; }
 .note-line { color: var(--text-2); font-size: 13px; margin: 4px 2px 10px; }
+.nearby-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.input.mac-setup-guide { height: auto; padding: 8px 11px; resize: vertical; line-height: 1.55; }
 .note-line a, .ts-box a { color: var(--accent); }
 .viewers { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--radius); background: var(--warn-soft); }
 .viewers .i { color: var(--warn); }

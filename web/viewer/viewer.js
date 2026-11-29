@@ -604,6 +604,8 @@ const CLOSE_TEXT = {
   4020: (h) => [T('viewer.err.4020.title'), T(kindOf(h) === 'mac' ? 'viewer.err.4020.mac' : 'viewer.err.4020.other')],
   4021: () => [T('viewer.err.4021.title'), T('viewer.err.4021.text')],
   4022: () => [T('viewer.err.4022.title'), T('viewer.err.4022.text')],
+  4024: () => [T('viewer.err.4024.title'), T('viewer.err.4024.text')],
+  4025: () => [T('error.rfbRefused.title'), T('error.rfbRefused.lead')],
 };
 // Failures that the same saved login can't fix: offer to correct it instead of only retrying
 // (the editor never shows a saved password; it only replaces it).
@@ -648,7 +650,7 @@ $('#status').addEventListener('click', (e) => {
 });
 
 // Close codes → the app's error kinds (the same words the Windows viewer reports).
-const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing' };
+const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing', 4024: 'reset', 4025: 'rfb_refused' };
 const RETRIES = 10;
 
 // High-performance video this browser can't decode (some Mac's encoder output it rejects) left

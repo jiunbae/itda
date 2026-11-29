@@ -65,7 +65,7 @@ enum Event {
     /// A session ended.
     Exit(String),
     Online(HashMap<String, bool>),
-    Found(Vec<crate::mdns::Found>),
+    Found(crate::mdns::Browse),
     Tailnet(crate::tailscale::Status, bool),
     /// Result of turning `tailscale serve` on/off.
     TsServe(Result<(), String>),
@@ -111,6 +111,7 @@ struct Home {
     sessions: HashMap<String, Sess>,
     online: HashMap<String, bool>,
     found: Vec<crate::mdns::Found>,
+    scan_status: Option<crate::mdns::ScanStatus>,
     /// Address passed on the command line: offer to connect once the page is up.
     pending_quick: Option<String>,
     ready: bool,
@@ -460,6 +461,7 @@ fn send_state() {
             "files_jobs": crate::files::background_jobs(),
             "online": m.online,
             "found": m.found,
+            "scan_status": m.scan_status,
             "dark": plat::system_dark(),
             "os_lang": crate::i18n::os_lang(),
             "ssh_ok": crate::tunnel::ssh_exe().is_some(),
@@ -1803,9 +1805,12 @@ fn drain() {
                     send(json!({"type": "online", "online": o}));
                 }
             }
-            Event::Found(list) => {
-                home(|m| m.found = list.clone());
-                send(json!({"type": "found", "found": list}));
+            Event::Found(scan) => {
+                home(|m| {
+                    m.found = scan.found.clone();
+                    m.scan_status = Some(scan.status);
+                });
+                send(json!({"type": "found", "found": scan.found, "scan_status": scan.status}));
             }
             Event::Tailnet(st, serving) => {
                 SERVING.store(serving, Relaxed);
@@ -2082,7 +2087,8 @@ fn start_discovery() {
         let mut seen = std::collections::BTreeMap::<String, u32>::new();
         loop {
             scan_tailnet();
-            let mut found = crate::mdns::browse(Duration::from_millis(1500));
+            let mut scan = crate::mdns::browse(Duration::from_millis(1500));
+            let found = &mut scan.found;
             found.retain(|f| f.name.to_ascii_lowercase() != me && !f.hostname.to_ascii_lowercase().starts_with(&format!("{me}.")));
             found.sort_by(|a, b| a.name.cmp(&b.name));
             let (added, gone) = bonjour_changes(&mut seen, found.iter().map(|f| f.host.as_str()));
@@ -2090,7 +2096,7 @@ fn start_discovery() {
                 crate::log!("bonjour: {} known, +{added:?} -{gone:?}", seen.len());
             }
             // Always answer: a scan the page asked for waits for this.
-            post(Event::Found(found));
+            post(Event::Found(scan));
             let g = SCAN_WAKE.lock().unwrap();
             let (mut g, _) = SCAN_CV.wait_timeout_while(g, probe_interval(), |w| !*w).unwrap();
             *g = false;
