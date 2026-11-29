@@ -1400,6 +1400,7 @@ fn kind_code(kind: &str) -> u16 {
         "ssh_hostkey" => 21,
         "ssh_refused" => 22,
         "ssh_missing" => 23,
+        "ssh_unknown_key" => 26,
         "rdp_confirm_key" => 35,
         "rdp_needs_owner" => 36,
         "rdp_changed_key" => 37,

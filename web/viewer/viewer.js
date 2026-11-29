@@ -603,6 +603,7 @@ const CLOSE_TEXT = {
   4014: () => [T('viewer.err.4014.title'), T('viewer.err.4014.text')],
   4020: (h) => [T('viewer.err.4020.title'), T(kindOf(h) === 'mac' ? 'viewer.err.4020.mac' : 'viewer.err.4020.other')],
   4021: () => [T('viewer.err.4021.title'), T('viewer.err.4021.text')],
+  4026: () => [T('ssh.verify.title'), T('error.sshUnknown.lead')],
   4022: () => [T('viewer.err.4022.title'), T('viewer.err.4022.text')],
 };
 // Failures that the same saved login can't fix: offer to correct it instead of only retrying
@@ -648,7 +649,7 @@ $('#status').addEventListener('click', (e) => {
 });
 
 // Close codes → the app's error kinds (the same words the Windows viewer reports).
-const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing' };
+const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing', 4026: 'ssh_unknown_key' };
 const RETRIES = 10;
 
 // High-performance video this browser can't decode (some Mac's encoder output it rejects) left

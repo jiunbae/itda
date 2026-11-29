@@ -242,7 +242,7 @@ function onMessage(m) {
       showError(m.id, m.kind, m.msg, m.can_forget_ssh !== false);
       break;
     case 'ssh_screen_challenge': {
-      closeModal('connecting');
+      if (m.screen) closeModal('connecting');
       const mkey = 'ssh-key';
       const modal = openModal(mkey, `<div class="dialog small"><div class="body">
         <h2>${T('ssh.verify.title')}</h2>${sshFingerprint(m.key)}</div>
@@ -254,7 +254,7 @@ function onMessage(m) {
       modal.querySelector('[data-x="trust-ssh"]').onclick = () => {
         approved = true;
         closeModal(mkey);
-        showConnecting(m.id);
+        if (m.screen) showConnecting(m.id);
       };
       break;
     }
@@ -1681,7 +1681,9 @@ function askDelete(id) {
 // ---------------------------------------------------------------- connect flow
 
 function sshFingerprint(key) {
-  return `<p>${esc(key.host)}</p><p class="lead">${T('ssh.verify.text')}</p>
+  const destination = key.user ? `${key.user} @ ${key.address}` : key.address;
+  return `<p>${T('ssh.verify.destination')} <b>${esc(destination)}</b></p>
+    <p>${T('ssh.verify.sshName')} <b>${esc(key.host)}</b></p><p class="lead">${T('ssh.verify.text')}</p>
     <p><code class="ssh-fingerprint">${esc(key.fingerprint)}</code></p>`;
 }
 
@@ -1766,6 +1768,7 @@ const ERRORS = () => ({
   ssh_auth: [T('error.sshAuth.title'), T('error.sshAuth.lead'), [T('error.sshAuth.tip1'), T('error.sshAuth.tip2')]],
   ssh_hostkey: [T('error.sshHostkey.title'), T('error.sshHostkey.lead'), [T('error.sshHostkey.tip1'), T('error.sshHostkey.tip2')]],
   ssh_refused: [T('error.sshRefused.title'), T('error.sshRefused.lead'), [T('error.sshRefused.tip1'), T('error.sshRefused.tip2')]],
+  ssh_unknown_key: [T('ssh.verify.title'), T('error.sshUnknown.lead'), []],
   ssh_missing: [T('error.sshMissing.title'), T('error.sshMissing.lead'), [T('error.sshMissing.tip1')]],
   declined: [T('error.declined.title'), T('error.declined.lead'), [T('error.declined.tip1')]],
   need_user: [T('error.needUser.title'), T('error.needUser.lead'), [T('error.needUser.tip1')]],
@@ -1822,7 +1825,7 @@ function showError(id, kind, msg, canForgetSsh = true) {
   const m = openModal('error', `<div class="dialog"><div class="body">
       <div class="state-icon err">${I(kind === 'auth' || kind.startsWith('ssh') ? 'E72E' : 'E783')}</div>
       <h2>${esc(title)}</h2><p class="lead"><b>${esc(name)}</b> — ${esc(lead)}</p>
-      <ul class="tips">${tips.map((t) => `<li>${I('E946')}<span>${t}</span></li>`).join('')}</ul>
+      ${tips.length ? `<ul class="tips">${tips.map(t => `<li>${I('E946')}<span>${t}</span></li>`).join('')}</ul>` : ''}
       ${msg ? `<details class="raw"><summary>${T('error.details')}</summary><code>${esc(msg)}</code></details>` : ''}
     </div><div class="foot">${help}<button class="btn" data-x="close">${T('common.close')}</button>${secondary}${primary}</div></div>`);
   const on = (x, f) => { const b = m.querySelector(`[data-x="${x}"]`); if (b) b.onclick = () => { closeModal('error'); f(); }; };

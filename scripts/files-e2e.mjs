@@ -209,6 +209,18 @@ try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${appPort}/`);
   await page.locator('.card[data-id="files-fixture"]').waitFor();
+  await page.evaluate(() => {
+    const recv = itda.recv;
+    itda.recv = msg => {
+      if (msg.type === "files_ssh_challenge") window.fileTrustToken = msg.challenge.token;
+      recv(msg);
+    };
+    const sendIpc = ipc.postMessage;
+    ipc.postMessage = raw => {
+      (window.trustPackets ??= []).push(JSON.parse(raw));
+      sendIpc(raw);
+    };
+  });
   await page.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
   const screenKey = page.locator('[data-key="ssh-key"]');
   await screenKey.waitFor();
@@ -224,7 +236,13 @@ try {
   await askForFiles(page);
   await fileKey.waitFor();
   assert(await fileKey.locator(".ssh-fingerprint").textContent() === fingerprint("server"), "SFTP prompt displayed the wrong fingerprint");
+  const display = await fileKey.innerText();
+  assert(display.includes(os.userInfo().username) && display.includes(`[127.0.0.1]:${sshPort}`), "SFTP prompt did not show the login and trust name");
+  await page.evaluate(() => send("files", {
+    id: "files-fixture", window: "other-page", op: "ssh_answer", token: window.fileTrustToken, approved: true,
+  }));
   await fileKey.locator('[data-choice="cancel"]').click();
+  await page.locator(".files-dialog-error").filter({ hasText: "지문 승인이 취소" }).waitFor();
   assert(!fs.existsSync(keyFile) && !serverLog().includes("Accepted publickey"), "Declining SFTP trusted or signed into the host");
 
   await page.locator("[data-connect]").click();
@@ -239,6 +257,9 @@ try {
   await fileKey.waitFor();
   await fileKey.locator('[data-choice="trust-ssh"]').click();
   await page.locator('[data-pane="remote"]').getByText("한글 문서.txt", { exact: true }).first().waitFor();
+  const filePackets = await page.evaluate(() => trustPackets.filter(m => m.cmd === "files"));
+  assert(filePackets.filter(m => m.op === "connect").length === 3, "approval resubmitted the connection");
+  assert(filePackets.filter(m => m.op === "ssh_answer").every(m => !m.key && !m.password && !m.options), "approval echoed the key or connection options");
   const known = fs.readFileSync(keyFile, "utf8");
   const stored = spawnSync("/usr/bin/ssh-keygen", ["-lf", keyFile], { encoding: "utf8" });
   assert(stored.status === 0 && stored.stdout.split(/\s+/)[1] === fingerprint("server"), "known_hosts did not record the approved key");
@@ -263,6 +284,31 @@ try {
     const screen = await browser.newPage();
     await screen.goto(`http://127.0.0.1:${appPort}/`);
     await screen.locator('.card[data-id="files-fixture"]').waitFor();
+    await screen.evaluate(() => {
+      const recv = itda.recv;
+      itda.recv = msg => {
+        if (msg.type === "hp") (window.hpReplies ??= []).push(msg);
+        recv(msg);
+      };
+      const host = hostById("files-fixture");
+      send("save_host", { host: { ...host, ssh: { ...host.ssh, on: false } } });
+    });
+    await screen.waitForFunction(() => hostById("files-fixture").ssh.on === false);
+    await screen.evaluate(() => send("hp_upgrade", { id: "files-fixture" }));
+    const hpKey = screen.locator('[data-key="ssh-key"]');
+    await hpKey.locator('[data-x="cancel"]').click();
+    await screen.waitForFunction(() => window.hpReplies?.some(m => m.error?.includes("지문 승인이 취소")));
+    assert(!fs.existsSync(keyFile) && !serverLog().includes("Accepted publickey"), "Declining high-performance setup attempted sign-in or trusted the key");
+    await screen.evaluate(() => send("hp_status", { id: "files-fixture", req: "trust-status" }));
+    await hpKey.locator('[data-x="trust-ssh"]').click();
+    await screen.waitForFunction(() => window.hpReplies?.some(m => m.req === "trust-status" && m.status && !m.error));
+    assert(fs.existsSync(keyFile) && serverLog().includes("Accepted publickey"), "Approved high-performance status did not pin or sign into the private sshd");
+    fs.rmSync(keyFile);
+    await screen.evaluate(() => {
+      const host = hostById("files-fixture");
+      send("save_host", { host: { ...host, ssh: { ...host.ssh, on: true } } });
+    });
+    await screen.waitForFunction(() => hostById("files-fixture").ssh.on === true);
     await screen.evaluate(() => send("connect", { id: "files-fixture", password: "one-time", save: false }));
     await screen.locator('[data-key="ssh-key"] [data-x="trust-ssh"]').click();
     await screen.waitForFunction(() => S.sessions["files-fixture"]?.state === "connecting");
@@ -270,7 +316,7 @@ try {
     assert(screenTrust.status === 0 && screenTrust.stdout.split(/\s+/)[1] === fingerprint("replacement"), "Screen approval did not save the verified host key");
     await screen.close();
   }
-  console.log("PASS: screen and SFTP SHA-256 prompts, decline, approval and known_hosts, key replacement before and after approval");
+  console.log("PASS: SSH SHA-256 prompts, page-scoped approval, known_hosts, key replacement before and after approval");
   if (!smokeOnly) await startServer("server");
 
   for (const platform of smokeOnly ? [] : [

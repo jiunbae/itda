@@ -131,11 +131,24 @@ fn ssh_command_with_check(c: &SshCfg, check: &str) -> io::Result<Command> {
         .args(["-o", "VerifyHostKeyDNS=no", "-o", "NoHostAuthenticationForLocalhost=no", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"])
         .arg("-p").arg(c.port.to_string())
         .args(if c.user.is_empty() { None } else { Some(["-l", c.user.as_str()]) }.into_iter().flatten())
+        .env("LC_ALL", "C")
         .env("SSH_ASKPASS", std::env::current_exe()?).env("SSH_ASKPASS_REQUIRE", "force")
         .env(ENV_SECRET, &c.pass).env(ENV_KEYPASS, &c.key_pass).env_remove(ENV_HOST_KEY);
     if !c.key.is_empty() { cmd.arg("-i").arg(&c.key).args(["-o", "IdentitiesOnly=yes"]); }
     quiet(&mut cmd);
     Ok(cmd)
+}
+
+fn unknown_host_name(line: &str) -> Option<&str> {
+    let (_, host) = line.strip_prefix("No ")?
+        .strip_suffix(" and you have requested strict checking.")?
+        .split_once(" host key is known for ")?;
+    (!host.is_empty()).then_some(host)
+}
+
+/// Show the exact OpenSSH trust name alongside the configured destination and login.
+pub fn host_key_prompt(key: &HostKey, address: &str, cfg: &SshCfg) -> serde_json::Value {
+    serde_json::json!({"host":key.host,"fingerprint":key.fingerprint,"address":address,"user":cfg.user})
 }
 
 /// Only a strict unknown-key failure is eligible for approval. OpenSSH reports the
@@ -152,10 +165,7 @@ fn unknown_host_key(log: &str) -> Option<HostKey> {
             key = server_key.split_whitespace().nth(1)
                 .map(|fp| fp.trim_end_matches(',')).filter(|fp| valid_fingerprint(fp));
         }
-        if let Some((_, host)) = line.strip_prefix("No ")
-            .and_then(|line| line.strip_suffix(" and you have requested strict checking."))
-            .and_then(|line| line.split_once(" host key is known for "))
-        {
+        if let Some(host) = unknown_host_name(line) {
             return Some(HostKey { host: host.to_string(), fingerprint: key?.to_string() });
         }
     }
@@ -354,8 +364,12 @@ pub(crate) fn classify(log: &str) -> io::Error {
     let has = |s: &str| log.contains(s);
     if has("REVOKED HOST KEY") {
         kinded(PermissionDenied, "ssh_hostkey", tr!("ssh.hostKeyRevoked"))
-    } else if has("REMOTE HOST IDENTIFICATION HAS CHANGED") || has("Host key verification failed") {
+    } else if has("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         kinded(PermissionDenied, "ssh_hostkey", tr!("ssh.hostKeyChanged"))
+    } else if log.lines().any(|line| unknown_host_name(line).is_some()) {
+        kinded(PermissionDenied, "ssh_unknown_key", tr!("ssh.unknownHostKey"))
+    } else if has("Host key verification failed") {
+        kinded(PermissionDenied, "ssh_unconfirmed", tr!("ssh.hostKeyCheckFailed"))
     } else if has("Permission denied") || has("Too many authentication failures") {
         kinded(PermissionDenied, "ssh_auth", tr!("ssh.authFailed"))
     } else if has("Could not resolve hostname") {
@@ -650,6 +664,9 @@ mod tests {
         let log = format!("{debug}{unknown}\nHost key verification failed.");
         assert_eq!(unknown_host_key(&log), Some(HostKey { host: "[::1]:2222".into(), fingerprint: fp }));
         assert!(unknown_host_key(unknown).is_none());
+        assert_eq!(crate::rfb::classify(&classify(&log)), "ssh_unknown_key");
+        assert_eq!(crate::rfb::classify(&classify(&format!("{log}\nREMOTE HOST IDENTIFICATION HAS CHANGED"))), "ssh_hostkey");
+        assert_eq!(crate::rfb::classify(&classify("Host key verification failed.")), "ssh_unconfirmed");
         assert!(unknown_host_key(&format!("{log}\nREMOTE HOST IDENTIFICATION HAS CHANGED")).is_none());
         assert!(unknown_host_key(&format!("{log}\nREVOKED HOST KEY DETECTED")).is_none());
         assert!(unknown_host_key(&log.replace("SHA256:", "MD5:")).is_none());
