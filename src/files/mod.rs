@@ -620,7 +620,17 @@ fn transfer_source(key: &str, clipboard: Option<&str>, drag_token: Option<&str>)
             return Ok(kept.connection.clone());
         }
     }
-    connection(key)
+    lendable(key)
+}
+/// Another page's open connection, for a new transfer or export from it. A closed window's
+/// connection signed in with a one-time password may still be registered for the transfers it
+/// already accepted; it is never lent to new ones (they would reuse that password).
+fn lendable(key: &str) -> io::Result<Arc<Connection>> {
+    let c = connection(key)?;
+    if c.one_time && retired().lock().unwrap().contains(key) {
+        return Err(error(tr!("fx.transfer.sourceClosed")));
+    }
+    Ok(c)
 }
 
 /// Isolate browsing, cancellation and transfer jobs for each file-browser page.
@@ -1721,6 +1731,40 @@ mod tests {
         }
         super::disconnect(&id);
         assert!(super::CLIPBOARD_SOURCE.lock().unwrap().as_ref().is_none_or(|k| !k.key.starts_with(&id)));
+    }
+    /// A window signed in with a one-time password closes while one of its transfers still runs:
+    /// its connection stays registered for that transfer, but a new paste or export from it
+    /// gets no connection (and so never reuses the password). A saved-password one still lends.
+    #[test]
+    fn a_closed_windows_one_time_connection_is_not_lent_to_new_transfers() {
+        let server = std::env::var_os("ITDA_SFTP_SERVER").map(std::path::PathBuf::from).unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() { return; }
+        let open = |control: &Control| { use std::process::Stdio; Sftp::start(std::process::Command::new(&server).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap(), control).unwrap() };
+        let cfg = SshCfg { host: "nas.local".into(), port: 22, user: "pi".into(), pass: "typed".into(), vnc_port: 0, key: String::new(), key_pass: String::new(), key_alias: String::new() };
+        let id = format!("test-{}", crate::store::new_id());
+        for one_time in [true, false] {
+            let page = crate::store::new_id();
+            let key = super::scoped_id(&id, &json!(page));
+            let control = Arc::new(Control::default());
+            super::connections().lock().unwrap().insert(key.clone(), Arc::new(Connection {
+                cfg: cfg.clone(), browse: Mutex::new(open(&control)), previews: PreviewSlot::default(), control: control.clone(),
+                home: "/".into(), options: Options::default(), windows: false, one_time,
+            }));
+            // A transfer it accepted holds the connection, then its window closes.
+            let job = crate::store::new_id();
+            let running = Arc::new(Control::default());
+            super::jobs().lock().unwrap().insert(job.clone(), (key.clone(), running.clone()));
+            let accepted = super::transfer_source(&key, None, None).unwrap();
+            super::release_page(&page);
+            assert!(super::retired().lock().unwrap().contains(&key) && super::connection(&key).is_ok(), "the running transfer lost its connection");
+            assert!(running.check().is_ok() && accepted.cfg.pass == "typed");
+            // A new paste from the closed window (nothing kept on the clipboard for it).
+            let lent = super::transfer_source(&key, Some("no-such-clip"), None);
+            assert_eq!(lent.is_ok(), !one_time, "one_time={one_time}: a closed window's connection lent to a new transfer");
+            super::jobs().lock().unwrap().remove(&job);
+            super::cleanup_retired(&key);
+            assert!(super::connection(&key).is_err());
+        }
     }
     #[test]
     fn a_linux_screens_vnc_password_is_not_sent_over_ssh() {

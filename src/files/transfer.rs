@@ -439,7 +439,7 @@ pub(super) fn export_batch(files: &[super::export::File], targets: &[PathBuf], e
     emit(json!({"type":"files_job","id":file.id,"job":job,"state":"queued","kind":"export","file":file.name}));
     let result: io::Result<()>=(|| {
         let _slot=slot(&control)?;
-        let mut src=if file.remote { Endpoint::new(Some(&*connection(&file.id)?),&control)? } else { Endpoint{sftp:None,cfg:None} };
+        let mut src=if file.remote { Endpoint::new(Some(&*super::lendable(&file.id)?),&control)? } else { Endpoint{sftp:None,cfg:None} };
         let mut dst=Endpoint{sftp:None,cfg:None};
         let mut cx=Context{control:control.clone(),emit:emit.clone(),id:file.id.clone(),job:job.clone(),
             policy:"exclusive".into(),moving:false,modes:true,same_fs:false,target_windows:false,normalizing_tree:false,done:0,last:Instant::now()-Duration::from_secs(1)};
