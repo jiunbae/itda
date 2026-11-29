@@ -245,6 +245,7 @@ I18N.add('en', {
   'share.web.sessions.viewing': 'Viewing {n}',
   'share.web.sessions.since': 'Signed in {time}',
   'share.web.sessions.seen': 'Last seen {time}',
+  'share.web.sessions.expired': 'Session ended · screen open',
   'share.web.sessions.revoke': 'Sign out',
   'share.web.sessions.revokeOne': 'Sign out {name}',
   'share.web.sessions.revokeAll': 'Sign out all',

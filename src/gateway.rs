@@ -68,7 +68,20 @@ struct SessionToken {
     signed_in: u64,
     last_seen: u64,
 }
+impl SessionToken {
+    /// Still signs requests in (not past its 12 hours).
+    fn fresh(&self) -> bool {
+        self.issued.elapsed() < SESSION_TTL
+    }
+}
+/// Sessions, with one rule for every change: TOKENS is taken first (then LIVE or
+/// REVOKED_DEVICES), so signing in, registering a viewer and signing out see one order.
 static TOKENS: Mutex<Vec<SessionToken>> = Mutex::new(Vec::new());
+/// Drop expired sessions, except those whose viewers are still open: they stay listed
+/// (and can be signed out) until those close. They no longer sign anything in.
+fn prune(tokens: &mut Vec<SessionToken>, live: &[(u64, String, TcpStream)]) {
+    tokens.retain(|t| t.fresh() || live.iter().any(|(_, session, _)| *session == t.id));
+}
 /// Browsers signed out from the Sharing page: their known-device cookie is no longer
 /// recognized (they sign in as a new browser and get a new one). Kept for this process.
 static REVOKED_DEVICES: Mutex<Vec<known::Id>> = Mutex::new(Vec::new());
@@ -92,8 +105,15 @@ static PIN_LIMITER: Mutex<Option<pin::Limiter>> = Mutex::new(None);
 static LIVE: Mutex<Vec<(u64, String, TcpStream)>> = Mutex::new(Vec::new());
 struct LiveConn(u64);
 impl LiveConn {
+    /// Register a remote viewer's socket under its session. The session is checked again
+    /// under the lock `revoke` holds, so a viewer that passed its check just before its
+    /// browser was signed out can't slip in afterwards. (Lock order: TOKENS, then LIVE.)
     fn track(c: &TcpStream, stop: &AtomicBool) -> io::Result<Self> {
         let session = SESSION.with(|s| s.borrow().clone());
+        let tokens = TOKENS.lock().unwrap();
+        if !tokens.iter().any(|t| !t.local && t.id == session && t.fresh()) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         let mut live = LIVE.lock().unwrap();
         if stop.load(Relaxed) {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
@@ -279,10 +299,10 @@ pub fn stop() {
 /// The browsers signed in to the web viewer, for the Sharing page (no tokens).
 pub fn sessions() -> serde_json::Value {
     let mut tokens = TOKENS.lock().unwrap();
-    tokens.retain(|token| token.issued.elapsed() < SESSION_TTL);
     let live = LIVE.lock().unwrap();
+    prune(&mut tokens, &live);
     serde_json::Value::Array(tokens.iter().filter(|t| !t.local).map(|t| json!({
-        "id": t.id, "agent": t.agent, "source": t.source, "known": t.known,
+        "id": t.id, "agent": t.agent, "source": t.source, "known": t.known, "expired": !t.fresh(),
         "signed_in": t.signed_in, "last_seen": t.last_seen,
         "viewing": live.iter().filter(|(_, session, _)| *session == t.id).count(),
     })).collect())
@@ -291,22 +311,29 @@ pub fn sessions() -> serde_json::Value {
 /// Sign browsers out (one by its public id, or every remote one): their session cookie and
 /// known-device cookie stop working and their open viewers close. True when one matched.
 pub fn revoke(id: Option<&str>) -> bool {
-    let gone: Vec<SessionToken> = {
+    let signed_out = {
+        // One critical section: tokens, the revoked browser ids and the open viewers change
+        // together, so a sign-in or a viewer registering can't land in between.
         let mut tokens = TOKENS.lock().unwrap();
-        let (gone, kept) = std::mem::take(&mut *tokens).into_iter()
+        let live = LIVE.lock().unwrap();
+        prune(&mut tokens, &live);
+        let (gone, kept): (Vec<SessionToken>, Vec<SessionToken>) = std::mem::take(&mut *tokens).into_iter()
             .partition(|t| !t.local && id.is_none_or(|id| t.id == id));
         *tokens = kept;
-        gone
+        REVOKED_DEVICES.lock().unwrap().extend(gone.iter().filter_map(|t| t.device));
+        // Viewers are found by their session id (LIVE holds only remote viewers).
+        let targets = |session: &str| id.map_or(true, |id| session == id) || gone.iter().any(|t| t.id == session);
+        let mut closed = 0;
+        for (_, _, s) in live.iter().filter(|(_, session, _)| targets(session)) {
+            let _ = s.shutdown(Shutdown::Both);
+            closed += 1;
+        }
+        if gone.is_empty() && closed == 0 {
+            return false;
+        }
+        gone.len().max(usize::from(closed > 0))
     };
-    if gone.is_empty() {
-        return false;
-    }
-    REVOKED_DEVICES.lock().unwrap().extend(gone.iter().filter_map(|t| t.device));
-    let ids: Vec<&str> = gone.iter().map(|t| t.id.as_str()).collect();
-    for (_, _, s) in LIVE.lock().unwrap().iter().filter(|(_, session, _)| ids.contains(&session.as_str())) {
-        let _ = s.shutdown(Shutdown::Both);
-    }
-    crate::log!("web: signed out {} browser(s) from the Sharing page", gone.len());
+    crate::log!("web: signed out {signed_out} browser(s) from the Sharing page");
     sessions_changed();
     true
 }
@@ -540,9 +567,9 @@ fn token_of(req: &Req) -> Option<&str> {
 fn session_of(req: &Req, local: bool, secure: bool) -> Option<String> {
     let t = token_of(req)?;
     let mut tokens = TOKENS.lock().unwrap();
-    tokens.retain(|token| token.issued.elapsed() < SESSION_TTL);
+    prune(&mut tokens, &LIVE.lock().unwrap());
     let token = tokens.iter_mut().find(|token| {
-        token.local == local && token.secure == secure && eq_ct(token.value.as_bytes(), t.as_bytes())
+        token.fresh() && token.local == local && token.secure == secure && eq_ct(token.value.as_bytes(), t.as_bytes())
     })?;
     token.last_seen = wall_now();
     Some(token.id.clone())
@@ -624,16 +651,12 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
                 &format!("Retry-After: {seconds}\r\n"), body.to_string().as_bytes());
         }
     }
-    let device = signed_devices.and_then(|(key, now)| key.cookie(known_id, now, secure));
     let shown = match &address {
         pin::Source::Tailnet(login) => login.clone(),
         pin::Source::Address(_) | pin::Source::Device(_) => source_ip(req, peer).to_string(),
     };
-    let meta = SessionMeta { source: shown, agent: coarse_agent(req.headers.get("user-agent").map_or("", String::as_str)), known: known_id.is_some(), device: device.as_ref().map(|d| d.0) };
-    let mut headers = new_session(false, secure, Some(stop), meta)?;
-    if let Some((_, cookie)) = device {
-        headers.push_str(&cookie);
-    }
+    let agent = coarse_agent(req.headers.get("user-agent").map_or("", String::as_str));
+    let headers = issue_session(secure, Some(stop), shown, agent, known_id, signed_devices)?;
     sessions_changed();
     respond(c, "200 OK", "application/json; charset=utf-8", &headers, b"{\"ok\":true}")
 }
@@ -655,13 +678,38 @@ fn source_ip(req: &Req, peer: SocketAddr) -> IpAddr {
     req.headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse().ok()).unwrap_or(peer.ip())
 }
 
-/// A fresh session; returns its Set-Cookie header line.
-fn new_session(local: bool, secure: bool, stop: Option<&AtomicBool>, meta: SessionMeta) -> io::Result<String> {
-    let tok = random_token();
+/// A browser's session after the right PIN, with its known-device cookie. Whether that
+/// browser is still recognized is decided again here, under the lock `revoke` holds: a
+/// sign-in that checked its PIN just as the browser was signed out gets a new id.
+fn issue_session(
+    secure: bool, stop: Option<&AtomicBool>, source: String, agent: String, known_id: Option<known::Id>,
+    devices: Option<(&known::Devices, u64)>,
+) -> io::Result<String> {
     let mut tokens = TOKENS.lock().unwrap();
     if stop.is_some_and(|stop| stop.load(Relaxed)) {
         return Err(io::Error::from(io::ErrorKind::Interrupted));
     }
+    let known_id = known_id.filter(|id| !REVOKED_DEVICES.lock().unwrap().contains(id));
+    let device = devices.and_then(|(key, now)| key.cookie(known_id, now, secure));
+    let meta = SessionMeta { source, agent, known: known_id.is_some(), device: device.as_ref().map(|d| d.0) };
+    let mut headers = insert_session(&mut tokens, false, secure, meta);
+    if let Some((_, cookie)) = device {
+        headers.push_str(&cookie);
+    }
+    Ok(headers)
+}
+
+/// A fresh session; returns its Set-Cookie header line.
+fn new_session(local: bool, secure: bool, stop: Option<&AtomicBool>, meta: SessionMeta) -> io::Result<String> {
+    let mut tokens = TOKENS.lock().unwrap();
+    if stop.is_some_and(|stop| stop.load(Relaxed)) {
+        return Err(io::Error::from(io::ErrorKind::Interrupted));
+    }
+    Ok(insert_session(&mut tokens, local, secure, meta))
+}
+
+fn insert_session(tokens: &mut Vec<SessionToken>, local: bool, secure: bool, meta: SessionMeta) -> String {
+    let tok = random_token();
     let now = wall_now();
     tokens.push(SessionToken {
         value: tok.clone(), issued: Instant::now(), local, secure,
@@ -669,7 +717,7 @@ fn new_session(local: bool, secure: bool, stop: Option<&AtomicBool>, meta: Sessi
         signed_in: now, last_seen: now,
     });
     let secure_attr = if secure { "; Secure" } else { "" };
-    Ok(format!("Set-Cookie: itda={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure_attr}\r\n", SESSION_TTL.as_secs()))
+    format!("Set-Cookie: itda={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure_attr}\r\n", SESSION_TTL.as_secs())
 }
 
 /// Local listener: an app window opens /auth?t=<token>&open=<id>, gets a session cookie
@@ -1664,8 +1712,7 @@ mod tests {
         let live = LiveConn::track(&served, &AtomicBool::new(false)).unwrap();
         assert_eq!(sessions().as_array().unwrap().iter().find(|s| s["id"] == id_a.as_str()).unwrap()["viewing"], 1);
         assert!(revoke(Some(&id_a)));
-        viewer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        assert_eq!(viewer.read(&mut [0; 1]).unwrap_or(0), 0, "the signed-out browser's viewer stayed open");
+        assert_closed(&mut viewer, "the signed-out browser's viewer stayed open");
         drop(live);
         assert!(me(&a).starts_with("HTTP/1.1 401"), "the signed-out session still works");
         assert!(me(&b).starts_with("HTTP/1.1 200"), "signing one out ended the other");
@@ -1687,6 +1734,93 @@ mod tests {
             revoke(s["id"].as_str());
         }
         let _ = id_b;
+    }
+
+    /// The socket was shut down by the server: EOF or reset, never a read timeout.
+    fn assert_closed(viewer: &mut TcpStream, why: &str) {
+        use super::*;
+        use std::io::Read;
+        viewer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        match viewer.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(e) if !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            other => panic!("{why}: {other:?}"),
+        }
+    }
+
+    fn test_session(agent: &str) -> String {
+        use super::*;
+        new_session(false, false, None, SessionMeta { agent: agent.into(), ..Default::default() }).unwrap();
+        TOKENS.lock().unwrap().iter().rev().find(|t| t.agent == agent).unwrap().id.clone()
+    }
+
+    fn socket_pair() -> (TcpStream, TcpStream) {
+        use super::*;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (client, l.accept().unwrap().0)
+    }
+
+    /// A viewer whose request passed the session check just before its browser was signed
+    /// out registers afterwards: it is refused, not left showing the screen.
+    #[test]
+    fn a_viewer_registering_after_sign_out_is_refused() {
+        use super::*;
+        let id = test_session("race-viewer");
+        let (_client, served) = socket_pair();
+        SESSION.with(|s| *s.borrow_mut() = id.clone()); // the request's earlier check
+        assert!(revoke(Some(&id)));
+        let late = LiveConn::track(&served, &AtomicBool::new(false));
+        assert_eq!(late.err().map(|e| e.kind()), Some(io::ErrorKind::PermissionDenied));
+        assert!(LIVE.lock().unwrap().iter().all(|(_, session, _)| *session != id));
+    }
+
+    /// A sign-in that checked the right PIN with a browser's known-device cookie just as that
+    /// browser was signed out doesn't get the revoked id back.
+    #[test]
+    fn a_sign_in_racing_a_sign_out_does_not_reissue_the_revoked_device() {
+        use super::*;
+        let devices = known::Devices::new(&[7; 32]);
+        let first = issue_session(false, None, "192.0.2.5".into(), "race-device".into(), None, Some((&devices, 1_000))).unwrap();
+        let token = TOKENS.lock().unwrap().iter().rev().find(|t| t.agent == "race-device").map(|t| (t.id.clone(), t.device.unwrap())).unwrap();
+        assert!(first.contains(known::COOKIE));
+        // The second sign-in validated its cookie (token.1) and its PIN; then the sign-out lands.
+        assert!(revoke(Some(&token.0)));
+        issue_session(false, None, "192.0.2.5".into(), "race-device-again".into(), Some(token.1), Some((&devices, 1_001))).unwrap();
+        let again = TOKENS.lock().unwrap().iter().rev().find(|t| t.agent == "race-device-again").map(|t| (t.id.clone(), t.known, t.device)).unwrap();
+        assert!(!again.1 && again.2.is_some() && again.2 != Some(token.1), "the revoked known-device id was issued again");
+        revoke(Some(&again.0));
+    }
+
+    /// A viewer still open after its session's 12 hours is listed and can be signed out, one
+    /// by one or all together; the expired session no longer signs anything in.
+    #[test]
+    fn viewers_outliving_their_session_can_still_be_signed_out() {
+        use super::*;
+        // (Signing out all is the same lookup without the id filter; not run here, where it
+        // would sign out other tests' browsers.)
+        for all in [false] {
+            let agent = "expired-one";
+            let id = test_session(agent);
+            let (mut viewer, served) = socket_pair();
+            SESSION.with(|s| *s.borrow_mut() = id.clone());
+            let _live = LiveConn::track(&served, &AtomicBool::new(false)).unwrap();
+            let token = {
+                let mut tokens = TOKENS.lock().unwrap();
+                let t = tokens.iter_mut().find(|t| t.id == id).unwrap();
+                t.issued = Instant::now() - SESSION_TTL - Duration::from_secs(1);
+                t.value.clone()
+            };
+            let req = Req { method: "GET".into(), path: "/api/me".into(), query: String::new(),
+                headers: [("cookie".to_string(), format!("itda={token}"))].into(), body: Vec::new() };
+            assert!(session_of(&req, false, false).is_none(), "an expired session still signs in");
+            let listed = sessions();
+            let entry = listed.as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).cloned().expect("expired viewer not listed");
+            assert_eq!((entry["expired"].clone(), entry["viewing"].clone()), (json!(true), json!(1)));
+            let _ = all;
+            assert!(revoke(Some(&id)));
+            assert_closed(&mut viewer, "an expired session's viewer stayed open");
+        }
     }
 
     #[test]
@@ -1803,11 +1937,15 @@ mod tests {
         let _a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
         let (c, _) = l.accept().unwrap();
         let has = |t: u64| super::LIVE.lock().unwrap().iter().any(|(x, _, _)| *x == t);
+        super::new_session(false, false, None, super::SessionMeta { agent: "live-entry-test".into(), ..Default::default() }).unwrap();
+        let id = super::TOKENS.lock().unwrap().iter().rev().find(|t| t.agent == "live-entry-test").unwrap().id.clone();
+        super::SESSION.with(|s| *s.borrow_mut() = id.clone());
         let live = super::LiveConn::track(&c, &super::AtomicBool::new(false)).unwrap();
         let ticket = live.0;
         assert!(has(ticket));
         drop(live);
         assert!(!has(ticket), "entry outlived its connection");
+        super::revoke(Some(&id));
     }
 
     #[test]

@@ -841,7 +841,7 @@ function webPanel(w) {
 function webSessions(list) {
   const time = (secs) => secs ? new Date(secs * 1000).toLocaleString(I18N.lang || undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
   const rows = list.map((b) => `<li class="web-session" data-web-session="${esc(b.id)}">
-      <div class="txt"><b>${esc(b.agent || T('share.web.sessions.unknownBrowser'))}${b.known ? ` <span class="pill mute">${T('share.web.sessions.known')}</span>` : ''}${b.viewing ? ` <span class="pill ok">${T('share.web.sessions.viewing', { n: b.viewing })}</span>` : ''}</b>
+      <div class="txt"><b>${esc(b.agent || T('share.web.sessions.unknownBrowser'))}${b.known ? ` <span class="pill mute">${T('share.web.sessions.known')}</span>` : ''}${b.viewing ? ` <span class="pill ok">${T('share.web.sessions.viewing', { n: b.viewing })}</span>` : ''}${b.expired ? ` <span class="pill mute">${T('share.web.sessions.expired')}</span>` : ''}</b>
       <span>${esc(b.source || '')} · ${T('share.web.sessions.since', { time: time(b.signed_in) })} · ${T('share.web.sessions.seen', { time: time(b.last_seen) })}</span></div>
       <button class="btn sm" data-act="web-revoke" data-session="${esc(b.id)}" aria-label="${esc(T('share.web.sessions.revokeOne', { name: b.agent || T('share.web.sessions.unknownBrowser') }))}">${T('share.web.sessions.revoke')}</button></li>`).join('');
   return `<section class="setting web-sessions" aria-label="${T('share.web.sessions.title')}">${I('E77B')}<div class="txt"><b>${T('share.web.sessions.title')}</b>

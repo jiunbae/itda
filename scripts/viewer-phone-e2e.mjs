@@ -152,7 +152,7 @@ try {
   await home.evaluate(() => { window.sent = []; window.ipc = { postMessage: (m) => window.sent.push(JSON.parse(m)) }; });
   const browsersList = [
     { id: "s1", agent: "iPhone · Safari", source: "192.0.2.21", known: true, signed_in: 1780000000, last_seen: 1780000600, viewing: 1 },
-    { id: "s2", agent: "Android · Chrome", source: "member@example.test", known: false, signed_in: 1780000100, last_seen: 1780000200, viewing: 0 },
+    { id: "s2", agent: "Android · Chrome", source: "member@example.test", known: false, expired: true, signed_in: 1780000100, last_seen: 1780000200, viewing: 1 },
   ];
   await home.evaluate((sessions) => itda.recv({ type: "web_sessions", sessions }), browsersList);
   const sessionRows = home.locator(".web-session");
@@ -160,6 +160,7 @@ try {
   const first = await sessionRows.first().innerText();
   assert(/iPhone · Safari/.test(first) && /Returning browser/.test(first) && /Viewing 1/.test(first) && /192\.0\.2\.21/.test(first), `browser row: ${first}`);
   assert(!(await home.locator(".web-sessions").innerText()).includes("itda="), "a token reached the Sharing page");
+  assert(/Session ended · screen open/.test(await sessionRows.nth(1).innerText()), "a viewer outliving its session is not marked");
   await home.getByRole("button", { name: "Sign out iPhone · Safari", exact: true }).click();
   assert(JSON.stringify(await home.evaluate(() => sent.filter(m => m.cmd === "web_revoke"))) === JSON.stringify([{ cmd: "web_revoke", session: "s1" }]), "sign-out did not name that browser");
   await home.evaluate((sessions) => itda.recv({ type: "web_sessions", sessions }), browsersList.slice(1));

@@ -441,7 +441,11 @@ fn send(v: Value) {
         return test_bridge::push(v.to_string());
     }
     let script = format!("window.itda&&itda.recv({v})");
-    if v["type"] == "files_result" {
+    // The web viewer's PIN and signed-in browsers are for the Sharing page only: the home
+    // window, not file windows.
+    if v["type"] == "web" || v["type"] == "web_sessions" {
+        plat::eval_files("home", &script);
+    } else if v["type"] == "files_result" {
         if let Some(owner) = crate::files::preview::result_owner(&v) {
             plat::eval_files(&owner, &script);
         }

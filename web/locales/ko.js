@@ -245,6 +245,7 @@ I18N.add('ko', {
   'share.web.sessions.viewing': '보는 중 {n}',
   'share.web.sessions.since': '로그인 {time}',
   'share.web.sessions.seen': '최근 {time}',
+  'share.web.sessions.expired': '로그인 만료 · 화면 열림',
   'share.web.sessions.revoke': '로그아웃',
   'share.web.sessions.revokeOne': '{name} 로그아웃',
   'share.web.sessions.revokeAll': '모두 로그아웃',
