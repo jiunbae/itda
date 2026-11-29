@@ -656,8 +656,8 @@ function foundRow(f) {
 
 function peerRow(p) {
   const os = { macOS: 'Mac', windows: 'Windows', linux: 'Linux' }[p.os] || p.os;
-  const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}">${I('E710')}${T('nearby.add')}</button>`;
-  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span></b><span>${esc(p.dns)} · ${esc(p.ip)}</span></div>${act}</div>`;
+  const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-files="${p.files_only ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
+  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${p.files_only ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}</span></div>${act}</div>`;
 }
 
 function renderNearby() {
@@ -1898,6 +1898,7 @@ function act(a, el) {
     case 'add-found': {
       const os = el.dataset.os;
       const rdp = os === 'windows' && !el.dataset.itda;
+      if (el.dataset.files) return openEdit({ host: el.dataset.host, name: el.dataset.name, kind: 'files', os: 'linux' });
       return openEdit({ host: el.dataset.host, name: el.dataset.name, kind: rdp ? 'rdp' : '', os: os === 'windows' ? 'windows' : os === 'linux' ? 'linux' : 'mac' });
     }
     case 'open': return send('open', { what: el.dataset.what });
