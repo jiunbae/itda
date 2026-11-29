@@ -410,8 +410,12 @@
       const policy = el.querySelector('[name="policy"]'), engine = el.querySelector('[name="engine"]');
       if (policy && engine) {
         const option = engine.querySelector('[value="rsync"]'), supported = !option.disabled;
-        const update = () => { option.disabled = !supported || policy.value !== "replace"; if (option.disabled && engine.value === "rsync") engine.value = "auto"; };
-        policy.addEventListener("change", update); update();
+        const update = () => {
+          option.disabled = !supported || !["replace", "compare"].includes(policy.value);
+          if (option.disabled && engine.value === "rsync") engine.value = "auto";
+        };
+        policy.addEventListener("change", update);
+        update();
       }
       el.querySelectorAll(".field").forEach((field, index) => {
         const label = field.querySelector("label"), input = field.querySelector("input,select,textarea");
@@ -514,7 +518,7 @@
       items
         .map(
           (f, i) =>
-            `<article class="files-network-device"><div class="files-network-machine">${I("E7F4")}</div><strong>${esc(f.name)}</strong><small>${esc(f.dns || f.host || f.ip)}</small><span class="files-network-state">${kind === "peer" ? T("files.found.tailscale") : T("files.found.nearby")}</span><button class="btn sm" data-found-device="${i}" data-found-kind="${kind}">${T("nearby.add")}</button></article>`,
+            `<article class="files-network-device"><div class="files-network-machine">${I("E7F4")}</div><strong>${esc(f.name)}</strong><small>${esc(f.dns || f.host || f.ip)}${kind === "peer" && f.files_only ? ` · ${f.ssh_port ? `SSH ${esc(String(f.ssh_port))}` : T("nearby.sshPort.unknown")}` : ""}</small><span class="files-network-state">${kind === "peer" ? T("files.found.tailscale") : T("files.found.nearby")}</span><button class="btn sm" data-found-device="${i}" data-found-kind="${kind}">${T(kind === "peer" && f.files_only && !f.ssh_port ? "nearby.sshPort.add" : "nearby.add")}</button></article>`,
         )
         .join("");
     return { html: `<section class="files-network" aria-label="${T("files.network.aria")}"><header><div><h2>${T("files.network")}</h2><p>${T("files.network.lead")}</p></div><div class="files-network-actions"><button class="btn sm" data-action="scan">${I("E72C")}${T("files.network.scan")}</button><button class="btn sm" data-action="add-device">${I("E710")}${T("top.newDevice")}</button>${MAC ? `<button class="btn sm" data-action="locations">${T("files.network.finderLocations")}</button>` : ""}</div></header><section aria-label="${T("files.recentFolders")}"><h3>${T("files.recentFolders")}</h3>${recentFolderRows(query)}</section><h3>${T("files.savedDevices")} <span>${devices.length}</span></h3><div class="files-network-grid">${devices.map((h) => `<article class="files-network-device" data-device-card="${esc(h.id)}" data-id="network-device-${esc(h.id)}"><button class="files-network-machine" data-device="${esc(h.id)}" aria-label="${T("files.openFilesOf", { name: esc(label(h)) })}">${I("E7F4")}</button><strong>${esc(label(h))}</strong><small>${esc(h.host)}</small><span class="files-network-state">${esc(deviceState(h))}</span><div class="files-network-buttons"><button class="btn sm" data-device="${esc(h.id)}">${T("files.openFiles")}</button>${h.kind === "files" ? "" : `<button class="btn sm" data-screen-device="${esc(h.id)}">${T("files.screen")}</button>`}<button class="btn sm" data-native-device="${esc(h.id)}">${nativeName()}</button></div></article>`).join("") || `<p class="files-note">${T("files.network.noDevices")}</p>`}</div>${found.length ? `<h3>${T("files.network.nearby")}</h3><div class="files-network-grid" data-found-list>${discovered(found, "nearby")}</div>` : ""}${peers.length ? `<h3>${T("files.network.tailscale")}</h3><div class="files-network-grid" data-peer-list>${discovered(peers, "peer")}</div>` : ""}<p class="files-network-hint">${T("files.network.hint")}</p></section>`, devices, found, peers };
@@ -595,6 +599,7 @@
           const f = (b.dataset.foundKind === "peer" ? peers : found)[
             Number(b.dataset.foundDevice)
           ];
+          if (b.dataset.foundKind === "peer" && f.files_only) return addTailnetFiles(f);
           openEdit({
             host: f.dns || f.host || f.ip,
             name: f.name,
@@ -685,6 +690,7 @@
     if (found) {
       const data = networkData(S.query);
       const f = (found.dataset.foundKind === "peer" ? data.peers : data.found)[Number(found.dataset.foundDevice)];
+      if (found.dataset.foundKind === "peer" && f?.files_only) return addTailnetFiles(f);
       if (f) openEdit({ host: f.dns || f.host || f.ip, name: f.name, os: f.files_only ? "linux" : f.os || "mac", kind: f.files_only ? "files" : f.os === "windows" && !f.itda ? "rdp" : "" });
     }
   }
@@ -1663,14 +1669,24 @@
     const partialFile = retry?.partial && !retry.partial.dir && move && names.includes(retry.partial.name) ? retry.partial.name : "";
     // Merging is proposed only when the cut-off folder is all that is left: for the other
     // names it would replace files the person chose to keep.
-    const policy = retry ? (partialFolder && names.length === 1 ? "replace" : retry.policy) : "keep";
+    const policy = retry ? (partialFolder && names.length === 1 && retry.policy !== "compare" ? "replace" : retry.policy) : "keep";
     const option = (value, text) => `<option value="${value}" ${value === policy ? "selected" : ""}>${text}</option>`;
+    const conflictField = `<div class="field">
+      <label>${T("files.transfer.policy")}</label>
+      <select class="input" name="policy" aria-describedby="files-prompt-policy-hint">
+        ${option("keep", T("files.policy.keep"))}
+        ${option("replace", T("files.policy.replace"))}
+        ${option("compare", T("files.policy.compare"))}
+        ${option("skip", T("files.policy.skip"))}
+      </select>
+      <p class="hint" id="files-prompt-policy-hint">${T(move ? "files.policy.compareMoveHint" : "files.policy.compareHint")}</p>
+    </div>`;
     const cancelled = retry?.state === "cancelled", count = names.length;
     const retryLead = move ? cancelled ? T("files.retry.lead.cancelled.move", { count }) : T("files.retry.lead.failed.move", { count }) : cancelled ? T("files.retry.lead.cancelled.copy", { count }) : T("files.retry.lead.failed.copy", { count });
     const retryNote = retry ? `<div class="files-retry-note"><p>${retryLead}${retry.done ? ` ${T("files.retry.done", { count: retry.done })}` : ""}</p>${partialFolder ? `<p>${move ? T("files.retry.partialFolder.move", { name: esc(partialFolder) }) : T("files.retry.partialFolder.copy", { name: esc(partialFolder) })} ${names.length > 1 ? T("files.retry.mergeOthers") : T("files.retry.merge")} ${move ? T("files.retry.skipKeep.move") : T("files.retry.skipKeep.copy")}</p>` : ""}${partialFile ? `<p>${T("files.retry.partialFile", { name: esc(partialFile) })}</p>` : ""}<p class="hint">${move ? T("files.retry.check.move") : T("files.retry.check.copy")}</p></div>` : "";
     const r = await prompt(
       retry ? move ? T("files.transfer.retryMove") : T("files.transfer.retryCopy") : move ? T("files.transfer.move") : T("files.transfer.copy"),
-      `${retryNote}<p><b>${esc(names.length === 1 ? names[0] : T("files.items", { count: names.length }))}</b></p><p class="hint">${esc(where(from, source, cross ? origin.id : id))} → ${esc(where(to, destination, id))}</p>${collisions.length ? `<p>${T("files.transfer.collisions", { count: collisions.length })}</p>` : listed ? "" : `<p class="hint">${T("files.transfer.unlisted")}</p>`}<div class="field"><label>${T("files.transfer.policy")}</label><select class="input" name="policy">${option("keep", T("files.policy.keep"))}${option("replace", T("files.policy.replace"))}${option("skip", T("files.policy.skip"))}</select></div><details><summary>${T("files.transfer.options")}</summary><div class="field"><label>${T("files.transfer.engine")}</label><select class="input" name="engine"><option value="auto">${T("files.engine.auto")}</option><option value="sftp" ${retry?.engine === "sftp" ? "selected" : ""}>${T("files.engine.sftp")}</option><option value="rsync" ${deltaEligible ? "" : "disabled"} ${retry?.engine === "rsync" && deltaEligible ? "selected" : ""}>${T("files.engine.rsync")}</option></select></div><p class="hint">${T("files.engine.hint")}</p></details>${move ? `<p class="hint">${T("files.transfer.moveHint")}</p>` : ""}`,
+      `${retryNote}<p><b>${esc(names.length === 1 ? names[0] : T("files.items", { count: names.length }))}</b></p><p class="hint">${esc(where(from, source, cross ? origin.id : id))} → ${esc(where(to, destination, id))}</p>${collisions.length ? `<p>${T("files.transfer.collisions", { count: collisions.length })}</p>` : listed ? "" : `<p class="hint">${T("files.transfer.unlisted")}</p>`}${conflictField}<details><summary>${T("files.transfer.options")}</summary><div class="field"><label>${T("files.transfer.engine")}</label><select class="input" name="engine"><option value="auto">${T("files.engine.auto")}</option><option value="sftp" ${retry?.engine === "sftp" ? "selected" : ""}>${T("files.engine.sftp")}</option><option value="rsync" ${deltaEligible ? "" : "disabled"} ${retry?.engine === "rsync" && deltaEligible ? "selected" : ""}>${T("files.engine.rsync")}</option></select></div><p class="hint">${T("files.engine.hint")}</p></details>${move ? `<p class="hint">${T("files.transfer.moveHint")}</p>` : ""}`,
       [
         ["cancel", T("common.cancel")],
         ["ok", retry ? move ? T("files.transfer.retryMoveButton") : T("files.transfer.retryCopyButton") : move ? T("transfers.move") : T("transfers.copy"), true],

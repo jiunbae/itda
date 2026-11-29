@@ -131,7 +131,7 @@ impl Endpoint {
             }
         }
     }
-    fn hash(&mut self, p: &str, size: u64, c: &Control) -> io::Result<Vec<u8>> {
+    fn hash(&mut self, p: &str, size: u64, c: &Control) -> io::Result<[u8; 32]> {
         struct Hash(Sha256);
         impl Write for Hash {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -157,7 +157,7 @@ impl Endpoint {
                 sink.write_all(&buf[..n])?;
             }
         }
-        Ok(sink.0.finalize().to_vec())
+        Ok(sink.0.finalize().into())
     }
 }
 struct Temp(PathBuf);
@@ -483,6 +483,7 @@ struct Context {
     id: String,
     job: String,
     policy: String,
+    compare_contents: bool,
     moving: bool,
     /// Carry permission bits over (not from a Windows source, which reports them loosely).
     modes: bool,
@@ -547,6 +548,9 @@ impl Context {
             self.done += 1;
             return Ok(());
         }
+        if self.compare_contents && existing.as_ref().is_some_and(|e| e.link) {
+            return Err(error(tr!("fx.transfer.kindConflict")));
+        }
         // Cross-filesystem moves fall back to verified copy followed by removal.
         if before.dir {
             let created = existing.is_none();
@@ -580,21 +584,50 @@ impl Context {
             }
             return Ok(());
         }
+        let mut compared_source_hash = None;
         if let Some(e) = existing {
             if e.dir {
                 return Err(error(tr!("fx.transfer.fileVsFolder", name = before.name)));
             }
-            if !self.moving && e.size == before.size && e.modified == before.modified {
-                self.done += 1;
-                return Ok(());
+            if e.size == before.size && e.modified == before.modified {
+                if self.compare_contents {
+                    (self.emit)(json!({"type":"files_job","id":self.id,"job":self.job,"state":"running",
+                        "file":before.name,"engine":"sftp","detail":tr!("fx.transfer.contentsComparing")}));
+                    self.control.check()?;
+                    let source_hash = src.hash(from, before.size, &self.control)?;
+                    if source_hash == dst.hash(&to, e.size, &self.control)? {
+                        let unchanged = |entry: Option<Entry>| {
+                            entry.is_some_and(|entry| {
+                                !entry.dir
+                                    && !entry.link
+                                    && entry.size == before.size
+                                    && entry.modified == before.modified
+                            })
+                        };
+                        if !unchanged(src.stat(from)?) || !unchanged(dst.stat(&to)?) {
+                            return Err(error(tr!("fx.transfer.changed")));
+                        }
+                        self.control.check()?;
+                        if self.moving {
+                            src.remove(from, false)?;
+                        }
+                        self.done += 1;
+                        return Ok(());
+                    }
+                    compared_source_hash = Some(source_hash);
+                } else if !self.moving {
+                    self.done += 1;
+                    return Ok(());
+                }
             }
             if self.policy != "replace" {
                 return Err(error(tr!("fx.transfer.fileExists", name = before.name)));
             }
         }
-        // Only a regular managed SFTP download can reuse a checkpoint. Moves and Finder
-        // exports keep their existing staging and deletion rules.
+        // A content comparison that found a difference requires a fresh copy. A checkpoint
+        // can contain older bytes even when its metadata and sampled regions still match.
         let download = if dst.sftp.is_none() && src.sftp.is_some() && !self.moving
+            && compared_source_hash.is_none()
             && self.policy != "exclusive" && before.size >= 8 << 20 && before.modified != 0
         {
             src.cfg.as_ref().and_then(|cfg| DownloadStage::new(cfg, from, &to).ok())
@@ -618,7 +651,7 @@ impl Context {
         };
         let control = self.control.clone();
         let result = (|| -> io::Result<()> {
-            let mut expected_hash = None;
+            let mut expected_hash = compared_source_hash;
             if let Some(s) = &mut dst.sftp {
                 if let Some(source) = &mut src.sftp {
                     if !self.same_fs {
@@ -701,18 +734,13 @@ impl Context {
             {
                 return Err(error(tr!("fx.transfer.changed")));
             }
-            if let Some(expected) = expected_hash {
-                if dst.hash(&staging, before.size, &control)? != expected {
+            if self.moving || expected_hash.is_some() {
+                let staged_hash = dst.hash(&staging, before.size, &control)?;
+                if expected_hash.is_some_and(|expected| expected != staged_hash)
+                    || (self.moving && src.hash(from, before.size, &control)? != staged_hash)
+                {
                     return Err(error(tr!("fx.transfer.hash")));
                 }
-            }
-            if self.moving
-                && src.hash(from, before.size, &control)?
-                    != dst.hash(&staging, before.size, &control)?
-            {
-                return Err(error(
-                    tr!("fx.transfer.hash"),
-                ));
             }
             control.check()?;
             let replace = dst.stat(&to)?.is_some();
@@ -769,7 +797,7 @@ pub(super) fn export_held(held: Option<Arc<Connection>>, files: &[super::export:
         let mut src=Endpoint::new(held.as_deref(),&control)?;
         let mut dst=Endpoint{sftp:None,cfg:None};
         let mut cx=Context{control:control.clone(),emit:emit.clone(),id:file.id.clone(),job:job.clone(),
-            policy:"exclusive".into(),moving:false,modes:true,same_fs:false,target_windows:false,normalizing_tree:false,done:0,last:Instant::now()-Duration::from_secs(1)};
+            policy:"exclusive".into(),compare_contents:false,moving:false,modes:true,same_fs:false,target_windows:false,normalizing_tree:false,done:0,last:Instant::now()-Duration::from_secs(1)};
         for(file,target)in files.iter().zip(targets){cx.copy(&mut src,&mut dst,&file.path()?.to_string_lossy(),&target.to_string_lossy(),0)?;}
         Ok(())
     })();
@@ -856,10 +884,12 @@ pub fn start(v: Value, host: Host, emit: Emit) {
             // The one remote end rsync can reach (it runs between this computer and a device).
             let rsync_end = src_c.as_ref().or(dst_c.as_ref()).cloned();
             let moving = v["move"] == true;
-            let policy = get(&v, "policy");
-            if !["skip", "keep", "replace"].contains(&policy.as_str()) {
-                return Err(error(tr!("fx.transfer.policy")));
-            }
+            let requested_policy = get(&v, "policy");
+            let (policy, compare_contents) = match requested_policy.as_str() {
+                "compare" => ("replace".into(), true),
+                "skip" | "keep" | "replace" => (requested_policy, false),
+                _ => return Err(error(tr!("fx.transfer.policy"))),
+            };
             let names = v["names"]
                 .as_array()
                 .ok_or_else(|| error(tr!("fx.chooseFile")))?;
@@ -902,6 +932,7 @@ pub fn start(v: Value, host: Host, emit: Emit) {
                 id: id.clone(),
                 job: job.clone(),
                 policy,
+                compare_contents,
                 moving,
                 modes: !(from_remote && src_windows),
                 same_fs,
@@ -1009,7 +1040,7 @@ pub fn start(v: Value, host: Host, emit: Emit) {
                         json!({"type":"files_job","id":id,"job":job,"state":"running","file":n,"engine":"rsync","detail":tr!("fx.transfer.rsyncComparing")}),
                     );
                     let rc = rsync_end.as_ref().ok_or_else(|| error(tr!("fx.transfer.rsyncUnavailable")))?;
-                    match run_rsync(&rc.cfg, &from, &to, from_remote, entry.dir, &control) {
+                    match run_rsync(&rc.cfg, &from, &to, from_remote, entry.dir, cx.compare_contents, &control) {
                         Ok(()) => cx.done += 1,
                         // Asked for rsync: say why it failed. Chosen automatically: an rsync
                         // that won't run here (version, paths) shouldn't fail the copy, so
@@ -1190,17 +1221,18 @@ fn probe_rsync(cfg: &SshCfg, c: &Control) -> bool {
         .arg(r#"test -n "$HOME" && command -v rsync >/dev/null && rsync --version"#);
     run(cmd, c, Some(Duration::from_secs(12))).is_ok()
 }
-pub(super) fn run_rsync(
+fn run_rsync(
     cfg: &SshCfg,
     from: &str,
     to: &str,
     download: bool,
     dir: bool,
+    compare_contents: bool,
     c: &Control,
 ) -> io::Result<()> {
-    run(rsync_command(cfg, from, to, download, dir)?, c, None)
+    run(rsync_command(cfg, from, to, download, dir, compare_contents)?, c, None)
 }
-fn rsync_command(cfg: &SshCfg, from: &str, to: &str, download: bool, dir: bool) -> io::Result<Command> {
+fn rsync_command(cfg: &SshCfg, from: &str, to: &str, download: bool, dir: bool, compare_contents: bool) -> io::Result<Command> {
     let mut ssh = crate::tunnel::ssh_command(cfg)?;
     ssh.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
     let mut shell = rsync_word(&ssh.get_program().to_string_lossy())?;
@@ -1223,6 +1255,9 @@ fn rsync_command(cfg: &SshCfg, from: &str, to: &str, download: bool, dir: bool) 
     // remote shell, so ask for the old behaviour, also over an inherited RSYNC_PROTECT_ARGS
     // (as rsync's manual advises for manual quoting; openrsync ignores both).
     cmd.env("RSYNC_OLD_ARGS", "1").env("RSYNC_PROTECT_ARGS", "0");
+    if compare_contents {
+        cmd.arg("--checksum");
+    }
     cmd.args(["-rlt", "--partial-dir=.itda-partial", "--stats", "-e"])
         .arg(shell)
         .arg("--");
@@ -1248,6 +1283,7 @@ mod tests {
             id: "test".into(),
             job: "test".into(),
             policy: "keep".into(),
+            compare_contents: false,
             moving: false,
             modes: true,
             same_fs: true,
@@ -1336,7 +1372,7 @@ mod tests {
                 .and_then(|(_, suffix)| suffix.split_whitespace().next()?.parse::<u64>().ok()))
                 .sum()
         };
-        for (index, change) in ["none", "mtime", "head", "tail"].into_iter().enumerate() {
+        for (index, change) in ["none", "mtime", "head", "tail", "compare"].into_iter().enumerate() {
             let seconds = 1_780_000_000 + index as u64 * 10;
             write_source(&payload, seconds);
             let transport = Arc::new(Control::default());
@@ -1353,9 +1389,21 @@ mod tests {
 
             let mut expected = payload.clone();
             if change != "none" {
-                let changed_at = if change == "tail" { checkpoint.bytes as usize - 1 } else { 0 };
+                let changed_at = match change {
+                    "tail" => checkpoint.bytes as usize - 1,
+                    "compare" => RESUME_SAMPLE as usize,
+                    _ => 0,
+                };
                 expected[changed_at] ^= 1;
                 write_source(&expected, seconds + u64::from(change == "mtime"));
+            }
+            let compare = change == "compare";
+            cx.compare_contents = compare;
+            if compare {
+                fs::write(&to, &payload).unwrap();
+                File::open(&to).unwrap().set_times(
+                    fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)),
+                ).unwrap();
             }
             let resumed = Arc::new(Mutex::new(Vec::new()));
             let events = resumed.clone();
@@ -1368,13 +1416,22 @@ mod tests {
                 "head" => RESUME_SAMPLE,
                 _ => 0,
             };
-            assert_eq!(recorded_reads(), expected.len() as u64 - offset + sampled, "SFTP server byte count: {change}");
+            let comparison_bytes = if compare { expected.len() as u64 } else { 0 };
+            assert_eq!(recorded_reads(), expected.len() as u64 - offset + sampled + comparison_bytes, "SFTP server byte count: {change}");
             assert_eq!(Sha256::digest(fs::read(&to).unwrap()), Sha256::digest(expected));
             let events = resumed.lock().unwrap();
-            assert!(!events.is_empty() && events.iter().all(|e| e["resumed_bytes"].as_u64() == Some(offset)));
+            if compare {
+                assert!(events.iter().any(|e| e["bytes"].is_number()));
+                assert!(events.iter().all(|e| e["resumed_bytes"].as_u64().unwrap_or(0) == 0));
+                assert_eq!(saved().bytes, checkpoint.bytes);
+                DownloadStage::discard(&stage.checkpoint);
+            } else {
+                assert!(!events.is_empty() && events.iter().all(|e| e["resumed_bytes"].as_u64() == Some(offset)));
+            }
             assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
         }
 
+        cx.compare_contents = false;
         write_source(&payload, 1_780_000_030);
         let control = cx.control.clone();
         let stop = control.clone();
@@ -1548,6 +1605,75 @@ mod tests {
         assert_eq!(std::fs::read(moved).unwrap(), b"new report");
         std::fs::remove_dir_all(r).unwrap();
     }
+    #[cfg(unix)]
+    #[test]
+    fn sftp_content_comparison_replaces_skips_and_keeps_destination_on_cancel() {
+        use std::os::unix::fs::MetadataExt;
+
+        let server = std::env::var_os("ITDA_SFTP_SERVER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/usr/libexec/sftp-server".into());
+        if !server.is_file() {
+            return;
+        }
+        let (root, mut src, mut dst, mut cx) = fixture();
+        let child = Command::new(server)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        src.sftp = Some(Sftp::start(child, &cx.control).unwrap());
+        cx.policy = "replace".into();
+        cx.same_fs = false;
+
+        let from = root.join("from/file.bin");
+        let to = root.join("to/file.bin");
+        let (source, target) = (from.to_str().unwrap(), to.to_str().unwrap());
+        let time = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+        let set = |path: &Path, bytes: &[u8]| {
+            std::fs::write(path, bytes).unwrap();
+            File::open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(time))
+                .unwrap();
+        };
+        let new_bytes = vec![7; 4 << 20];
+        let old_bytes = vec![3; new_bytes.len()];
+        set(&from, &new_bytes);
+        set(&to, &old_bytes);
+        cx.copy(&mut src, &mut dst, source, target, 0).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), old_bytes);
+
+        cx.compare_contents = true;
+        cx.copy(&mut src, &mut dst, source, target, 0).unwrap();
+        assert_eq!(Sha256::digest(std::fs::read(&to).unwrap()), Sha256::digest(&new_bytes));
+
+        let inode = std::fs::metadata(&to).unwrap().ino();
+        cx.copy(&mut src, &mut dst, source, target, 0).unwrap();
+        assert_eq!(std::fs::metadata(&to).unwrap().ino(), inode, "identical copy wrote a replacement");
+
+        let duplicate = root.join("from/duplicate.bin");
+        set(&duplicate, &new_bytes);
+        cx.moving = true;
+        cx.copy(&mut src, &mut dst, duplicate.to_str().unwrap(), target, 0).unwrap();
+        assert!(!duplicate.exists());
+        assert_eq!(std::fs::metadata(&to).unwrap().ino(), inode, "identical move wrote a replacement");
+
+        set(&to, &old_bytes);
+        let cancel = cx.control.clone();
+        cx.emit = Arc::new(move |event| {
+            if event["bytes"].is_number() {
+                cancel.stop();
+            }
+        });
+        assert!(cx.copy(&mut src, &mut dst, source, target, 0).is_err());
+        assert_eq!(std::fs::read(&to).unwrap(), old_bytes);
+        assert_eq!(std::fs::read(&from).unwrap(), new_bytes);
+        assert_eq!(std::fs::read_dir(root.join("to")).unwrap().count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn cancellation_keeps_source_and_existing_destination() {
         let (r, mut a, mut b, mut cx) = fixture();
@@ -1635,7 +1761,7 @@ mod tests {
             return;
         }
         let cfg = SshCfg { host: "pc.local".into(), port: 22, user: "me@outlook.com".into(), pass: String::new(), vnc_port: 5900, key: String::new(), key_pass: String::new(), key_alias: String::new() };
-        let Ok(cmd) = rsync_command(&cfg, "/remote/a b.txt", "/tmp/x", true, false) else { return }; // no ssh here
+        let Ok(cmd) = rsync_command(&cfg, "/remote/a b.txt", "/tmp/x", true, false, false) else { return }; // no ssh here
         let env: Vec<_> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect();
         assert!(env.iter().any(|(k, v)| k == "RSYNC_OLD_ARGS" && v == "1"));
         assert!(env.iter().any(|(k, v)| k == "RSYNC_PROTECT_ARGS" && v == "0"));
@@ -1663,7 +1789,7 @@ mod tests {
             std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let to = root.join("to").join("got.txt");
-        run_rsync(&cfg, from.to_str().unwrap(), to.to_str().unwrap(), true, false, &Control::default()).unwrap();
+        run_rsync(&cfg, from.to_str().unwrap(), to.to_str().unwrap(), true, false, false, &Control::default()).unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), b"over rsync");
         // Without -p rsync gives a new file the source's bits (umask applied), no special bits.
         #[cfg(unix)]

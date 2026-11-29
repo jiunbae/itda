@@ -95,6 +95,8 @@ try{
    await layer.locator('[data-action="paste"]').focus();await p.keyboard.press('Enter');
    const dialog=p.getByRole('dialog',{name:'파일 복사',exact:true});await dialog.waitFor();
    const policy=dialog.getByLabel('같은 이름의 파일이 있으면',{exact:true});
+   assert(await policy.inputValue()==='keep','Keep-both is no longer the default');
+   assert(await dialog.getByText(/파일 크기와 수정 시간을 비교/).isVisible(),'Fast comparison is not explained');
    await dialog.locator('summary').click();
    const engine=dialog.getByLabel('전송 방식',{exact:true});
    assert(await engine.locator('[value="rsync"]').isDisabled(),'Keep-both offered forced rsync');
@@ -109,9 +111,12 @@ try{
    await dialog.getByRole('button',{name:'취소',exact:true}).click();
    await p.evaluate(()=>ItdaFiles.message({...testPackets.find(m=>m.op==='connect'),type:'files_result',ok:true,data:{rsync:true}}));
    await layer.locator('[data-action="paste"]').click();await dialog.waitFor();await dialog.locator('summary').click();
-   await policy.selectOption('replace');assert(!await engine.locator('[value="rsync"]').isDisabled(),'Eligible overwrite copy cannot choose rsync');
+   await policy.selectOption({label:'내용을 비교해 바꾸기 · 폴더는 합치기'});
+   assert(!await engine.locator('[value="rsync"]').isDisabled(),'Content comparison cannot choose rsync');
    await engine.selectOption('rsync');await policy.selectOption('keep');assert(await engine.inputValue()==='auto','Invalid forced rsync remained selected');
-   await dialog.getByRole('button',{name:'취소',exact:true}).click();
+   await policy.selectOption('compare');
+   await dialog.getByRole('button',{name:'복사',exact:true}).click();
+   await p.waitForFunction(()=>testPackets.some(m=>m.op==='transfer'&&m.policy==='compare'&&m.engine==='auto'));
    await layer.locator('[data-network-sidebar] [data-device="test"]').click();await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).waitFor();
    await auditFiles(p);
    await layer.locator('[data-action="view"]').click();await p.getByRole('menuitemradio',{name:'큰 아이콘',exact:true}).click();await auditFiles(p);

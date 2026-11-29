@@ -1669,6 +1669,11 @@ fn check_remote_vault(cfg: &crate::tunnel::SshCfg) -> io::Result<()> {
 /// Whether this account has a desktop session on the PC (`quser` lists it, any state).
 const WIN_DESKTOP_PROBE: &str = r#"$ProgressPreference='SilentlyContinue';$u=$env:USERNAME;$n=@(quser 2>$null|Select-Object -Skip 1|Where-Object{(($_ -replace '^>','').Trim() -split '\s+')[0] -ieq $u}).Count;if($n -gt 0){[Console]::Write('{"desktop":true}')}else{[Console]::Write('{"desktop":false}')}"#;
 
+/// Reject stale profile bindings before making any SSH connection.
+pub fn validate_selection(hosts: &[Host], accounts: &[Account], choice: &Selection) -> io::Result<()> {
+    selected_profiles(hosts, accounts, choice).map(|_| ())
+}
+
 pub fn prepare(
     cfg: crate::tunnel::SshCfg,
     choice: Selection,
@@ -1679,8 +1684,7 @@ pub fn prepare(
 ) -> io::Result<Value> {
     crate::tunnel::ssh_target(&cfg)?;
     let fingerprints = trusted_fingerprints(&cfg)?;
-    // Refuse stale local bindings without SSH, secret/key reads or origin writes.
-    drop(selected_profiles(&hosts, &accounts, &choice)?);
+    validate_selection(&hosts, &accounts, &choice)?;
     progress(tr!("setup.stage.probe"));
     let remote = probe(&cfg)?;
     if crate::update::newer(&remote.version, env!("CARGO_PKG_VERSION")) {
