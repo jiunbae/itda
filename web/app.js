@@ -342,6 +342,7 @@ function onMessage(m) {
       if (S.page === 'share') render();
       break;
     case 'web':
+      if (S.web?.tailscale?.serving && !m.tailscale?.serving && S.qrMode === 'ts') S.qrMode = null;
       S.web = m;
       if (S.page === 'share') render();
       break;
@@ -751,23 +752,37 @@ function webPanel(w) {
   const deviceList = w.restrict_devices ? `<fieldset class="setting web-devices"><legend>${T('share.web.allowedDevices')}</legend>
     ${choices.map(h => `<label><input type="checkbox" data-web-host="${esc(h.id)}" ${allowed.includes(h.id) ? 'checked' : ''}> ${esc(label(h))}</label>`).join('') || `<span>${T('share.web.noDevices')}</span>`}
     </fieldset>` : '';
-  const useTs = ts && (S.qrMode === 'ts' || (S.qrMode == null && ts.serving));
-  const qrSwitch = ts ? `<div class="seg qr-seg"><button data-act="qr-lan" class="${useTs ? '' : 'on'}">${T('common.sameWifi')}</button><button data-act="qr-ts" class="${useTs ? 'on' : ''}">Tailscale</button></div>` : '';
+  const lan = (info.urls || []).some(u => u.kind === 'lan');
+  const httpsReady = !!(ts?.serving && ts.url?.startsWith('https://') && ts.qr);
+  const useTs = !!ts?.qr && (!lan || S.qrMode === 'ts' || (S.qrMode !== 'lan' && httpsReady));
+  const qr = useTs ? ts.qr : info.qr;
+  const qrDescription = useTs && httpsReady ? T('share.web.qr.https')
+    : useTs || !lan ? T('share.web.qr.tailnetHttp') : T('share.web.qr.lanHttp');
+  const qrSwitch = lan && ts?.qr ? `<div class="seg qr-seg">
+    <button data-act="qr-ts" class="${useTs ? 'on' : ''}" aria-pressed="${useTs}">${T(httpsReady ? 'share.web.qr.tsHttpsTab' : 'share.web.qr.tsHttpTab')}</button>
+    <button data-act="qr-lan" class="${useTs ? '' : 'on'}" aria-pressed="${!useTs}">LAN HTTP</button>
+    </div>` : '';
+  const tsError = info.tailscale_error;
+  const tsState = T(httpsReady ? 'share.web.ts.serving' : tsError ? 'share.web.ts.failed' : 'share.web.ts.stopped');
   const tsBlock = !ts ? '' : `<div class="ts-box">
       <div class="url-row"><code class="url">${esc(ts.url)}</code><span class="pill mute">${T('share.pill.tsAnywhere')}</span></div>
       <span>${T('share.web.ts.text')}</span>
-      <div class="pin-row">${ts.serving
-        ? `${I('E72E')}<span>${T('share.web.ts.serving')}</span><button class="btn sm subtle" data-act="ts-serve-off">${T('share.web.ts.off')}</button>`
+      <div class="pin-row">${httpsReady
+        ? `<button class="btn sm subtle" data-act="ts-serve-off">${T('share.web.ts.off')}</button>`
         : ts.https
           ? `<button class="btn sm" data-act="ts-serve-on">${I('E72E')}${T('share.web.ts.makeHttps')}</button><span>${T('share.web.ts.makeHttps.desc')}</span>`
           : `<span>${T('share.web.ts.enableHttps')}</span>`}</div>
-      ${ts.error ? `<span class="err">${esc(ts.error)}</span>` : ''}
     </div>`;
   return `<div class="setting web-panel">
-      <div class="qr-col"><div class="qr" aria-label="${T('share.web.qr')}">${(useTs ? ts.qr : info.qr) || ''}</div>${qrSwitch}</div>
+      <div class="qr-col">
+        <div class="qr" aria-label="${T('share.web.qr')}">${qr || ''}</div>
+        ${qrSwitch}
+        ${qr ? `<p class="qr-transport">${qrDescription}</p>` : ''}
+        <p class="qr-serve-status" role="status">${tsState}${tsError ? ` <span class="warn-text">${esc(tsError)}</span>` : ''}</p>
+      </div>
       <div class="txt">
         <b>${T('share.web.scan')}</b>
-        <div class="urls">${urls}</div>${tsBlock}
+        ${httpsReady ? tsBlock : ''}<div class="urls">${urls}</div>${httpsReady ? '' : tsBlock}
         <div class="pin-row"><span>${T('share.web.pin')}</span><code class="pin" id="web-pin" data-pin="${esc(info.pin)}">••••••</code>
           <button class="btn sm" data-act="pin-show">${I('E7B3')}${T('common.show')}</button>
           <button class="btn sm subtle" data-act="pin-reset">${I('E72C')}${T('share.web.newPin')}</button></div>

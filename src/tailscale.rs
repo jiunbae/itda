@@ -145,8 +145,18 @@ fn keep_openable(peers: &mut Vec<Peer>) {
 const PROBE: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Is the web viewer currently published over HTTPS on this tailnet?
-pub fn serving(port: u16) -> bool {
-    run(&["serve", "status", "--json"]).is_some_and(|(_, out)| out.contains(&format!("127.0.0.1:{port}")))
+pub fn serving(port: u16, dns: &str) -> bool {
+    !dns.is_empty() && run(&["serve", "status", "--json"])
+        .is_some_and(|(ok, out)| ok && serves_web_viewer(&out, port, dns))
+}
+
+fn serves_web_viewer(status: &str, port: u16, dns: &str) -> bool {
+    let Ok(config) = serde_json::from_str::<Value>(status) else { return false };
+    let host = format!("{dns}:443");
+    let target = format!("http://127.0.0.1:{port}");
+    config["TCP"]["443"]["HTTPS"] == true
+        && config["Web"][&host]["Handlers"]["/"]["Proxy"].as_str()
+            .is_some_and(|proxy| proxy.trim_end_matches('/') == target)
 }
 
 /// `tailscale serve`: https://<this-pc>.<tailnet>.ts.net/ → the local web viewer.
@@ -172,6 +182,27 @@ pub fn serve(port: u16, on: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn serve_status_requires_https_and_the_exact_root_proxy() {
+        let mut status = serde_json::json!({
+            "TCP": {"443": {"HTTPS": true}},
+            "Web": {"pc.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8780"}}}}
+        });
+        let ready = |status: &serde_json::Value| super::serves_web_viewer(&status.to_string(), 8780, "pc.example.ts.net");
+        assert!(ready(&status));
+        assert!(!super::serves_web_viewer(&status.to_string(), 878, "pc.example.ts.net"));
+        assert!(!super::serves_web_viewer(&status.to_string(), 8780, "other.example.ts.net"));
+        status["TCP"]["443"] = serde_json::json!({"TCPForward": "127.0.0.1:8780"});
+        assert!(!ready(&status));
+        status["TCP"]["443"] = serde_json::json!({"HTTP": true});
+        assert!(!ready(&status));
+        status["TCP"]["443"] = serde_json::json!({"HTTPS": true});
+        status["Web"]["pc.example.ts.net:443"]["Handlers"] =
+            serde_json::json!({"/other": {"Proxy": "http://127.0.0.1:8780"}});
+        assert!(!ready(&status));
+    }
+
     #[test]
     fn only_a_private_direct_path_is_a_lan_address() {
         assert_eq!(super::lan_ip("192.168.32.32:41641").as_deref(), Some("192.168.32.32"));
