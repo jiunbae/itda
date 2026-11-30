@@ -186,6 +186,7 @@ try{
   {
     const p=await page([]);
     await p.evaluate(()=>{itda.recv({type:'found',found:[{name:'Backup NAS',host:'nas.local:2222',hostname:'nas.local',ip:'192.168.0.70',port:0,os:'',itda:false,share:false,rdp:false,ssh_port:2222,files_only:true}],scan_status:'finished'});ItdaFiles.network();});
+    assert(await p.evaluate(()=>sent.some(m=>m.cmd==='scan')),'Entering Files Network did not refresh discovery');
     const card=p.locator('[data-found-list] .files-network-device',{hasText:'Backup NAS'});
     await card.waitFor();
     await card.locator('[data-found-device]').click();

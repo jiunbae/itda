@@ -2150,7 +2150,7 @@ fn drain() {
                     SERVING_PORT.store(0, Relaxed);
                 }
                 *TS_ERR.lock().unwrap() = r.err().unwrap_or_default();
-                scan_tailnet();
+                scan_tailnet(false);
                 send(web_info());
             }
             Event::WebEdit(mut v, done) => {
@@ -2397,7 +2397,8 @@ fn start_discovery() {
         // that is still there, so it only counts as gone after a few misses.
         let mut seen = std::collections::BTreeMap::<String, u32>::new();
         loop {
-            scan_tailnet();
+            let refresh_ssh = std::mem::take(&mut *SCAN_WAKE.lock().unwrap());
+            scan_tailnet(refresh_ssh);
             let mut scan = crate::mdns::browse(Duration::from_millis(1500));
             let found = &mut scan.found;
             found.retain(|f| f.name.to_ascii_lowercase() != me && !f.hostname.to_ascii_lowercase().starts_with(&format!("{me}.")));
@@ -2409,8 +2410,7 @@ fn start_discovery() {
             // Always answer: a scan the page asked for waits for this.
             post(Event::Found(scan));
             let g = SCAN_WAKE.lock().unwrap();
-            let (mut g, _) = SCAN_CV.wait_timeout_while(g, probe_interval(), |w| !*w).unwrap();
-            *g = false;
+            drop(SCAN_CV.wait_timeout_while(g, probe_interval(), |w| !*w).unwrap());
         }
     });
 }
@@ -2435,9 +2435,9 @@ fn bonjour_changes<'a>(seen: &mut std::collections::BTreeMap<String, u32>, found
 }
 
 /// Devices on the user's tailnet: reachable from anywhere, not just this Wi-Fi.
-fn scan_tailnet() {
-    std::thread::spawn(|| {
-        let st = crate::tailscale::status(Some(&store::load_hosts()));
+fn scan_tailnet(refresh_ssh: bool) {
+    std::thread::spawn(move || {
+        let st = crate::tailscale::status(Some(&store::load_hosts()), refresh_ssh);
         if !st.installed {
             return;
         }
