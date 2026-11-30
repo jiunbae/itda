@@ -95,16 +95,16 @@ pub fn lan_ip(cur: &str) -> Option<String> {
 pub fn status(saved: Option<&[crate::store::Host]>, refresh_ssh: bool) -> Status {
     static SSH_CACHE: LazyLock<Mutex<SshProbeCache>> = LazyLock::new(|| Mutex::new(SshProbeCache::default()));
     // Keep desktop snapshots and observations in order. Browser discovery only checks screens.
-    let cache = saved.map(|_| SSH_CACHE.lock().unwrap());
+    let mut cache = saved.map(|_| SSH_CACHE.lock().unwrap());
     let Some((_, out)) = run(&["status", "--json"]) else { return Status::default() };
     let Ok(v) = serde_json::from_str::<Value>(&out) else { return Status { installed: true, ..Status::default() } };
-    parse_status(&v, saved)
+    parse_status(&v, saved, cache.as_deref_mut(), refresh_ssh)
 }
 
-fn parse_status(v: &Value, saved: Option<&[crate::store::Host]>) -> Status {
+fn parse_status(v: &Value, saved: Option<&[crate::store::Host]>, cache: Option<&mut SshProbeCache>, refresh_ssh: bool) -> Status {
     let mut peers: Vec<Peer> = v["Peer"].as_object().map(|m| m.values().map(peer).collect()).unwrap_or_default();
-    if let Some(mut cache) = cache {
-        keep_openable(&mut peers, saved, &mut cache, refresh_ssh);
+    if let Some(cache) = cache {
+        keep_openable(&mut peers, saved, cache, refresh_ssh);
     } else {
         keep_openable(&mut peers, None, &mut SshProbeCache::default(), false);
     }
@@ -318,9 +318,9 @@ pub fn serve(port: u16, on: bool) -> Result<(), String> {
 mod tests {
     #[test]
     fn status_says_what_tailscale_is_doing() {
-        let st = super::parse_status(&serde_json::json!({"BackendState": "NeedsLogin", "Self": {"HostName": "studio"}}), None);
+        let st = super::parse_status(&serde_json::json!({"BackendState": "NeedsLogin", "Self": {"HostName": "studio"}}), None, None, false);
         assert!(st.installed && !st.running && st.state == "NeedsLogin" && st.peers.is_empty());
-        let st = super::parse_status(&serde_json::json!({"BackendState": "Running", "Self": {"HostName": "studio"}}), None);
+        let st = super::parse_status(&serde_json::json!({"BackendState": "Running", "Self": {"HostName": "studio"}}), None, None, false);
         assert!(st.running && st.state == "Running" && st.me.name == "studio");
     }
 
