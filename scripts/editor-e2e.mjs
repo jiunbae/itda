@@ -320,6 +320,17 @@ try {
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only NAS not added as files-only");
   assert(await page.locator("#f-host").inputValue() === "backup.local:2222", `port not prefilled: ${await page.locator("#f-host").inputValue()}`);
   await page.evaluate(() => { closeModal(); S.hosts = S.hosts.filter(h => h.id !== "pi"); itda.recv({ type: "found", found: [], scan_status: "finished" }); });
+  // Choosing how to open a Windows PC says what each way does with several monitors, and a
+  // Remote Desktop card says it opens one screen.
+  await page.evaluate(() => openEdit({ os: "windows", kind: "rdp", host: "office.local" }));
+  await settled();
+  assert((await page.locator("#kind-hint").innerText()).includes("가상 화면 하나"), `RDP kind hint: ${await page.locator("#kind-hint").innerText()}`);
+  await page.locator('.kind-seg [data-kind="windows"]').click();
+  assert((await page.locator("#kind-hint").innerText()).includes("모니터마다"), "Itda sharing hint lacks the monitors note");
+  await page.evaluate(() => closeModal());
+  await page.evaluate((h) => { itda.recv({ type: "hosts", hosts: [...S.hosts, h] }); go("all"); }, { id: "office", name: "Office", host: "office.local", user: "a", kind: "rdp", os: "windows", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } });
+  assert((await page.locator('.card[data-id="office"]').innerText()).includes("화면 1개"), "RDP card doesn't say it opens one screen");
+  await page.evaluate(() => itda.recv({ type: "hosts", hosts: S.hosts.filter((h) => h.id !== "office") }));
   // Helping a Mac away from home: this computer's next Tailscale step for each state, the
   // other side's steps to send, and the other Mac offered once it shows up.
   const awayStep = () => page.locator('[data-away-step="here"]');
