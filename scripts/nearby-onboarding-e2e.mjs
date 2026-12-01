@@ -1,0 +1,170 @@
+// The first-run Mac screen path against the real home frontend with a fixture IPC host.
+// Run with node scripts/nearby-onboarding-e2e.mjs (optional CHROMIUM or ENGINE=webkit).
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as playwright from 'playwright';
+
+const root = fileURLToPath(new URL('../web/', import.meta.url));
+const server = http.createServer((req, res) => {
+  const p = new URL(req.url, 'http://localhost').pathname;
+  try {
+    const data = fs.readFileSync(path.join(root, p === '/' ? 'index.html' : p));
+    res.setHeader('Content-Type', p.endsWith('.js') ? 'text/javascript' : p.endsWith('.css') ? 'text/css' : 'text/html');
+    res.end(data);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+const lan = [
+  { name: 'Backup NAS', host: 'nas.local:2222', hostname: 'nas.local', os: '', files_only: true, ssh_port: 2222 },
+  { name: 'Office PC', host: 'pc.local', os: 'windows', itda: true, share: true, port: 5900 },
+  { name: 'RDP PC', host: 'rdp.local', os: 'windows', itda: true, rdp: true },
+  { name: 'Mac with sharing off', host: 'off.local', os: 'mac', itda: true },
+];
+const macs = [
+  { name: 'Studio <"A"> & Co', host: 'studio.local', os: '', share: true, port: 5900 },
+  { name: 'Den Mac', host: 'den.local:5901', os: 'mac', itda: true, share: true, port: 5901 },
+];
+const tailnet = {
+  running: true,
+  me: { name: 'this-device' },
+  peers: [
+    { name: 'Remote Mac', dns: 'remote.ts.net', os: 'macOS', online: true },
+    { name: 'Remote NAS', ip: 'fd7a::12', os: 'linux', online: true, files_only: true },
+    { name: 'Remote Server', dns: 'server.ts.net', os: 'linux', online: true, files_only: true, ssh_port: 2200 },
+  ],
+};
+
+const engine = process.env.ENGINE || 'chromium';
+const executablePath = engine === 'chromium' ? process.env.CHROMIUM : process.env.WEBKIT;
+let browser;
+try {
+  for (const { lang, userAgent, ui } of [
+    {
+      lang: 'en', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36',
+      ui: {
+        mac: /^Open a Mac’s screen/, find: 'Find nearby Macs', guide: 'Getting started',
+        scopedTitle: 'Nearby Mac screens', fullTitle: 'Devices you can connect to',
+        empty: 'No Macs with Screen Sharing on were found.', allSaved: 'Every Mac found with Screen Sharing on is already in the address book.',
+        address: 'Enter an address', help: 'Instructions for the other Mac', broaden: 'Show all Nearby devices',
+        nearby: 'Nearby', all: 'All connections', add: 'Add', addPort: 'Add with an SSH port',
+      },
+    },
+    {
+      lang: 'ko', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      ui: {
+        mac: /^Mac 화면 열기/, find: '주변 Mac 찾기', guide: '시작 안내',
+        scopedTitle: '주변 Mac 화면', fullTitle: '연결할 수 있는 기기',
+        empty: '화면 공유가 켜진 Mac을 찾지 못했습니다.', allSaved: '화면 공유가 켜진 것으로 찾은 Mac은 모두 주소록에 있습니다.',
+        address: '주소 입력', help: '상대방 Mac 설정 안내', broaden: '모든 주변 기기 보기',
+        nearby: '주변 기기', all: '모든 연결', add: '추가', addPort: 'SSH 포트로 추가',
+      },
+    },
+  ]) {
+    browser = await playwright[engine].launch(executablePath ? { executablePath } : {});
+    const page = await browser.newPage({ userAgent });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.sent = [];
+      window.ipc = { postMessage: message => window.sent.push(JSON.parse(message)) };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/?lang=${lang}`);
+    const recv = message => page.evaluate(message => itda.recv(message), message);
+    const discovered = found => recv({ type: 'found', found, scan_status: 'finished' });
+    const otherDevices = lan.filter(device => device.os !== 'mac');
+    await recv({ type: 'state', hosts: [], found: otherDevices, tailnet, settings: { onboarded: false, theme: 'light', defaults: {} } });
+
+    const button = name => page.getByRole('button', { name, exact: true });
+    const content = page.locator('#content');
+    const scopedTitle = content.getByRole('heading', { name: ui.scopedTitle });
+    const fullTitle = content.getByRole('heading', { name: ui.fullTitle });
+    const editor = page.locator('[data-key="edit"]');
+    const addName = (device, action) => lang === 'en' ? `${action} — ${device.name}` : `${device.name} ${action}`;
+    const addButton = async (device, action = ui.add) => {
+      const add = content.getByRole('button', { name: addName(device, action), exact: true });
+      await add.waitFor();
+      assert((await add.innerText()).endsWith(action), `visible label changed for ${device.name}`);
+      return add;
+    };
+    const checkEditor = async (kind, address, name = '') => {
+      await editor.waitFor();
+      assert.equal(await editor.locator('.kind-seg .on').getAttribute('data-kind'), kind);
+      assert.equal(await editor.locator('#f-host').inputValue(), address);
+      assert.equal(await editor.locator('#f-name').inputValue(), name);
+      await page.keyboard.press('Escape');
+      await editor.waitFor({ state: 'hidden' });
+    };
+    const findMacs = async () => {
+      await page.getByRole('dialog').getByRole('button', { name: ui.mac }).click();
+      await button(ui.find).press('Enter');
+      await scopedTitle.waitFor();
+      assert(await scopedTitle.evaluate(el => el === document.activeElement), 'focus did not move into Mac Nearby');
+      assert.equal(await page.evaluate(() => sent.at(-1)?.cmd), 'scan');
+    };
+
+    await findMacs();
+    await discovered(otherDevices);
+    await content.getByRole('status').filter({ hasText: ui.empty }).waitFor();
+    assert.equal(await content.locator('.found').count(), 0, 'other devices appeared in the Mac screen search');
+    await button(ui.address).press('Enter');
+    await checkEditor('mac', '');
+    await button(ui.help).press('Enter');
+    await page.getByRole('dialog', { name: ui.help, exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+
+    // A positive Bonjour result can arrive after the guide has opened the search.
+    await discovered([...lan, ...macs]);
+    assert.equal(await content.locator('.found').count(), macs.length);
+    for (const mac of macs) {
+      await (await addButton(mac)).press('Enter');
+      await checkEditor('mac', mac.host, mac.name);
+    }
+    await recv({ type: 'hosts', hosts: macs.map((mac, i) => ({ ...mac, id: `mac-${i}`, os: 'mac', opts: {} })) });
+    await content.getByText(ui.allSaved, { exact: true }).waitFor();
+    assert(await button(ui.address).isVisible() && await button(ui.help).isVisible());
+    await recv({ type: 'hosts', hosts: [] });
+
+    await button(ui.broaden).press('Enter');
+    await fullTitle.waitFor();
+    assert(await fullTitle.evaluate(el => el === document.activeElement), 'focus was lost when broadening Nearby');
+    assert.equal(await content.locator('.found').count(), lan.length + macs.length + tailnet.peers.length);
+    assert.equal(await button(ui.broaden).count(), 0);
+    assert.equal(await content.getByRole('button', { name: ui.add, exact: true }).count(), 0, 'an Add action still lacks a device');
+
+    for (const [device, kind, address] of [
+      [lan[0], 'files', 'nas.local:2222'], [lan[1], 'windows', 'pc.local'], [lan[2], 'rdp', 'rdp.local'],
+      [lan[3], 'mac', 'off.local'], [tailnet.peers[0], 'mac', 'remote.ts.net'], [tailnet.peers[2], 'files', 'server.ts.net:2200'],
+    ]) {
+      await (await addButton(device)).press('Enter');
+      await checkEditor(kind, address, device.name);
+    }
+    const manualPeer = tailnet.peers[1];
+    await (await addButton(manualPeer, ui.addPort)).press('Enter');
+    const portPrompt = page.getByRole('dialog', { name: ui.addPort, exact: true });
+    await portPrompt.getByRole('spinbutton').fill('2201');
+    await portPrompt.getByRole('button', { name: addName(manualPeer, ui.add), exact: true }).click();
+    await checkEditor('files', '[fd7a::12]:2201', manualPeer.name);
+
+    // Reopening the guide can scope Nearby again. Leaving it resets the sidebar destination.
+    await button(ui.all).click();
+    await button(ui.guide).click();
+    await findMacs();
+    await button(ui.all).click();
+    await button(ui.nearby).click();
+    await fullTitle.waitFor();
+    await addButton(lan[0]);
+    assert.deepEqual(errors, []);
+    await browser.close();
+    browser = undefined;
+    console.log(`PASS: ${lang} Mac screen onboarding, Nearby scope and device-specific Add actions`);
+  }
+} finally {
+  await browser?.close();
+  server.close();
+}

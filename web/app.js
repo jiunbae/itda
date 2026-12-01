@@ -10,6 +10,7 @@ const S = {
   online: {},
   found: [],
   scanStatus: null,
+  nearbyMacScreens: false,
   version: '',
   sysDark: false,
   page: 'all',
@@ -555,7 +556,7 @@ function addTailnetFiles(p) {
     <div class="field"><label>${T('editor.ssh.port')}</label>
       <input class="input" type="number" required min="1" max="65535" step="1" inputmode="numeric" autofocus></div></div>
     <div class="foot"><button type="button" class="btn" data-x="cancel">${T('common.cancel')}</button>
-      <button class="btn primary">${T('nearby.add')}</button></div></form></div>`);
+      <button class="btn primary" aria-label="${nearbyAddName(p.name || host)}">${T('nearby.add')}</button></div></form></div>`);
   modal.querySelector('[data-x="cancel"]').onclick = () => closeModal(key);
   modal.querySelector('form').onsubmit = (event) => {
     event.preventDefault();
@@ -679,7 +680,7 @@ function showOnboarding(step = 'welcome') {
     const a = b.dataset.ob;
     if (steps[a]) return showOnboarding(a);
     finishOnboarding();
-    if (a === 'mac-nearby') go('nearby');
+    if (a === 'mac-nearby') go('nearby', { macScreens: true });
     else if (a === 'mac-manual') openEdit({ os: 'mac' });
     else if (a === 'win-itda') openEdit({ os: 'windows' });
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
@@ -706,17 +707,18 @@ function emptyBook() {
 // A device found on this Wi-Fi: what it is, how it would open, and what is missing.
 // Windows PCs announce themselves while Itda runs, even with sharing off.
 function foundRow(f) {
+  const addName = nearbyAddName(label(f));
   // Only SSH answered: a NAS or server, added as a files-only device on its advertised port.
   // (The first connection still asks to confirm its key.)
   if (f.files_only) {
     const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
-    const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="linux" data-files="1">${I('E710')}${T('nearby.add')}</button>`;
+    const act = `<button class="btn sm primary" aria-label="${addName}" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="linux" data-files="1">${I('E710')}${T('nearby.add')}</button>`;
     return `<div class="found"><div class="ico">${osIcon({ os: 'linux' })}</div><div class="txt"><b>${esc(f.name)} <span class="pill mute">${T('kind.files.label')}</span></b><span>${esc(addr)} · SSH ${esc(String(f.ssh_port || 22))}</span></div>${act}</div>`;
   }
   const win = f.os === 'windows';
   const rdp = win && !f.share && f.rdp;
   const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
-  const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="${esc(f.os || '')}" data-itda="${win && !rdp ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
+  const act = `<button class="btn sm primary" aria-label="${addName}" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="${esc(f.os || '')}" data-itda="${win && !rdp ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
   const pill = win
     ? ` <span class="pill ${f.share || rdp ? 'ok' : 'mute'}">${f.share ? T('nearby.pill.sharing') : rdp ? T('nearby.pill.rdp') : 'Windows · Itda'}</span>`
     : f.itda ? ` <span class="pill ${f.share ? 'ok' : 'mute'}">Mac · Itda</span>` : '';
@@ -726,39 +728,51 @@ function foundRow(f) {
   return `<div class="found"><div class="ico">${osIcon({ os: win ? 'windows' : 'mac' })}</div><div class="txt"><b>${esc(f.name)}${pill}</b><span>${esc(addr)}</span>${off}</div>${act}</div>`;
 }
 
+function nearbyAddName(name, action = T('nearby.add')) {
+  return esc(T('nearby.addDevice', { action, name }));
+}
+
 function peerRow(p) {
   const os = { macOS: 'Mac', windows: 'Windows', linux: 'Linux' }[p.os] || p.os;
   const files = p.files_only;
   const label = T(files && !p.ssh_port ? 'nearby.sshPort.add' : 'nearby.add');
-  const act = `<button class="btn sm primary" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
+  const act = `<button class="btn sm primary" aria-label="${nearbyAddName(p.name || p.dns || p.ip, label)}" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
   const hint = files ? p.ssh_port ? ` · SSH ${esc(String(p.ssh_port))}` : ` · ${T('nearby.sshPort.unknown')}` : '';
   return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
 }
 
 function renderNearby() {
-  const head = `<div class="banner">${I('E946')}<div class="txt"><b>${T('nearby.head.title')}</b><span>${T('nearby.head.text')}</span></div>
+  const macScreens = S.nearbyMacScreens;
+  const head = `<div class="banner">${I('E946')}<div class="txt"><b id="nearby-title" role="heading" aria-level="2" tabindex="-1">${T(macScreens ? 'nearby.mac.title' : 'nearby.head.title')}</b><span>${T(macScreens ? 'nearby.mac.text' : 'nearby.head.text')}</span></div>
     <button class="btn" data-act="scan" ${S.scanning ? 'disabled' : ''}>${S.scanning ? `<span class="spin"></span>${T('nearby.scanning')}` : `${I('E72C')}${T('nearby.rescan')}`}</button></div>`;
+  // A plain Bonjour Screen Sharing advertisement has no OS value.
+  const found = macScreens ? S.found.filter((f) => !f.files_only && f.share && (!f.os || osOf(f) === 'mac')) : S.found;
   // Devices already in the address book are left out: they're on the home page.
-  const fresh = S.found.filter((f) => !inBook(f));
+  const fresh = found.filter((f) => !inBook(f));
   const emptyMessage = {
-    finished: T('nearby.lan.none'),
+    finished: T(macScreens ? 'nearby.mac.none' : 'nearby.lan.none'),
     permission_denied: T(MAC ? 'nearby.lan.denied.mac' : 'nearby.lan.denied.pc'),
     local_network_maybe: T('nearby.lan.localNetworkMaybe'),
     socket_error: T('nearby.lan.failed'),
   }[S.scanStatus] || T('nearby.lan.pending');
   const showLocalNetwork = MAC && !S.scanning
-    && ['permission_denied', 'local_network_maybe', 'finished'].includes(S.scanStatus);
+    && (['permission_denied', 'local_network_maybe'].includes(S.scanStatus)
+      || (S.scanStatus === 'finished' && !S.found.length));
+  const actions = `<div class="nearby-actions">
+    ${!found.length && showLocalNetwork ? `<button id="nearby-local-network" class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
+    <button class="btn sm" ${macScreens ? 'data-act="new-os" data-os="mac"' : 'data-act="new"'}>${T('nearby.address')}</button>
+    <button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>
+    ${macScreens ? `<button class="btn sm" data-act="page" data-page="nearby">${T('nearby.mac.showAll')}</button>` : ''}
+  </div>`;
   const lan = fresh.length
     ? `<div class="found-list">${fresh.map(foundRow).join('')}</div>`
-    : S.found.length
-      ? `<p class="note-line">${T('nearby.lan.allInBook')}</p>`
+    : found.length
+      ? `<p class="note-line">${T(macScreens ? 'nearby.mac.allInBook' : 'nearby.lan.allInBook')}</p>`
       : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
         ${showLocalNetwork && S.scanStatus === 'finished' ? `<p class="note-line">${T('nearby.lan.localNetwork')}</p>` : ''}
-        <div class="nearby-actions">
-          ${showLocalNetwork ? `<button class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
-          <button class="btn sm" data-act="new">${T('nearby.address')}</button>
-          <button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>
-        </div></div>`;
+        ${macScreens ? '' : actions}</div>`;
+  const wifi = `<div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}`;
+  if (macScreens) return `<div class="page">${head}${actions}${wifi}</div>`;
   const all = tailPeers();
   const peers = all.filter((p) => !peerInBook(p));
   const t = S.tailnet;
@@ -773,7 +787,7 @@ function renderNearby() {
           ? `<p class="note-line">${T('nearby.ts.allInBook')}</p>`
           : `<p class="note-line">${T('nearby.ts.none')}</p>`) + away;
   return `<div class="page">${head}
-    <div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}
+    ${wifi}
     <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}
     ${S.found.length ? `<p class="note-line" style="margin-top:18px">${T('nearby.addManually')}</p>` : ''}</div>`;
 }
@@ -1119,10 +1133,12 @@ function render() {
   }
 }
 
-function go(page) {
+function go(page, { macScreens = false } = {}) {
   if (page === 'files' && !window.ITDA_FILE_HOST) return send('files_window', { id: '__network' });
   const entering = S.page !== page;
+  const focusNearby = page === 'nearby' && S.nearbyMacScreens !== macScreens;
   S.page = page;
+  S.nearbyMacScreens = macScreens;
   S.query = '';
   $('#search').value = '';
   $('#content').scrollTop = 0;
@@ -1130,6 +1146,7 @@ function go(page) {
   if (page === 'share') { send('web_info'); send('share_info'); }
   if (page === 'settings') send('login_item');
   render();
+  if (focusNearby) $('#nearby-title').focus();
 }
 
 // ---------------------------------------------------------------- background transfers
