@@ -18,7 +18,7 @@
 <meta property="og:image" content="https://jiun.dev/itda/img/og.png?v=7">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://jiun.dev/itda/img/og.png?v=7">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -29,6 +29,7 @@
     <symbol id="i-windows" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.4l7.4-1v7.1H3zM11.4 4.2L21 3v8.5h-9.6zM3 12.5h7.4v7.1L3 18.6zM11.4 12.5H21V21l-9.6-1.3z"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.6"/><path d="M10.5 18.5h3"/></symbol>
     <symbol id="i-net" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M11 7l-5 9M13 7l5 9M7.2 18h9.6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v13H3z"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.01"/></symbol>
     <symbol id="i-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.3v.01"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
@@ -66,6 +67,8 @@
         <a class="path" href="#windows" style="--ic:#5ea8ff"><span class="ic"><svg><use href="#i-windows"/></svg></span><b>Windows PC</b><span lang="ko">Itda 공유 또는 원격 데스크톱</span><span lang="en">Itda sharing or Remote Desktop</span></a>
         <a class="path" href="#browser" style="--ic:var(--coral)"><span class="ic"><svg><use href="#i-phone"/></svg></span><b><span lang="ko">휴대폰·태블릿 브라우저</span><span lang="en">Phone &amp; tablet browser</span></b><span lang="ko">QR 찍고 PIN 입력</span><span lang="en">Scan a QR, enter a PIN</span></a>
         <a class="path" href="#anywhere" style="--ic:var(--violet)"><span class="ic"><svg><use href="#i-net"/></svg></span><b><span lang="ko">집 밖에서</span><span lang="en">Away from home</span></b><span lang="ko">Tailscale로 어디서나</span><span lang="en">Anywhere with Tailscale</span></a>
+        <a class="path" href="#files" style="--ic:var(--teal)"><span class="ic"><svg aria-hidden="true"><use href="#i-folder"/></svg></span><b><span lang="ko">파일 브라우저</span><span lang="en">File browser</span></b><span lang="ko">NAS·서버 파일 열기</span><span lang="en">Open files on a NAS or server</span></a>
+        <a class="path" href="#trouble" style="--ic:var(--coral)"><span class="ic"><svg aria-hidden="true"><use href="#i-info"/></svg></span><b><span lang="ko">문제 해결</span><span lang="en">Troubleshooting</span></b><span lang="ko">기기를 못 찾거나 연결에 실패했을 때</span><span lang="en">When a device is missing or won’t connect</span></a>
       </div>
     </div>
   </section>
@@ -107,7 +110,7 @@
       </section>
 
       <!-- 3 -->
-      <section class="step" id="mac">
+      <section class="step" id="mac" tabindex="-1">
         <div class="step-head"><span class="step-num">3</span><h2><span lang="ko">Mac 연결하기</span><span lang="en">Connect a Mac</span></h2></div>
         <p><span lang="ko">Mac에는 아무것도 설치하지 않습니다. 기본 화면 공유를 켜기만 하면 됩니다.</span><span lang="en">Nothing to install on the Mac — just turn on its built-in Screen Sharing.</span></p>
         <ol class="sub">
@@ -121,7 +124,7 @@
       </section>
 
       <!-- 4 -->
-      <section class="step" id="windows">
+      <section class="step" id="windows" tabindex="-1">
         <div class="step-head"><span class="step-num">4</span><h2><span lang="ko">Windows PC 연결하기</span><span lang="en">Connect a Windows PC</span></h2></div>
         <div class="two">
           <div class="card">
@@ -145,7 +148,7 @@
         <div class="callout"><svg><use href="#i-info"/></svg><div><span lang="ko">Windows <b>Home</b>에는 원격 데스크톱 서버가 없습니다. 그런 PC는 A 방법을 쓰세요.</span><span lang="en">Windows <b>Home</b> has no Remote Desktop host — use option A there.</span></div></div>
       </section>
 
-      <section class="step" id="files">
+      <section class="step" id="files" tabindex="-1">
         <div class="step-head"><span class="step-num">+</span><h2><span lang="ko">화면 공유와 별도로 파일 열기</span><span lang="en">Browse files independently</span></h2></div>
         <ol class="sub">
           <li><span lang="ko">Mac의 <b>시스템 설정 → 일반 → 공유 → 원격 로그인</b>을 켜고 사용할 계정의 접근을 허용하세요. Windows·Linux는 접속 가능한 SSH/SFTP 서버와 계정이 필요합니다.</span><span lang="en">On Mac, enable <b>System Settings → General → Sharing → Remote Login</b> and allow your account. Windows and Linux need a reachable SSH/SFTP server and account.</span></li>
@@ -182,7 +185,7 @@
       </section>
 
       <!-- 6 -->
-      <section class="step" id="browser">
+      <section class="step" id="browser" tabindex="-1">
         <div class="step-head"><span class="step-num">6</span><h2><span lang="ko">휴대폰·태블릿 브라우저로 보기</span><span lang="en">View from a phone or tablet</span></h2></div>
         <p><span lang="ko">iPhone·Android는 앱 대신 <b>웹 뷰어</b>를 사용합니다. Windows 또는 Mac의 Itda에서 웹 뷰어를 켜면 저장한 기기를 브라우저로 열 수 있습니다. Windows PC 자체를 보려면 ‘이 PC 공유’도 켜세요.</span><span lang="en">iPhone and Android use the <b>web viewer</b>. Enable it in Itda on Windows or Mac to open saved devices in a browser. To view the Windows PC itself, also enable Share this PC.</span></p>
         <div class="callout"><svg><use href="#i-info"/></svg><div><span lang="ko"><b>휴대폰만으로는 연결되지 않습니다.</b> Itda가 설치되어 켜져 있는 Mac 또는 Windows PC가 하나 있어야 하고, 휴대폰은 그 컴퓨터와 같은 Wi-Fi(또는 둘 다 Tailscale)에 있어야 합니다. 그 컴퓨터가 잠자기에 들어가거나 꺼지면 휴대폰에서도 연결이 끊깁니다.</span><span lang="en"><b>A phone can't connect on its own.</b> You need a Mac or Windows PC with Itda installed and running, and the phone must be on the same Wi-Fi (or both on Tailscale). If that computer sleeps or shuts down, the phone loses the connection too.</span></div></div>
@@ -209,7 +212,7 @@
       </section>
 
       <!-- 7 -->
-      <section class="step" id="anywhere">
+      <section class="step" id="anywhere" tabindex="-1">
         <div class="step-head"><span class="step-num">7</span><h2><span lang="ko">집 밖에서도 — Tailscale</span><span lang="en">From anywhere — Tailscale</span></h2></div>
         <p><span lang="ko">가장 쉽고 안전한 방법은 <a href="https://tailscale.com/download">Tailscale</a>입니다. 공유기 설정 없이, 기기들이 어디에 있든 같은 네트워크처럼 연결됩니다(요금제는 Tailscale에서 확인).</span><span lang="en">The easiest safe option is <a href="https://tailscale.com/download">Tailscale</a>: no router setup, and your devices behave as if they were on one network wherever they are (check Tailscale’s current plans).</span></p>
         <ol class="sub">
@@ -221,7 +224,7 @@
       </section>
 
       <!-- trouble -->
-      <section class="step" id="trouble">
+      <section class="step" id="trouble" tabindex="-1">
         <div class="step-head"><span class="step-num">?</span><h2><span lang="ko">문제 해결</span><span lang="en">Troubleshooting</span></h2></div>
         <div class="faq" style="margin:0">
           <details><summary><span lang="ko">“Mac이 연결을 거부했습니다”</span><span lang="en">“The Mac refused the connection”</span></summary><div><p><span lang="ko">화면 공유 또는 원격 관리가 켜져 있는지 확인하세요. 연결할 계정의 접근을 허용하고, 원격 관리를 쓰면 관찰·제어 권한도 확인하세요.</span><span lang="en">Check that Screen Sharing or Remote Management is enabled and your account has access. For Remote Management, also check Observe and Control permissions.</span></p></div></details>

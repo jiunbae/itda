@@ -60,6 +60,13 @@ async function checkLanguageRouting(){
     assert(await mac.getAttribute('href')==='#mac','In-page guide anchor was rewritten');
     await click(mac,'start.html?lang=en#mac','en');
     assert(await page.locator('#mac:target').count()===1,'In-page guide fragment missed its target');
+    const paths=page.locator('.paths');
+    for(const [name,id] of [[/^File browser/,'files'],[/^Troubleshooting/,'trouble']]){
+      const link=paths.getByRole('link',{name});
+      assert(await link.isVisible(),`Mobile guide is missing a quick link to #${id}`);
+      await link.press('Enter');
+      assert(await page.locator(`#${id}:target`).evaluate(section=>document.activeElement===section),`Keyboard navigation missed #${id}`);
+    }
     const faq=page.locator('footer').getByRole('link',{name:'FAQ',exact:true});
     await click(faq,'?lang=en#faq','en');
     assert(await page.locator('#faq:target').count()===1,'Cross-page landing fragment missed its target');
@@ -67,6 +74,8 @@ async function checkLanguageRouting(){
     await click(page.getByRole('link',{name:/Use it on a phone/}),'start.html?lang=en#browser','en');
     await page.locator('.lang [data-set="ko"]').click();
     assert(page.url()===base+'start.html?lang=ko#browser','Language control left a stale shareable URL or lost the fragment');
+    assert(await paths.getByRole('link',{name:/^파일 브라우저/}).isVisible(),'Korean guide is missing a file browser quick link');
+    assert(await paths.getByRole('link',{name:/^문제 해결/}).isVisible(),'Korean guide is missing a troubleshooting quick link');
     await click(faq,'?lang=ko#faq','ko');
 
     if(local){

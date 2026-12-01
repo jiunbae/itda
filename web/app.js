@@ -764,7 +764,7 @@ function renderNearby() {
   const actions = `<div class="nearby-actions">
     ${!found.length && showLocalNetwork ? `<button id="nearby-local-network" class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
     <button class="btn sm" ${macScreens ? 'data-act="new-os" data-os="mac"' : 'data-act="new"'}>${T('nearby.address')}</button>
-    <button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>
+    ${macScreens || !found.length ? `<button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>` : ''}
     ${macScreens ? `<button class="btn sm" data-act="page" data-page="nearby">${T('nearby.mac.showAll')}</button>` : ''}
   </div>`;
   const lan = fresh.length
@@ -773,7 +773,7 @@ function renderNearby() {
       ? `<p class="note-line">${T(macScreens ? 'nearby.mac.allInBook' : 'nearby.lan.allInBook')}</p>`
       : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
         ${showLocalNetwork && S.scanStatus === 'finished' ? `<p class="note-line">${T('nearby.lan.localNetwork')}</p>` : ''}
-        ${macScreens ? '' : actions}</div>`;
+      </div>`;
   const wifi = `<div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}`;
   if (macScreens) return `<div class="page">${head}${actions}${wifi}</div>`;
   const all = tailPeers();
@@ -789,10 +789,8 @@ function renderNearby() {
         : all.length
           ? `<p class="note-line">${T('nearby.ts.allInBook')}</p>`
           : `<p class="note-line">${T('nearby.ts.none')}</p>`) + away;
-  return `<div class="page">${head}
-    ${wifi}
-    <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}
-    ${S.found.length ? `<p class="note-line" style="margin-top:18px">${T('nearby.addManually')}</p>` : ''}</div>`;
+  return `<div class="page">${head}${actions}${wifi}
+    <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}</div>`;
 }
 function toggle(key, on, path = 'settings') {
   return `<label class="switch"><input type="checkbox" data-set="${esc(key)}" data-path="${path}" ${on ? 'checked' : ''}><span></span></label>`;
