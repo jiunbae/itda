@@ -7,11 +7,10 @@ const pw=await import(process.env.PLAYWRIGHT?pathToFileURL(process.env.PLAYWRIGH
 const local=!process.env.SITE_URL;
 const base=(process.env.SITE_URL||'http://itda.test/docs/').replace(/\/?$/,'/');
 const docs=fileURLToPath(new URL('../docs/',import.meta.url));
-const fontAssets=new Map();
 const out=process.env.SCREENSHOT_DIR||path.join(os.tmpdir(),'itda-landing-qa');fs.mkdirSync(out,{recursive:true});
 const browser=await pw.chromium.launch({headless:true,...(process.env.CHROMIUM?{executablePath:process.env.CHROMIUM}:{})});
 const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
-async function checkoutAssets(context,errors){
+async function checkoutAssets(context){
   // Serve the actual checkout bytes directly. The CI browser no longer has to race a
   // separate static server for the stylesheet, startup script or lazy images.
   await context.route('http://itda.test/docs/**',async route=>{
@@ -23,30 +22,11 @@ async function checkoutAssets(context,errors){
     }
     return route.fulfill({path:file});
   });
-  // Each viewport gets a fresh browser context, but uses the same pinned CSS and font bytes.
-  // A failed download reports the asset immediately instead of measuring fallback metrics.
-  await context.route('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@**',async route=>{
-    const url=route.request().url();
-    if(!fontAssets.has(url)){
-      fontAssets.set(url,(async()=>{
-        const response=await route.fetch({maxRetries:2,timeout:15000});
-        try{
-          if(!response.ok())throw Error(`HTTP ${response.status()}`);
-          const headers=response.headers();
-          delete headers['content-encoding'];
-          delete headers['content-length'];
-          return {headers,body:await response.body()};
-        }finally{await response.dispose();}
-      })());
-    }
-    try{await route.fulfill(await fontAssets.get(url));}
-    catch(error){errors.push(`Font asset ${url}: ${error.message}`);await route.abort();}
-  });
 }
 async function checkLanguageRouting(){
   const context=await browser.newContext({locale:'ko-KR',viewport:{width:390,height:1100},reducedMotion:'reduce'});
   try{
-    if(local)await checkoutAssets(context,[]);
+    if(local)await checkoutAssets(context);
     const page=await context.newPage();
     const language=()=>page.locator('html').getAttribute('lang');
     const download=page.locator('.nav .btn.primary.small');
@@ -100,9 +80,10 @@ try{
   await checkLanguageRouting();
   for(const width of [360,390,768,1024,1440]) for(const colorScheme of ['light','dark']) for(const lang of ['ko','en']){
     const context=await browser.newContext({locale:'ko-KR',viewport:{width,height:1100},colorScheme,reducedMotion:'reduce'});
-    const errors=[];
-    if(local)await checkoutAssets(context,errors);
+    const errors=[], webFonts=[];
+    if(local)await checkoutAssets(context);
     const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+    page.on('request',r=>{if(r.resourceType()==='font')webFonts.push(r.url());});
     page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
     // A browser aborts in-flight film range requests when the page moves on: not a failure.
     page.on('requestfailed',r=>{if(/\/media\/itda-film\.(webm|mp4)$/.test(r.url())&&r.failure()?.errorText==='net::ERR_ABORTED')return;errors.push(r.url()+': '+r.failure()?.errorText);});
@@ -194,14 +175,11 @@ try{
       await page.locator('.lang button[data-set="'+nextLang+'"]').click();
       assert(await page.evaluate(()=>document.documentElement.lang)===nextLang,'Language control not interactive');
       assert(await namedDownload(nextLang).isVisible(),`Header download link missing its ${nextLang} accessible name after switching at ${where}`);
-      // A language switch requests new font subsets. Finish loading them before navigating away.
-      await page.evaluate(async()=>{
-        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-        await document.fonts.ready;
-      });
+      await page.evaluate(()=>document.fonts.ready.then(()=>{}));
     }
     assert(!errors.length,`Runtime errors: ${errors}`);
+    assert(!webFonts.length,`Unexpected web-font requests at ${width}/${colorScheme}/${lang}: ${webFonts}`);
     await context.close();
   }
-  console.log('PASS: 40 landing/guide layouts, 5 widths, KO/EN, light/dark, images, anchors, device ratios, readable file details, full-window overviews, platform tabs, image viewer, language controls and localized header download link names');
+  console.log('PASS: 40 landing/guide layouts, 5 widths, KO/EN, light/dark, images, anchors, device ratios, readable file details, full-window overviews, platform tabs, image viewer, language controls, localized header download link names and zero web-font requests');
 }finally{await browser.close();}
