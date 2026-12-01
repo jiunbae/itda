@@ -24,7 +24,7 @@ async function checkoutAssets(context){
   });
 }
 async function checkLanguageRouting(){
-  const context=await browser.newContext({locale:'ko-KR',viewport:{width:390,height:1100},reducedMotion:'reduce'});
+  const context=await browser.newContext({locale:'ko-KR',viewport:{width:390,height:1100},deviceScaleFactor:2,colorScheme:'light',reducedMotion:'reduce'});
   try{
     if(local)await checkoutAssets(context);
     const page=await context.newPage();
@@ -38,11 +38,20 @@ async function checkLanguageRouting(){
       assert(page.url()===base+destination,`Expected ${base+destination}, got ${page.url()}`);
     };
 
+    const imageFile=async selector=>page.locator(selector).evaluate(async img=>{
+      img.loading='eager';
+      await img.decode();
+      return new URL(img.currentSrc).pathname.split('/').pop();
+    });
     await page.goto(base+'?lang=en');
+    assert(await imageFile('.device-scene .device-laptop img')==='home-light-720.webp','Mobile landing used the wrong address-book image');
+    assert(await imageFile('.device-scene .device-phone img')==='phone-list-260.webp','Mobile landing used the wrong phone image');
     assert(await page.evaluate(()=>navigator.language==='ko-KR'&&localStorage.getItem('itda.lang')===null),'Language routing must start with a fresh Korean-locale context');
     assert(await language()==='en'&&await download.and(page.getByRole('link',{name:'Download',exact:true})).isVisible(),'Explicit English landing page should have a named Download link');
     assert(await download.getAttribute('href')==='https://github.com/jiunbae/itda/releases/latest','External download URL changed');
     await click(page.getByRole('link',{name:/Quick[- ]start guide/i}),'start.html?lang=en','en');
+    assert(await imageFile('[data-full-light="img/home-light.png"] img')==='home-light-720.webp','Mobile guide used the wrong address-book image');
+    assert(await imageFile('a[href^="img/editor.png"] img')==='editor-770.webp','Mobile guide used the wrong editor image');
     await click(page.locator('header .brand'),'?lang=en','en');
     await click(page.getByRole('link',{name:/Use it on a phone/}),'start.html?lang=en#browser','en');
     assert(await page.locator('#browser:target').count()===1,'Cross-page guide fragment missed its target');
