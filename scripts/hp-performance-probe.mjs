@@ -11,12 +11,13 @@ import {createCipheriv} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 
 const args = process.argv.slice(2);
-const options = {port: 5910, seconds: 10, mode: 'continuous', local: false, samples: false};
+const options = {port: 5910, seconds: 10, mode: 'continuous', local: false, samples: false, scaledVideo: false};
 let target;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === '--local') options.local = true;
   else if (arg === '--samples') options.samples = true;
+  else if (arg === '--scaled-video') options.scaledVideo = true;
   else if (['--port', '--seconds', '--mode', '--credential-file'].includes(arg)) {
     if (!args[i + 1]) throw Error(`Missing value for ${arg}`);
     options[arg.slice(2)] = args[++i];
@@ -30,7 +31,7 @@ if ((!options.local && (!target || !/^[-a-zA-Z0-9_.@]+$/.test(target) || target.
     || !Number.isFinite(options.seconds) || options.seconds < 1 || options.seconds > 120
     || (options['credential-file'] && !options.local)
     || !['continuous', 'classic'].includes(options.mode)) {
-  throw Error('Usage: node scripts/hp-performance-probe.mjs [ssh-host | --local] [--port N] [--seconds 1..120] [--mode continuous|classic] [--samples] [--credential-file PATH (local only)]');
+  throw Error('Usage: node scripts/hp-performance-probe.mjs [ssh-host | --local] [--port N] [--seconds 1..120] [--mode continuous|classic] [--scaled-video] [--samples] [--credential-file PATH (local only)]');
 }
 
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
@@ -106,7 +107,7 @@ function hasIdr(payload) {
 function percentile(a, p) {
   if (!a.length) return null;
   a = [...a].sort((x, y) => x - y);
-  return a[Math.min(a.length - 1, Math.floor(a.length * p))];
+  return a[Math.ceil(a.length * p) - 1];
 }
 
 try {
@@ -161,7 +162,9 @@ try {
   if (nameLength > 65536) throw Error('Oversized server name');
   await reader.read(nameLength); // do not print desktop/user names
   handshakeMs = performance.now() - started;
-  const encodings = [50, 16, -313, -312], enc = Buffer.alloc(4 + encodings.length * 4);
+  const encodings = [50, 16, -313, -312];
+  if (options.scaledVideo) encodings.push(0x49544453); // ENC_ITDA_SCALED_VIDEO
+  const enc = Buffer.alloc(4 + encodings.length * 4);
   enc[0] = 2; enc.writeUInt16BE(encodings.length, 2);
   encodings.forEach((e, i) => enc.writeInt32BE(e, 4 + i * 4));
   socket.write(enc); request(true);
@@ -197,9 +200,10 @@ try {
         if (encoding === 50) { u.h264++; if (hasIdr(payload)) u.idr++; }
         else u.zrle++;
       }
-      u.ms = performance.now() - measuredAt;
-      if (performance.now() > deadline) break; // completed outside the timed interval
-      if (firstFrameMs === undefined && rectangles) firstFrameMs = performance.now() - started;
+      const completedAt = performance.now();
+      if (completedAt > deadline) break; // completed outside the timed interval
+      u.ms = completedAt - measuredAt;
+      if (firstFrameMs === undefined && rectangles) firstFrameMs = completedAt - started;
       if (rectangles) updates.push(u); // one painted update may contain many ZRLE rectangles
       else emptyUpdates++;
       if (options.mode === 'classic' || !continuousEnabled) request();
@@ -223,7 +227,7 @@ if (!failure && !updates.some(u => u.rectangles)) failure = 'No framebuffer rece
 if (!failure && options.mode === 'continuous' && !continuousEnabled) failure = 'Server did not enable ContinuousUpdates';
 const intervals = updates.slice(1).map((u, i) => u.ms - updates[i].ms);
 const summary = {status: failure ? 'failed' : 'ok', error: failure,
-  transport: options.local ? 'remote-loopback' : 'ssh', mode: options.mode,
+  transport: options.local ? 'remote-loopback' : 'ssh', mode: options.mode, scaled_video: options.scaledVideo,
   width, height, seconds: options.seconds, handshake_ms: handshakeMs,
   first_frame_ms: firstFrameMs, first_after_init_ms: firstFrameMs === undefined ? undefined : firstFrameMs - handshakeMs,
   continuous_offered: continuousOffered, requests, updates: updates.length,
@@ -231,6 +235,7 @@ const summary = {status: failure ? 'failed' : 'ok', error: failure,
   fps: failure ? null : updates.length / options.seconds,
   h264_rectangles: updates.reduce((n, u) => n + u.h264, 0), zrle_rectangles: updates.reduce((n, u) => n + u.zrle, 0),
   idr: updates.reduce((n, u) => n + u.idr, 0), bytes: updates.reduce((n, u) => n + u.bytes, 0),
+  interval_sample_count: intervals.length, rtt_sample_count: rtts.length,
   interval_p50_ms: percentile(intervals, .5), interval_p95_ms: percentile(intervals, .95),
   rtt_p50_ms: percentile(rtts, .5), rtt_p95_ms: percentile(rtts, .95),
   ...(options.samples ? {samples: updates, rtt_samples_ms: rtts} : {})};
