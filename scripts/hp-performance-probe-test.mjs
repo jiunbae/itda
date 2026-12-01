@@ -14,11 +14,14 @@ const password = 'probe123';
 fs.writeFileSync(credential, password, {mode: 0o600});
 const probe = fileURLToPath(new URL('./hp-performance-probe.mjs', import.meta.url));
 const totals = [];
+const framePeriodMs = 80;
+const classicTurnaroundMs = 45;
 
 async function check(mode) {
   const sockets = new Set(), errors = [];
-  let interval, requests = 0, continuous = false, sent = 0;
+  let interval, requestedFrame, requests = 0, continuous = false, sent = 0;
   const server = net.createServer(s => {
+    s.setNoDelay(true);
     sockets.add(s); s.on('close', () => sockets.delete(s)); s.on('error', () => {});
     let buffer = Buffer.alloc(0), stage = 'version';
     const challenge = Buffer.alloc(16, 0x42);
@@ -77,15 +80,25 @@ async function check(mode) {
               if (buffer.length < 4) return;
               const n = 4 + buffer.readUInt16BE(2) * 4;
               if (buffer.length < n) return;
-              take(n); if (mode !== 'no-continuous') s.write(Buffer.from([150]));
+              const enc = take(n), encodings = [];
+              for (let i = 4; i < n; i += 4) encodings.push(enc.readInt32BE(i));
+              assert.deepEqual(encodings, mode === 'continuous' ? [50, 16, -313, -312, 0x49544453] : [50, 16, -313, -312]);
+              if (mode !== 'no-continuous') s.write(Buffer.from([150]));
             } else if (t === 3) {
               if (buffer.length < 10) return;
               take(10); requests++;
               if (mode === 'closed') { s.end(); return; }
-              if (!continuous) setTimeout(frame, 80);
+              if (!continuous && !requestedFrame) {
+                requestedFrame = setTimeout(() => {
+                  requestedFrame = undefined;
+                  frame();
+                }, framePeriodMs + classicTurnaroundMs);
+              }
             } else if (t === 150) {
               if (buffer.length < 10) return;
-              take(10); continuous = true; interval = setInterval(frame, 80);
+              take(10); continuous = true;
+              clearTimeout(requestedFrame);
+              interval = setInterval(frame, framePeriodMs);
             } else if (t === 248) {
               if (buffer.length < 9) return;
               const n = 9 + buffer[8]; if (buffer.length < n) return;
@@ -101,12 +114,14 @@ async function check(mode) {
   try {
     const child = spawn(process.execPath, [probe, '--local', '--port', String(server.address().port),
       '--credential-file', credential, '--seconds', '1', '--samples',
-      '--mode', mode === 'classic' ? 'classic' : 'continuous']);
+      '--mode', mode === 'classic' ? 'classic' : 'continuous',
+      ...(mode === 'continuous' ? ['--scaled-video'] : [])]);
     let stdout = '', stderr = '';
     child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b);
     const code = await new Promise(resolve => child.on('exit', resolve));
     assert.equal(stderr, ''); assert(!stdout.includes(password));
     const result = JSON.parse(stdout);
+    assert.equal(result.scaled_video, mode === 'continuous');
     if (mode === 'continuous' || mode === 'classic') {
       assert.equal(code, 0); assert.equal(result.status, 'ok'); assert(result.updates > 5);
       if (mode === 'continuous') {
@@ -120,14 +135,26 @@ async function check(mode) {
       assert.equal(result.empty_updates, 1);
       assert(result.rtt_samples_ms.length > 0);
       assert(result.samples.every(u => u.rectangles === 3 && u.bytes === 15));
+      const gaps = result.samples.slice(1).map((u, i) => u.ms - result.samples[i].ms).sort((a, b) => a - b);
+      assert.equal(result.interval_sample_count, gaps.length);
+      assert.equal(result.rtt_sample_count, result.rtt_samples_ms.length);
+      assert.equal(result.interval_p50_ms, gaps[Math.ceil(gaps.length * .5) - 1]);
+      assert.equal(result.interval_p95_ms, gaps[Math.ceil(gaps.length * .95) - 1]);
+      const expectedMs = framePeriodMs + (mode === 'classic' ? classicTurnaroundMs : 0);
+      // Allow timer jitter but reject a measurement that includes the empty update or batches frames.
+      assert(result.first_after_init_ms >= expectedMs - 10, `${mode}: first-frame time ${result.first_after_init_ms}`);
+      assert(result.interval_p50_ms >= expectedMs - 10, `${mode}: median gap ${result.interval_p50_ms}`);
+      assert(result.first_frame_ms >= result.first_after_init_ms);
     } else {
       assert.equal(code, 1); assert.equal(result.status, 'failed'); assert.equal(result.fps, null);
       assert(mode === 'closed' ? /closed/i.test(result.error) : /ContinuousUpdates/.test(result.error));
     }
     assert.equal(errors.length, 0, errors.map(String).join('\n'));
-    totals.push({mode, status: 'passed', updates: result.updates});
+    totals.push({mode, status: 'passed', updates: result.updates,
+      ...(code === 0 ? {first_after_init_ms: result.first_after_init_ms, interval_p50_ms: result.interval_p50_ms,
+        interval_p95_ms: result.interval_p95_ms} : {})});
   } finally {
-    clearInterval(interval); for (const s of sockets) s.destroy();
+    clearTimeout(requestedFrame); clearInterval(interval); for (const s of sockets) s.destroy();
     await new Promise(resolve => server.close(resolve));
   }
 }

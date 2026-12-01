@@ -30,15 +30,25 @@ node /tmp/hp-performance-probe.mjs --local --port 15910 --seconds 10 --samples
 ```
 
 `--mode classic` measures request/response behavior separately. The default
-continuous mode must negotiate ContinuousUpdates. The JSON distinguishes
+continuous mode must negotiate ContinuousUpdates. Use `--scaled-video` to
+advertise support for the server's scaled H.264 stream, as the web viewer does.
+The `scaled_video` field records that advertisement. The JSON distinguishes
 complete framebuffer updates from H.264/ZRLE rectangles: a single lossless
 repaint containing many tiles is one update, not many displayed frames.
 Empty updates and updates completed after the measurement deadline do not count
 toward the reported rate. This is the received update rate, not decoded FPS.
-Fence RTT includes server pump scheduling and is not a raw network RTT.
-Handshake time includes connecting the SSH tunnel; `first_after_init_ms`
-separates that from the first framebuffer response. `--samples` includes each
-update's arrival time and payload byte count, without image data.
+Fence RTT includes server pump scheduling. `first_frame_ms` runs from the
+probe's start to the first complete nonempty framebuffer update, including SSH
+credential lookup and tunnel setup when used. `first_after_init_ms` starts after
+RFB initialization. Compare both to tell whether connection setup or delivery of
+the first update changed.
+
+`interval_p50_ms` and `interval_p95_ms` are nearest-rank percentiles of the gaps
+between complete nonempty updates. Check `interval_sample_count` when comparing
+p95 across runs and `rtt_sample_count` for the Fence summaries. An empty sample
+set produces null percentiles. `--samples` includes each update's arrival time and
+payload byte count, without image data. Run the two modes separately with the
+same duration and workload, and discard failed runs.
 
 ## Repeatable motion
 
@@ -76,4 +86,8 @@ node scripts/hp-performance-probe-test.mjs
 
 The local synthetic server checks authentication, fragmented mixed-encoding
 updates, update-versus-rectangle counts, continuous/classic negotiation and
-failure reporting. It uses a temporary credential and no real devices.
+failure reporting. It sends an empty update before the first painted update,
+paces continuous updates at 80 ms and adds 45 ms of turnaround on classic
+requests. The test checks the reported timing against this fixture and emits
+the observed gaps. These are scripted loopback timings. It uses a temporary
+credential and no real devices.
