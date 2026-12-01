@@ -194,6 +194,11 @@ try{
       await page.locator('.lang button[data-set="'+nextLang+'"]').click();
       assert(await page.evaluate(()=>document.documentElement.lang)===nextLang,'Language control not interactive');
       assert(await namedDownload(nextLang).isVisible(),`Header download link missing its ${nextLang} accessible name after switching at ${where}`);
+      // A language switch requests new font subsets. Finish loading them before navigating away.
+      await page.evaluate(async()=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        await document.fonts.ready;
+      });
     }
     assert(!errors.length,`Runtime errors: ${errors}`);
     await context.close();
