@@ -1,5 +1,5 @@
-// The connection editor against the real web/ frontend (no app): group chips, the
-// high-performance block and its events, and Enter while composing Korean.
+// The connection editor against the real web/ frontend (no app): accessible validation,
+// group chips, the high-performance block and its events, and Enter while composing Korean.
 //   PLAYWRIGHT=/path/to/playwright/index.mjs CHROMIUM=/path/to/chrome node scripts/editor-e2e.mjs
 import http from "node:http";
 import fs from "node:fs";
@@ -8,6 +8,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
 const pw = await import(process.env.PLAYWRIGHT ? pathToFileURL(process.env.PLAYWRIGHT).href : "playwright");
 const assert = (c, m) => { if (!c) throw new Error(m); };
+const assertFieldError = async (field, error, message) => {
+  assert(await error.isVisible() && await error.innerText() === message, `missing inline error: ${message}`);
+  assert(await field.getAttribute("aria-invalid") === "true", `field is not marked invalid: ${message}`);
+  assert(await field.getAttribute("aria-describedby") === await error.getAttribute("id"), `field does not describe its error: ${message}`);
+  assert(await error.getAttribute("role") === "alert", `inline error is not a live alert: ${message}`);
+  assert(await field.evaluate(el => document.activeElement === el), `invalid field did not receive focus: ${message}`);
+};
+const assertFieldErrorCleared = async (field, error) => {
+  assert(await error.textContent() === "", "inline error remains after correction");
+  assert(await field.getAttribute("aria-invalid") === null, "invalid state remains after correction");
+  assert(await field.getAttribute("aria-describedby") === null, "error relationship remains after correction");
+};
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, "http://localhost").pathname;
   try {
@@ -65,6 +77,16 @@ try {
   ];
   const windowsSaved = () => windows.evaluate(() => (window.sent || []).filter(x => x.cmd === "save_host"));
   const address = windowsEditor.getByRole("textbox", { name: "Address", exact: true });
+  const addressError = windowsEditor.locator("#e-host");
+  await connectionTab.click();
+  await windowsEditor.locator('[data-x="save"]').click();
+  await assertFieldError(address, addressError, "Enter an address");
+  await address.fill("invalid address");
+  await windowsEditor.locator('[data-x="save"]').click();
+  await assertFieldError(address, addressError, "An address can’t contain spaces");
+  assert((await windowsSaved()).length === 0, "invalid address was saved");
+  await address.fill("nas.local");
+  await assertFieldErrorCleared(address, addressError);
   for (const [value, valid] of addressCases) {
     const before = (await windowsSaved()).length;
     await address.fill(value);
@@ -72,7 +94,7 @@ try {
     const saves = await windowsSaved();
     assert(saves.length === before + Number(valid), `unexpected validation result for ${value}`);
     if (!valid) {
-      assert(await windowsEditor.locator("#e-host").innerText(), `no validation message for ${value}`);
+      await assertFieldError(address, addressError, "The port number isn’t valid");
       continue;
     }
     const { host, request } = saves.at(-1);
@@ -165,8 +187,23 @@ try {
   const sshToggle = namedEditor.getByRole('checkbox', { name: 'SSH로 암호화해서 연결', exact: true });
   await sshToggle.check();
   assert(await namedEditor.getByLabel('SSH 사용자', { exact: true }).isVisible(), 'SSH user field is unnamed');
-  assert(await namedEditor.getByLabel('SSH 포트', { exact: true }).isVisible(), 'SSH port field is unnamed');
+  const sshPort = namedEditor.getByLabel('SSH 포트', { exact: true });
+  const sshPortError = namedEditor.locator('#e-ssh');
+  assert(await sshPort.isVisible(), 'SSH port field is unnamed');
+  await sshPort.fill('65536');
+  await namedEditor.locator('[data-tab=general]').click();
+  await namedEditor.locator('[data-x=save]').click();
+  await assertFieldError(sshPort, sshPortError, '1–65535 사이의 숫자');
+  await sshPort.press('Enter');
+  await assertFieldError(sshPort, sshPortError, '1–65535 사이의 숫자');
+  assert((await saved()).length === 0, 'invalid SSH port was saved');
+  await sshPort.fill('2222');
+  await assertFieldErrorCleared(sshPort, sshPortError);
+  await sshPort.fill('abc');
+  await sshPort.press('Enter');
+  await assertFieldError(sshPort, sshPortError, '1–65535 사이의 숫자');
   await sshToggle.uncheck();
+  await assertFieldErrorCleared(sshPort, sshPortError);
   await page.locator("#hp-enable").click();
   assert((await page.evaluate(() => sent.at(-1))).cmd === "hp_upgrade", "켜기 did not ask for the upgrade");
   assert(await page.locator('[data-key=edit] .hp-setup').count() === 1, 'HP guide is outside editor keyboard scope');
@@ -480,7 +517,7 @@ try {
   console.log('PASS: Bonjour diagnoses, settings, retry, address, advertised Mac errors and bilingual setup guide');
 
   assert(!errors.length, `page errors: ${errors}`);
-  console.log("PASS: address validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
+  console.log("PASS: accessible address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
   await browser.close();
   server.close();

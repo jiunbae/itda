@@ -1310,7 +1310,7 @@ function openModal(key, html, opts = {}) {
   });
   $('#modals').appendChild(scrim);
   syncModalState();
-  setTimeout(() => {
+  scrim.initialFocusTimer = setTimeout(() => {
     if (topModal() !== scrim) return;
     const first = scrim.querySelector('[autofocus]');
     (first && modalFocusable(scrim).includes(first) ? first : modalFocusable(scrim)[0] || dialog).focus();
@@ -1512,7 +1512,7 @@ function openEdit(init = {}, mode = {}) {
           <label class="switch"><input type="checkbox" id="f-ssh" aria-label="${esc(T('editor.ssh'))}" ${ssh.on ? 'checked' : ''}><span></span></label></div>
         <div class="row" id="ssh-fields" ${ssh.on ? '' : 'hidden'}>
           <div class="field"><label>${T('editor.ssh.user')}</label><input class="input" id="f-ssh-user" value="${esc(ssh.user)}" placeholder="${T('editor.ssh.user.ph')}"></div>
-          <div class="field"><label>${T('editor.ssh.port')}</label><input class="input" id="f-ssh-port" value="${ssh.port || ''}" placeholder="22" inputmode="numeric"><span class="err" id="e-ssh"></span></div>
+          <div class="field"><label>${T('editor.ssh.port')}</label><input class="input" id="f-ssh-port" value="${ssh.port || ''}" placeholder="22" inputmode="numeric"><span class="err" id="e-ssh" role="alert"></span></div>
         </div>
         ${S.sshOk === false ? `<p class="warn-note" id="ssh-missing" ${ssh.on ? '' : 'hidden'}>${I('E7BA')} ${T('editor.ssh.missing')}</p>` : ''}
       </div>`;
@@ -1526,7 +1526,7 @@ function openEdit(init = {}, mode = {}) {
           ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
-      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host"></span></div>`}
+      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
       ${groupField}
       <div class="field"><label>${T('editor.login')}</label>
         <select class="input" id="f-account">
@@ -1678,6 +1678,41 @@ ${quick ? sshBox : ''}
   };
   const pass = m.querySelector('#f-pass');
   m.querySelector('.reveal').onclick = () => { pass.type = pass.type === 'password' ? 'text' : 'password'; pass.focus(); };
+  const address = m.querySelector('#f-host');
+  const addressError = m.querySelector('#e-host');
+  const sshPort = m.querySelector('#f-ssh-port');
+  const sshPortError = m.querySelector('#e-ssh');
+  const hostMessage = (host) => {
+    if (!host) return T('editor.err.hostRequired');
+    if (/\s/.test(host)) return T('editor.err.hostSpace');
+    // Like split_host, only brackets or a single colon delimit an explicit port.
+    const port = (host.match(/^\[[^\]]+\]:(.*)$/) || host.match(/^[^:\[\]]+:([^:]*)$/))?.[1];
+    return port !== undefined && !(/^\d+$/.test(port) && +port > 0 && +port < 65536) ? T('editor.err.port') : '';
+  };
+  const sshPortMessage = () => {
+    const raw = sshPort.value.trim();
+    return raw !== '' && !(+raw > 0 && +raw < 65536 && /^\d+$/.test(raw)) ? T('editor.err.sshPort') : '';
+  };
+  const setFieldError = (field, error, message) => {
+    field.classList.toggle('bad', !!message);
+    if (message) {
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', error.id);
+    } else {
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-describedby');
+    }
+    error.textContent = message;
+  };
+  // Wait until submission to flag a field, then keep its message in sync as the value changes.
+  address?.addEventListener('input', () => {
+    if (!address.hasAttribute('aria-invalid')) return;
+    const message = hostMessage(address.value.trim());
+    if (message !== addressError.textContent) setFieldError(address, addressError, message);
+  });
+  sshPort.addEventListener('input', () => {
+    if (sshPort.hasAttribute('aria-invalid') && !sshPortMessage()) setFieldError(sshPort, sshPortError, '');
+  });
   // A files-only device has no screen: no display or keyboard settings, and saving opens files.
   const screenParts = (d) => {
     m.querySelectorAll('[data-tab="display"], [data-tab="input"]').forEach((t) => (t.hidden = !!d.files));
@@ -1690,6 +1725,7 @@ ${quick ? sshBox : ''}
     m.querySelectorAll('.kind-seg button').forEach((x) => x.classList.toggle('on', x === b));
     const d = KINDS[b.dataset.kind];
     m.querySelector('.ssh-box').hidden = !d.ssh;
+    if (!d.ssh) setFieldError(sshPort, sshPortError, '');
     m.querySelector('#user-field').hidden = !d.user;
     m.querySelector('#user-label').textContent = d.user || '';
     m.querySelector('#f-user').placeholder = d.userPh || '';
@@ -1715,6 +1751,7 @@ ${quick ? sshBox : ''}
   };
   m.querySelector('#f-ssh').onchange = (e) => {
     m.querySelector('#ssh-fields').hidden = !e.target.checked;
+    if (!e.target.checked) setFieldError(sshPort, sshPortError, '');
     const w = m.querySelector('#ssh-missing');
     if (w) w.hidden = !e.target.checked;
   };
@@ -1747,26 +1784,20 @@ ${quick ? sshBox : ''}
     m.querySelectorAll('[data-opt-number]').forEach(c => host.opts[c.dataset.optNumber] = Number(c.value));
     return host;
   };
-  const validate = (host) => {
-    const e = m.querySelector('#e-host');
-    let msg = '';
-    if (!host.host) msg = T('editor.err.hostRequired');
-    else if (/\s/.test(host.host)) msg = T('editor.err.hostSpace');
-    else {
-      // Like split_host, only brackets or a single colon delimit an explicit port.
-      const port = (host.host.match(/^\[[^\]]+\]:(.*)$/)
-        || host.host.match(/^[^:\[\]]+:([^:]*)$/))?.[1];
-      if (port !== undefined && !(/^\d+$/.test(port) && +port > 0 && +port < 65536)) msg = T('editor.err.port');
-    }
-    if (e) { e.textContent = msg; m.querySelector('#f-host').classList.toggle('bad', !!msg); }
-    const raw = m.querySelector('#f-ssh-port').value.trim();
-    const sshBad = host.ssh.on && raw !== '' && !(+raw > 0 && +raw < 65536 && /^\d+$/.test(raw));
-    m.querySelector('#e-ssh').textContent = sshBad ? T('editor.err.sshPort') : '';
-    return !msg && !sshBad;
-  };
   const submit = (then) => {
     const host = collect();
-    if (!validate(host)) { (m.querySelector('#f-host.bad') || m.querySelector('#f-ssh-port') || pass).focus(); return; }
+    const hostError = hostMessage(host.host);
+    const portError = host.ssh.on ? sshPortMessage() : '';
+    const invalid = (hostError && address) || (portError && sshPort);
+    const pane = invalid && invalid.closest('[data-pane]');
+    if (pane?.hidden) m.querySelector(`[data-tab="${pane.dataset.pane}"]`).click();
+    if (address) setFieldError(address, addressError, hostError);
+    setFieldError(sshPort, sshPortError, portError);
+    if (hostError || portError) {
+      clearTimeout(m.initialFocusTimer);
+      (invalid || pass).focus();
+      return;
+    }
     const pw = pass.value;
     const save = host.account ? null : m.querySelector('#f-save').checked;
     saveEditor(m, 'save_host', { host, password: pw || null, save_password: save, then }, ({ id }) => {
