@@ -1102,15 +1102,20 @@ function render() {
   if (nu) { nu.hidden = !S.update; nu.title = S.update ? T('nav.update.title', { version: S.update.version }) : ''; }
   renderTop();
   const c = $('#content');
-  const focusId = document.activeElement && document.activeElement.closest && document.activeElement.closest('[data-id]') && c.contains(document.activeElement) ? document.activeElement.closest('[data-id]').dataset.id : null;
+  const focused = document.activeElement;
+  const device = focused?.closest('.card[data-id], .list-row[data-id]');
+  const focusId = c.contains(device) ? device.dataset.id : null;
+  const focusAction = focused?.closest('button[data-act]')?.dataset.act;
   const scroll = c.scrollTop;
   const p = S.page;
   morph(c, p === 'files' ? (window.ItdaFiles?.renderBrowser() || '') : p === 'accounts' ? renderAccounts() : p === 'settings' ? renderSettings() : p === 'share' ? renderShare() : p === 'help' ? renderHelp() : p === 'nearby' ? renderNearby() : renderHosts());
   READY.clear();
   c.scrollTop = scroll;
-  if (focusId) {
+  if (focusId && document.activeElement !== focused) {
     const el = c.querySelector(`.card[data-id="${CSS.escape(focusId)}"], .list-row[data-id="${CSS.escape(focusId)}"]`);
-    if (el) el.focus({ preventScroll: true });
+    const action = focusAction && el?.querySelector(`button[data-act="${CSS.escape(focusAction)}"]`);
+    action?.focus({ preventScroll: true });
+    if (el && document.activeElement !== action) el.focus({ preventScroll: true });
   }
 }
 
