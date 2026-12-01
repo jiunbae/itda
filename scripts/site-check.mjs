@@ -71,6 +71,9 @@ try{
       }));
       assert(ready.script&&ready.style&&ready.galleries,`Site assets did not initialize at ${where}: ${JSON.stringify(ready)}`);
       assert(await page.evaluate(()=>document.documentElement.lang)===lang,'Language switch failed');
+      const download=page.locator('.nav .btn.primary.small');
+      const namedDownload=l=>download.and(page.getByRole('link',{name:l==='ko'?'다운로드':'Download',exact:true}));
+      assert(await namedDownload(lang).isVisible(),`Header download link missing its ${lang} accessible name at ${where}`);
       assert((await page.locator('meta[name="description"]').getAttribute('content')).includes(lang==='ko'?'파일 브라우저':'file browser'),'Description language stale');
       const broken=await page.evaluate(()=>[...document.images].filter(i=>!i.complete||!i.naturalWidth).map(i=>i.currentSrc));
       assert(!broken.length,`Broken images: ${broken}`);
@@ -133,11 +136,13 @@ try{
           await page.locator('.browser-devices').screenshot({path:path.join(out,`phone-feature-${colorScheme}.png`)});
         }
       }
+      const nextLang=lang==='ko'?'en':'ko';
+      await page.locator('.lang button[data-set="'+nextLang+'"]').click();
+      assert(await page.evaluate(()=>document.documentElement.lang)===nextLang,'Language control not interactive');
+      assert(await namedDownload(nextLang).isVisible(),`Header download link missing its ${nextLang} accessible name after switching at ${where}`);
     }
     assert(!errors.length,`Runtime errors: ${errors}`);
-    await page.locator('.lang button[data-set="'+(lang==='ko'?'en':'ko')+'"]').click();
-    assert(await page.evaluate(()=>document.documentElement.lang)!==lang,'Language control not interactive');
     await context.close();
   }
-  console.log('PASS: 40 landing/guide layouts, 5 widths, KO/EN, light/dark, images, anchors, device ratios, readable file details, full-window overviews, platform tabs, image viewer and language controls');
+  console.log('PASS: 40 landing/guide layouts, 5 widths, KO/EN, light/dark, images, anchors, device ratios, readable file details, full-window overviews, platform tabs, image viewer, language controls and localized header download link names');
 }finally{await browser.close();}

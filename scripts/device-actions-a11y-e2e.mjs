@@ -72,6 +72,18 @@ try {
     await btn("거실 PC 창으로 이동").focus(); await page.keyboard.press("Enter");
     assert((await lastCmd("focus"))?.id === "pc", `${view}: focus went elsewhere`);
     const before = (await sent()).filter((x) => x.cmd === "connect").length;
+    // An idle device's group would connect on Enter if discovery moved focus off More.
+    const more = btn("엄마의 iMac 더보기");
+    await more.focus();
+    const found = { name: `Discovered device (${view})`, host: "discovered.local" };
+    await page.evaluate(found => itda.recv({ type: "found", found: [found], scan_status: "finished" }), found);
+    assert((await page.locator("#content .banner").textContent()).includes(found.name), `${view}: discovery did not update the address book`);
+    const keptFocus = await more.evaluate(b => b === document.activeElement);
+    await page.keyboard.press("Enter");
+    assert((await sent()).filter((x) => x.cmd === "connect").length === before, `${view}: Enter after discovery connected the device instead of opening More`);
+    assert(keptFocus, `${view}: discovery moved focus off More`);
+    await page.locator("#ctx:not([hidden]) button[data-id=mom]").first().waitFor();
+    await page.keyboard.press("Escape");
     await btn("거실 PC 더보기").focus(); await page.keyboard.press("Enter");
     await page.locator("#ctx:not([hidden])").waitFor();
     assert((await sent()).filter((x) => x.cmd === "connect").length === before, `${view}: Enter on More connected the device`);
@@ -93,6 +105,11 @@ try {
     await groups.first().locator("button[data-act=more]").focus();
     await page.keyboard.press("ArrowRight");
     assert(await page.evaluate(id => document.activeElement?.getAttribute("role") === "group" && document.activeElement.dataset.id === id, nextId), `${view}: ArrowRight on a device button lost device navigation`);
+    // A session change removes Cancel. Focus falls back to the device group.
+    await btn('Lab <"A"> & Co 연결 취소').focus();
+    await page.evaluate(() => itda.recv({ type: "session", id: "lab", state: "idle" }));
+    assert(await page.getByRole("group", { name: 'Lab <"A"> & Co', exact: true }).evaluate(g => g === document.activeElement), `${view}: a removed action did not return focus to its group`);
+    await page.evaluate(() => itda.recv({ type: "session", id: "lab", state: "connecting", stage: "" }));
   }
   // The group itself keeps its shortcut: Enter connects its device.
   const connects = (await sent()).filter((x) => x.cmd === "connect").length;
@@ -107,7 +124,7 @@ try {
   // Non-element targets can occur for programmatically dispatched shortcut events.
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
   assert(!errors.length, errors.join("\n"));
-  console.log(`PASS (${engine}): device groups and per-device action names in cards and list, favorite toggle state, keyboard actions reach their own device`);
+  console.log(`PASS (${engine}): device groups and action names, favorite toggle state, keyboard actions, and focus across discovery and session updates in grid and list`);
 } finally {
   await browser.close();
   server.close();
