@@ -1523,7 +1523,7 @@ function openEdit(init = {}, mode = {}) {
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
   const general = `<div data-pane="general">
       ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="group" aria-labelledby="f-kind-title">
-          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}">${d.label}</button>`).join('')}</div>
+          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-pressed="${k === K0}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
       ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
@@ -1721,8 +1721,13 @@ ${quick ? sshBox : ''}
     if (go && !quick) go.innerHTML = d.files ? `${I('E8B7')}${T('editor.saveOpenFiles')}` : `${I('E768')}${T('editor.saveConnect')}`;
   };
   screenParts(KD);
-  m.querySelectorAll('.kind-seg button').forEach((b) => (b.onclick = () => {
-    m.querySelectorAll('.kind-seg button').forEach((x) => x.classList.toggle('on', x === b));
+  const kindButtons = m.querySelectorAll('.kind-seg button');
+  kindButtons.forEach((b) => (b.onclick = () => {
+    kindButtons.forEach((x) => {
+      const selected = x === b;
+      x.classList.toggle('on', selected);
+      x.setAttribute('aria-pressed', String(selected));
+    });
     const d = KINDS[b.dataset.kind];
     m.querySelector('.ssh-box').hidden = !d.ssh;
     if (!d.ssh) setFieldError(sshPort, sshPortError, '');
