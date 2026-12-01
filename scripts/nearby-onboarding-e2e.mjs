@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import * as playwright from 'playwright';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
+const playwright = await import(process.env.PLAYWRIGHT ? pathToFileURL(process.env.PLAYWRIGHT).href : 'playwright');
 const root = fileURLToPath(new URL('../web/', import.meta.url));
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://localhost').pathname;
