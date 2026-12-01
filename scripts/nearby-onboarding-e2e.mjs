@@ -94,15 +94,23 @@ try {
     };
     const checkEditor = async (kind, address, name = '') => {
       await editor.waitFor();
+      assert.equal(await editor.locator('#f-host').inputValue(), address, 'Enter opened the wrong device address');
       assert.equal(await editor.locator('.kind-seg .on').getAttribute('data-kind'), kind);
-      assert.equal(await editor.locator('#f-host').inputValue(), address);
       assert.equal(await editor.locator('#f-name').inputValue(), name);
       await page.keyboard.press('Escape');
       await editor.waitFor({ state: 'hidden' });
     };
+    const checkRemovedFocus = async (heading) => {
+      assert(await heading.evaluate(el => el === document.activeElement), 'removing the focused device did not focus the Nearby heading');
+      await page.keyboard.press('Enter');
+      assert.equal(await page.getByRole('dialog').count(), 0, 'Enter opened a dialog after the focused device disappeared');
+    };
     const findMacs = async () => {
       await page.getByRole('dialog').getByRole('button', { name: ui.mac }).click();
-      await button(ui.find).press('Enter');
+      // Let the new guide step finish setting its initial focus before navigating by keyboard.
+      await page.waitForFunction(() => document.activeElement.matches('[data-act=account-name-help]'));
+      await button(ui.find).focus();
+      await page.keyboard.press('Enter');
       await scopedTitle.waitFor();
       assert(await scopedTitle.evaluate(el => el === document.activeElement), 'focus did not move into Mac Nearby');
       assert.equal(await page.evaluate(() => sent.at(-1)?.cmd), 'scan');
@@ -117,6 +125,26 @@ try {
     await button(ui.help).press('Enter');
     await page.getByRole('dialog', { name: ui.help, exact: true }).waitFor();
     await page.keyboard.press('Escape');
+
+    const studio = { ...macs[0], name: 'Studio Mac', hostname: 'studio.local' };
+    const desk = { name: 'Desk Mac', host: 'desk.local', hostname: 'desk.local', share: true };
+    await discovered([studio]);
+    await (await addButton(studio)).focus();
+    await discovered([desk, studio]);
+    await page.keyboard.press('Enter');
+    await checkEditor('mac', studio.host, studio.name);
+
+    // Renaming Studio puts it first, so the keyed morph has to move its row.
+    const renamedStudio = { ...studio, name: 'A Studio Mac' };
+    await (await addButton(studio)).focus();
+    await discovered([renamedStudio, desk]);
+    const renamedAdd = await addButton(renamedStudio);
+    assert(await renamedAdd.evaluate(el => el === document.activeElement), 'focus was lost when the LAN row moved');
+    await page.keyboard.press('Enter');
+    await checkEditor('mac', renamedStudio.host, renamedStudio.name);
+    await (await addButton(renamedStudio)).focus();
+    await discovered([desk]);
+    await checkRemovedFocus(scopedTitle);
 
     // A positive Bonjour result can arrive after the guide has opened the search.
     await discovered([...lan, ...macs]);
@@ -137,6 +165,22 @@ try {
     assert.equal(await button(ui.broaden).count(), 0);
     assert.equal(await content.getByRole('button', { name: ui.add, exact: true }).count(), 0, 'an Add action still lacks a device');
 
+    // Tailscale puts online peers first. Keep the same device through an order and DNS change.
+    const [remote, ...otherPeers] = tailnet.peers;
+    const refreshPeers = peers => recv({ type: 'tailnet', tailnet: { ...tailnet, peers } });
+    const offlineRemote = { ...remote, online: false, ip: '100.64.0.12' };
+    await refreshPeers([...otherPeers, offlineRemote]);
+    await (await addButton(offlineRemote)).focus();
+    const onlineRemote = { ...offlineRemote, online: true, dns: 'remote-renamed.ts.net' };
+    await refreshPeers([onlineRemote, ...otherPeers]);
+    assert(await (await addButton(onlineRemote)).evaluate(el => el === document.activeElement), 'focus was lost when the Tailscale row moved');
+    await page.keyboard.press('Enter');
+    await checkEditor('mac', onlineRemote.dns, onlineRemote.name);
+    await (await addButton(onlineRemote)).focus();
+    await refreshPeers(otherPeers);
+    await checkRemovedFocus(fullTitle);
+    await refreshPeers(tailnet.peers);
+
     for (const [device, kind, address] of [
       [lan[0], 'files', 'nas.local:2222'], [lan[1], 'windows', 'pc.local'], [lan[2], 'rdp', 'rdp.local'],
       [lan[3], 'mac', 'off.local'], [tailnet.peers[0], 'mac', 'remote.ts.net'], [tailnet.peers[2], 'files', 'server.ts.net:2200'],
@@ -153,6 +197,16 @@ try {
 
     // Reopening the guide can scope Nearby again. Leaving it resets the sidebar destination.
     await button(ui.all).click();
+    await discovered([lan[0]]);
+    await (await addButton(lan[0])).focus();
+    await discovered([desk, lan[0]]);
+    assert(await (await addButton(lan[0])).evaluate(el => el === document.activeElement), 'the empty address book changed the focused device');
+    await page.keyboard.press('Enter');
+    await checkEditor('files', lan[0].host, lan[0].name);
+    await (await addButton(lan[0])).focus();
+    await discovered([desk]);
+    assert(await page.locator('#newBtn').evaluate(el => el === document.activeElement), 'a removed device left focus on another device in the empty address book');
+    await discovered(lan);
     await button(ui.guide).click();
     await findMacs();
     await button(ui.all).click();
@@ -162,7 +216,7 @@ try {
     assert.deepEqual(errors, []);
     await browser.close();
     browser = undefined;
-    console.log(`PASS: ${lang} Mac screen onboarding, Nearby scope and device-specific Add actions`);
+    console.log(`PASS: ${lang} Mac screen onboarding, Nearby scope, Add targets and discovery focus`);
   }
 } finally {
   await browser?.close();

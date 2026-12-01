@@ -699,7 +699,7 @@ function emptyBook() {
     <div class="actions"><button class="btn primary" data-act="new">${I('E710')}${T('common.newConnection')}</button><button class="btn" data-act="onboard">${I('E768')}${T('common.startGuide')}</button><button class="btn" data-help="start">${I('E897')}${T('nav.help')}</button></div>
   </div>`;
   if (found.length) {
-    html += `<div class="page" style="margin:36px auto 0"><div class="section-head">${I('E701')}${T('home.emptyBook.found')}<span class="line"></span></div><div class="found-list">${found.map(foundRow).join('')}</div></div>`;
+    html += `<div class="page" data-id="empty-book-nearby" style="margin:36px auto 0"><div class="section-head">${I('E701')}${T('home.emptyBook.found')}<span class="line"></span></div><div class="found-list">${found.map(foundRow).join('')}</div></div>`;
   }
   return html;
 }
@@ -707,13 +707,15 @@ function emptyBook() {
 // A device found on this Wi-Fi: what it is, how it would open, and what is missing.
 // Windows PCs announce themselves while Itda runs, even with sharing off.
 function foundRow(f) {
+  const rowId = (f.hostname || f.ip || f.host).replace(/\.$/, '').toLowerCase();
+  const row = `<div class="found" data-id="nearby-lan-${esc(rowId)}">`;
   const addName = nearbyAddName(label(f));
   // Only SSH answered: a NAS or server, added as a files-only device on its advertised port.
   // (The first connection still asks to confirm its key.)
   if (f.files_only) {
     const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
     const act = `<button class="btn sm primary" aria-label="${addName}" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="linux" data-files="1">${I('E710')}${T('nearby.add')}</button>`;
-    return `<div class="found"><div class="ico">${osIcon({ os: 'linux' })}</div><div class="txt"><b>${esc(f.name)} <span class="pill mute">${T('kind.files.label')}</span></b><span>${esc(addr)} · SSH ${esc(String(f.ssh_port || 22))}</span></div>${act}</div>`;
+    return `${row}<div class="ico">${osIcon({ os: 'linux' })}</div><div class="txt"><b>${esc(f.name)} <span class="pill mute">${T('kind.files.label')}</span></b><span>${esc(addr)} · SSH ${esc(String(f.ssh_port || 22))}</span></div>${act}</div>`;
   }
   const win = f.os === 'windows';
   const rdp = win && !f.share && f.rdp;
@@ -725,7 +727,7 @@ function foundRow(f) {
   const off = !f.itda || f.share || rdp ? ''
     : win ? `<span class="off">${T('nearby.off.pc')}</span>`
       : `<span class="off">${T('nearby.off.mac')}</span>`;
-  return `<div class="found"><div class="ico">${osIcon({ os: win ? 'windows' : 'mac' })}</div><div class="txt"><b>${esc(f.name)}${pill}</b><span>${esc(addr)}</span>${off}</div>${act}</div>`;
+  return `${row}<div class="ico">${osIcon({ os: win ? 'windows' : 'mac' })}</div><div class="txt"><b>${esc(f.name)}${pill}</b><span>${esc(addr)}</span>${off}</div>${act}</div>`;
 }
 
 function nearbyAddName(name, action = T('nearby.add')) {
@@ -733,12 +735,13 @@ function nearbyAddName(name, action = T('nearby.add')) {
 }
 
 function peerRow(p) {
+  const rowId = `nearby-peer-${p.ip || p.dns}`;
   const os = { macOS: 'Mac', windows: 'Windows', linux: 'Linux' }[p.os] || p.os;
   const files = p.files_only;
   const label = T(files && !p.ssh_port ? 'nearby.sshPort.add' : 'nearby.add');
   const act = `<button class="btn sm primary" aria-label="${nearbyAddName(p.name || p.dns || p.ip, label)}" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
   const hint = files ? p.ssh_port ? ` · SSH ${esc(String(p.ssh_port))}` : ` · ${T('nearby.sshPort.unknown')}` : '';
-  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
+  return `<div class="found" data-id="${esc(rowId)}"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
 }
 
 function renderNearby() {
@@ -765,7 +768,7 @@ function renderNearby() {
     ${macScreens ? `<button class="btn sm" data-act="page" data-page="nearby">${T('nearby.mac.showAll')}</button>` : ''}
   </div>`;
   const lan = fresh.length
-    ? `<div class="found-list">${fresh.map(foundRow).join('')}</div>`
+    ? `<div class="found-list" data-id="nearby-lan-list">${fresh.map(foundRow).join('')}</div>`
     : found.length
       ? `<p class="note-line">${T(macScreens ? 'nearby.mac.allInBook' : 'nearby.lan.allInBook')}</p>`
       : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
@@ -782,7 +785,7 @@ function renderNearby() {
     : !t.running
       ? `<p class="note-line">${T({ login: 'away.here.login', approval: 'away.here.approval', starting: 'away.here.starting', checking: 'away.here.checking' }[tailscaleState()] || 'nearby.ts.off')}</p>`
       : peers.length
-        ? `<div class="found-list">${peers.map(peerRow).join('')}</div>`
+        ? `<div class="found-list" data-id="nearby-peer-list">${peers.map(peerRow).join('')}</div>`
         : all.length
           ? `<p class="note-line">${T('nearby.ts.allInBook')}</p>`
           : `<p class="note-line">${T('nearby.ts.none')}</p>`) + away;
@@ -1116,15 +1119,23 @@ function render() {
   if (nu) { nu.hidden = !S.update; nu.title = S.update ? T('nav.update.title', { version: S.update.version }) : ''; }
   renderTop();
   const c = $('#content');
+  const p = S.page;
   const focused = document.activeElement;
+  const nearbyFocusId = c.contains(focused) && focused.matches('.found[data-id] > button')
+    ? focused.parentElement.dataset.id : null;
   const device = focused?.closest('.card[data-id], .list-row[data-id]');
   const focusId = c.contains(device) ? device.dataset.id : null;
   const focusAction = focused?.closest('button[data-act]')?.dataset.act;
   const scroll = c.scrollTop;
-  const p = S.page;
   morph(c, p === 'files' ? (window.ItdaFiles?.renderBrowser() || '') : p === 'accounts' ? renderAccounts() : p === 'settings' ? renderSettings() : p === 'share' ? renderShare() : p === 'help' ? renderHelp() : p === 'nearby' ? renderNearby() : renderHosts());
   READY.clear();
   c.scrollTop = scroll;
+  // Moving a keyed row with insertBefore can blur its Add button.
+  if (nearbyFocusId && document.activeElement !== focused) {
+    const action = c.querySelector(`.found[data-id="${CSS.escape(nearbyFocusId)}"] > button`);
+    if (action) action.focus({ preventScroll: true });
+    else (c.querySelector('#nearby-title') || $('#newBtn')).focus();
+  }
   if (focusId && document.activeElement !== focused) {
     const el = c.querySelector(`.card[data-id="${CSS.escape(focusId)}"], .list-row[data-id="${CSS.escape(focusId)}"]`);
     const action = focusAction && el?.querySelector(`button[data-act="${CSS.escape(focusAction)}"]`);
@@ -1523,7 +1534,7 @@ function openEdit(init = {}, mode = {}) {
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
   const general = `<div data-pane="general">
       ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="group" aria-labelledby="f-kind-title">
-          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}">${d.label}</button>`).join('')}</div>
+          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-pressed="${k === K0}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
       ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
@@ -1721,8 +1732,13 @@ ${quick ? sshBox : ''}
     if (go && !quick) go.innerHTML = d.files ? `${I('E8B7')}${T('editor.saveOpenFiles')}` : `${I('E768')}${T('editor.saveConnect')}`;
   };
   screenParts(KD);
-  m.querySelectorAll('.kind-seg button').forEach((b) => (b.onclick = () => {
-    m.querySelectorAll('.kind-seg button').forEach((x) => x.classList.toggle('on', x === b));
+  const kindButtons = m.querySelectorAll('.kind-seg button');
+  kindButtons.forEach((b) => (b.onclick = () => {
+    kindButtons.forEach((x) => {
+      const selected = x === b;
+      x.classList.toggle('on', selected);
+      x.setAttribute('aria-pressed', String(selected));
+    });
     const d = KINDS[b.dataset.kind];
     m.querySelector('.ssh-box').hidden = !d.ssh;
     if (!d.ssh) setFieldError(sshPort, sshPortError, '');

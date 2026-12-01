@@ -1,4 +1,4 @@
-// The connection editor against the real web/ frontend (no app): accessible validation,
+// The connection editor against the real web/ frontend (no app): accessible type selection and validation,
 // group chips, the high-performance block and its events, and Enter while composing Korean.
 //   PLAYWRIGHT=/path/to/playwright/index.mjs CHROMIUM=/path/to/chrome node scripts/editor-e2e.mjs
 import http from "node:http";
@@ -140,6 +140,13 @@ try {
   // nested confirmations; closing restores the actual trigger rather than <body>.
   assert(await page.getByRole('dialog', { name: '연결 편집' }).count() === 1, 'editor has no named dialog');
   const namedEditor = page.getByRole('dialog', { name: '연결 편집' });
+  const typeGroup = editor => editor.getByRole('group', { name: '종류', exact: true });
+  const assertType = async (types, name) => {
+    assert(await types.getByRole('button', { pressed: true }).count() === 1, `expected one pressed type for ${name}`);
+    assert(await types.getByRole('button', { pressed: false }).count() === 4, `expected four unpressed types for ${name}`);
+    assert(await types.getByRole('button', { name, exact: true, pressed: true }).count() === 1, `${name} is not pressed`);
+  };
+  await assertType(typeGroup(namedEditor), 'Mac');
   for (const name of ['이름', '주소', 'Mac 계정 이름']) {
     assert(await namedEditor.getByRole('textbox', { name, exact: true }).isVisible(), `missing textbox label: ${name}`);
   }
@@ -165,6 +172,22 @@ try {
   await page.locator('#newBtn').focus();
   await page.keyboard.press('Enter');
   await settled();
+  const newEditor = page.getByRole('dialog', { name: '새 연결', exact: true });
+  const newTypes = typeGroup(newEditor);
+  await assertType(newTypes, 'Mac');
+  await newTypes.getByRole('button', { name: 'Linux · 기타 VNC', exact: true }).press('Enter');
+  await assertType(newTypes, 'Linux · 기타 VNC');
+  await newEditor.locator('[data-tab=conn]').click();
+  assert(await newEditor.getByRole('checkbox', { name: 'SSH로 암호화해서 연결' }).isVisible(), 'Linux SSH toggle is hidden');
+  await newEditor.locator('[data-tab=general]').click();
+  await newTypes.getByRole('button', { pressed: true }).focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await assertType(newTypes, '파일만 (SSH)');
+  assert(await newEditor.getByLabel('SSH 암호', { exact: true }).isVisible(), 'files-only SSH password is hidden');
+  await newEditor.locator('[data-tab=conn]').click();
+  assert(await newEditor.getByLabel('SSH로 암호화해서 연결', { exact: true }).isHidden(), 'files-only SSH tunnel toggle is visible');
+  assert((await saved()).length === 0, 'keyboard activation of a type saved the dialog');
   await page.keyboard.press('Escape');
   assert(await page.locator('#newBtn').evaluate(e => document.activeElement === e), 'editor did not restore trigger focus');
   await page.evaluate(h => openEdit(h), mac);
@@ -211,7 +234,10 @@ try {
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => !!document.activeElement.closest('[data-key=edit]')), 'Tab escaped via HP guide');
 
-  await page.evaluate((h) => { itda.recv({ type: "hosts", hosts: [{ ...h, hp: { on: true, port: 5910 } }] }); itda.recv({ type: "hp", id: h.id, ready: true, screen: true, access: true }); }, mac);
+  await page.evaluate(([h, other]) => {
+    itda.recv({ type: "hosts", hosts: [{ ...h, hp: { on: true, port: 5910 } }, other] });
+    itda.recv({ type: "hp", id: h.id, ready: true, screen: true, access: true });
+  }, [mac, pc]);
   await page.locator("#f-lan").fill(" 192.168.32.32 ");
   await page.locator("[data-x=save]").click();
   const s1 = (await saved()).at(-1).host;
@@ -235,13 +261,16 @@ try {
   // Another connection's HP result leaves this editor alone.
   await page.evaluate((h) => openEdit(h), pc);
   await settled();
+  const savedTypes = typeGroup(namedEditor);
+  await assertType(savedTypes, 'Windows · Itda');
   await page.locator("[data-tab=conn]").click();
   assert(await page.locator(".hp-box").isHidden(), "HP block shown for a Windows connection");
   await page.evaluate(() => itda.recv({ type: "hp", id: "mac", ready: true, screen: true, access: true }));
   assert(await page.locator(".hp-box").isHidden(), "another connection's HP event changed this editor");
   // Switching the kind to Mac shows it.
   await page.locator("[data-tab=general]").click();
-  await page.locator('.kind-seg [data-kind="mac"]').click();
+  await savedTypes.getByRole('button', { name: 'Mac', exact: true }).click();
+  await assertType(savedTypes, 'Mac');
   await page.locator("[data-tab=conn]").click();
   assert(await page.locator(".hp-box").isVisible(), "HP block missing after switching to Mac");
   // A late remote-guide failure remains visible after the guide panel closes.
@@ -517,7 +546,7 @@ try {
   console.log('PASS: Bonjour diagnoses, settings, retry, address, advertised Mac errors and bilingual setup guide');
 
   assert(!errors.length, `page errors: ${errors}`);
-  console.log("PASS: accessible address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
+  console.log("PASS: accessible type selection, address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
   await browser.close();
   server.close();
