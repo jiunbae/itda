@@ -699,15 +699,16 @@ function emptyBook() {
     <div class="actions"><button class="btn primary" data-act="new">${I('E710')}${T('common.newConnection')}</button><button class="btn" data-act="onboard">${I('E768')}${T('common.startGuide')}</button><button class="btn" data-help="start">${I('E897')}${T('nav.help')}</button></div>
   </div>`;
   if (found.length) {
-    html += `<div class="page" style="margin:36px auto 0"><div class="section-head">${I('E701')}${T('home.emptyBook.found')}<span class="line"></span></div><div class="found-list">${found.map((f) => foundRow(f)).join('')}</div></div>`;
+    html += `<div class="page" data-id="empty-book-nearby" style="margin:36px auto 0"><div class="section-head">${I('E701')}${T('home.emptyBook.found')}<span class="line"></span></div><div class="found-list">${found.map(foundRow).join('')}</div></div>`;
   }
   return html;
 }
 
 // A device found on this Wi-Fi: what it is, how it would open, and what is missing.
 // Windows PCs announce themselves while Itda runs, even with sharing off.
-function foundRow(f, rowId) {
-  const row = `<div class="found"${rowId ? ` data-id="${esc(rowId)}"` : ''}>`;
+function foundRow(f) {
+  const rowId = (f.hostname || f.ip || f.host).replace(/\.$/, '').toLowerCase();
+  const row = `<div class="found" data-id="nearby-lan-${esc(rowId)}">`;
   const addName = nearbyAddName(label(f));
   // Only SSH answered: a NAS or server, added as a files-only device on its advertised port.
   // (The first connection still asks to confirm its key.)
@@ -767,7 +768,7 @@ function renderNearby() {
     ${macScreens ? `<button class="btn sm" data-act="page" data-page="nearby">${T('nearby.mac.showAll')}</button>` : ''}
   </div>`;
   const lan = fresh.length
-    ? `<div class="found-list" data-id="nearby-lan-list">${fresh.map((f) => foundRow(f, `nearby-lan-${(f.hostname || f.ip || f.host).replace(/\.$/, '').toLowerCase()}`)).join('')}</div>`
+    ? `<div class="found-list" data-id="nearby-lan-list">${fresh.map(foundRow).join('')}</div>`
     : found.length
       ? `<p class="note-line">${T(macScreens ? 'nearby.mac.allInBook' : 'nearby.lan.allInBook')}</p>`
       : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
@@ -1120,7 +1121,7 @@ function render() {
   const c = $('#content');
   const p = S.page;
   const focused = document.activeElement;
-  const nearbyFocusId = p === 'nearby' && c.contains(focused) && focused.matches('.found[data-id] > button')
+  const nearbyFocusId = c.contains(focused) && focused.matches('.found[data-id] > button')
     ? focused.parentElement.dataset.id : null;
   const device = focused?.closest('.card[data-id], .list-row[data-id]');
   const focusId = c.contains(device) ? device.dataset.id : null;
@@ -1133,7 +1134,7 @@ function render() {
   if (nearbyFocusId && document.activeElement !== focused) {
     const action = c.querySelector(`.found[data-id="${CSS.escape(nearbyFocusId)}"] > button`);
     if (action) action.focus({ preventScroll: true });
-    else c.querySelector('#nearby-title').focus();
+    else (c.querySelector('#nearby-title') || $('#newBtn')).focus();
   }
   if (focusId && document.activeElement !== focused) {
     const el = c.querySelector(`.card[data-id="${CSS.escape(focusId)}"], .list-row[data-id="${CSS.escape(focusId)}"]`);

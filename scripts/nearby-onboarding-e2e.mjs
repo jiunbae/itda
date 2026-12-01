@@ -194,6 +194,16 @@ try {
 
     // Reopening the guide can scope Nearby again. Leaving it resets the sidebar destination.
     await button(ui.all).click();
+    await discovered([lan[0]]);
+    await (await addButton(lan[0])).focus();
+    await discovered([desk, lan[0]]);
+    assert(await (await addButton(lan[0])).evaluate(el => el === document.activeElement), 'the empty address book changed the focused device');
+    await page.keyboard.press('Enter');
+    await checkEditor('files', lan[0].host, lan[0].name);
+    await (await addButton(lan[0])).focus();
+    await discovered([desk]);
+    assert(await page.locator('#newBtn').evaluate(el => el === document.activeElement), 'a removed device left focus on another device in the empty address book');
+    await discovered(lan);
     await button(ui.guide).click();
     await findMacs();
     await button(ui.all).click();
