@@ -107,7 +107,10 @@ try {
     };
     const findMacs = async () => {
       await page.getByRole('dialog').getByRole('button', { name: ui.mac }).click();
-      await button(ui.find).press('Enter');
+      // Let the new guide step finish setting its initial focus before navigating by keyboard.
+      await page.waitForFunction(() => document.activeElement.matches('[data-act=account-name-help]'));
+      await button(ui.find).focus();
+      await page.keyboard.press('Enter');
       await scopedTitle.waitFor();
       assert(await scopedTitle.evaluate(el => el === document.activeElement), 'focus did not move into Mac Nearby');
       assert.equal(await page.evaluate(() => sent.at(-1)?.cmd), 'scan');
