@@ -10,7 +10,7 @@
 
 [![Release](https://img.shields.io/github/v/release/jiunbae/itda?style=flat-square&color=4744b0)](https://github.com/jiunbae/itda/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/jiunbae/itda/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jiunbae/itda/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-33d1c2?style=flat-square)](LICENSE) ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows) ![macOS 12.3+](https://img.shields.io/badge/macOS-12.3%2B-555?style=flat-square&logo=apple) ![Rust](https://img.shields.io/badge/Built_with-Rust-ff6a43?style=flat-square&logo=rust)
 
-[**다운로드**](https://github.com/jiunbae/itda/releases/latest) · [웹사이트](https://jiun.dev/itda/) · [시작하기](https://jiun.dev/itda/start.html) · [보안](SECURITY.md) · [English](README.md)
+[**다운로드**](https://github.com/jiunbae/itda/releases/latest) · [웹사이트](https://jiun.dev/itda/) · [시작하기](https://jiun.dev/itda/start.html?lang=ko) · [보안](SECURITY.md) · [English](README.md)
 
 <a href="https://jiun.dev/itda/#film"><img src="docs/media/itda-film-poster.jpg" width="960" alt="Itda 소개 영상 포스터: 기기 카드에서 연 원격 Mac 화면"></a>
 
@@ -45,10 +45,10 @@
 
 1. 압축을 풀고 **Itda.app**을 응용 프로그램 폴더로 옮깁니다.
 2. **Itda.app**을 엽니다. 공식 Mac 릴리스는 Developer ID 서명과 Apple 공증을 거칩니다.
-3. **기기 추가:** **주변 기기**(Bonjour와 Tailscale)에서 고르거나 주소를 직접 입력합니다.
+3. **기기 추가:** **주변 기기**(Bonjour와 Tailscale)에서 고르거나 그 화면 상단의 **주소 입력**을 누릅니다.
 
 Windows판과 같은 홈을 Mac에 맞는 말로 보여 줍니다. 미리보기가 있는 주소록, 주변 기기, 계정, 휴대폰용 웹 뷰어(QR + PIN), 도움말, 설정이 모두 있습니다.
-- **열 수 있는 기기:** 다른 Mac(화면 공유, SSH 터널 선택), **Itda 공유**나 **원격 데스크톱**을 켠 Windows PC(Itda가 RDP를 직접 처리), Linux/VNC 서버입니다. 연결마다 창이 하나씩 열리고, 원격 화면 크기에 맞춰지며, 끊기면 스스로 다시 연결하고 클립보드를 주고받습니다. 원격 데스크톱은 해상도가 창 크기를 따라갑니다.
+- **열 수 있는 기기:** 다른 Mac(화면 공유, SSH 터널 선택), **Itda 공유**나 **원격 데스크톱**을 켠 Windows PC(Itda가 RDP를 직접 처리), Linux/VNC 서버입니다. 연결마다 창이 하나씩 열리고, 원격 화면 크기에 맞춰지며, 끊기면 스스로 다시 연결합니다. VNC 연결에서는 클립보드를 주고받을 수 있습니다. Itda의 RDP 브리지로 연결한 원격 데스크톱은 해상도가 창 크기를 따라갑니다.
 - **기기와 계정:** 암호는 로그인 **키체인**에, 데이터는 `~/Library/Application Support/Itda`에 저장됩니다.
 - **이 Mac 공유하기:** macOS에 들어 있는 화면 공유를 씁니다. Itda의 공유 페이지에서 그 설정을 바로 열고, 다른 기기에서 넣을 주소와 계정 이름을 보여 줍니다.
 
@@ -69,10 +69,12 @@ Windows판과 같은 홈을 Mac에 맞는 말로 보여 줍니다. 미리보기�
 1. [릴리스](https://github.com/jiunbae/itda/releases/latest)에서 Windows는 `itda.exe`, Mac은 `Itda-macos-universal.zip`을 받습니다. Windows 실행 파일을 열거나, 압축을 푼 Mac 앱을 응용 프로그램 폴더로 옮겨 엽니다. WebView2는 Windows 11에 기본으로 들어 있고, Windows 10에서 없다면 [WebView2 런타임](https://go.microsoft.com/fwlink/p/?LinkId=2124703)을 설치하세요.
 2. **연결할 기기를 준비합니다**
    - **Mac:** 시스템 설정 → 일반 → 공유 → **화면 공유** 켜기.
-   - **Windows:** Itda → **공유** → **이 PC 공유**를 켜거나, Pro 에디션이라면 원격 데스크톱을 켭니다.
+   - **Windows:** Itda → **공유** → **이 PC 공유**를 켜거나, Windows Pro·Enterprise·Education이라면 원격 데스크톱을 켭니다.
    - **Linux:** 아무 VNC 서버나 실행합니다.
-3. **연결합니다.** 첫 실행 안내가 차례로 알려 주고, 같은 네트워크의 기기는 저절로 나타납니다.
-4. **휴대폰이나 Mac 브라우저에서:** **공유** → **모두 켜기** → QR 코드 찍기 → PIN 입력. 공유 화면에서 브라우저가 열 수 있는 기기를 선택하거나 주소록 편집을 끌 수 있습니다. Tailscale HTTPS를 설정하면 QR 코드에서 해당 주소를 먼저 표시합니다.
+3. **연결합니다.** **주변 기기**에서 연결할 기기 옆의 **추가**를 누릅니다. 호스트 이름이나 IP 주소를 알고 있다면 목록 위의 **주소 입력**을 누르세요.
+4. **휴대폰이나 태블릿에서:** 데스크톱 앱의 **공유**에서 **웹 뷰어**를 켜고 QR 코드를 찍은 뒤 PIN을 입력합니다. 공유 화면에서 브라우저가 열 수 있는 기기를 선택하거나 주소록 편집을 끌 수 있습니다. Tailscale HTTPS를 설정하면 QR 코드에서 해당 주소를 먼저 표시합니다.
+
+**설정 → 언어**에서 한국어와 영어를 고를 수 있습니다. **자동**은 시스템 언어를 따릅니다. [시작 가이드](https://jiun.dev/itda/start.html?lang=ko)에서 [파일 브라우저](https://jiun.dev/itda/start.html?lang=ko#files)와 [문제 해결](https://jiun.dev/itda/start.html?lang=ko#trouble) 안내로 바로 이동할 수 있습니다.
 
 Mac 앱이나 웹 뷰어로 RDP에 처음 연결할 때는 화면에 표시되는 서버 공개 키 지문을 PC 관리자가 제공한 값과 비교한 뒤 확인하세요.
 
@@ -95,6 +97,8 @@ Mac 앱이나 웹 뷰어로 RDP에 처음 연결할 때는 화면에 표시되�
 메인 화면의 **파일 브라우저**는 별도 창으로 열려 메인 화면을 그대로 유지합니다. 파일 창에서 기기와 폴더를 선택하면 저장 계정으로 현재 창에서 이동합니다. 열 보기는 폴더를 읽는 동안이나 빈 폴더에서도 상위 열을 유지합니다. macOS는 **⌘+클릭**, Windows는 **Ctrl+클릭**으로 새 파일 창을 열고, **⌘N / Ctrl+N**으로 현재 위치를 새 창에서 엽니다. 같은 기기도 여러 창에서 독립적으로 탐색·전송할 수 있습니다. Windows는 폴더 탭을 맨 위 제목 영역에 통합하며 작은 창에서는 도구 배치를 조절합니다. macOS의 경로 표시와 항목·선택 개수는 하단 한 줄에 함께 표시합니다.
 
 macOS의 **Finder 연결 폴더**는 저장된 기기의 `.inetloc` 바로가기를 `…/Itda/Locations/Itda`에 만들고 Finder에서 엽니다. 바로가기는 `itda://files/<기기 ID>`로 해당 기기의 파일 창을 열며 암호·SSH 키·원격 경로를 포함하지 않습니다. 이 폴더를 Finder 사이드바에 추가할 수 있습니다. 실제 원격 볼륨이나 File Provider는 아니며, SSH 원격 파일을 Finder 안에서 직접 탐색·편집하는 기능은 아직 제공하지 않습니다. Finder 버튼으로 여는 SMB 공유폴더는 실제 운영체제 파일 연결입니다. CLI로는 `Itda.app/Contents/MacOS/itda --export-file-locations`를 사용할 수 있습니다.
+
+SFTP를 켠 NAS나 서버가 **주변 기기**에 보이면 목록에서 추가하세요. 직접 등록하려면 연결 편집에서 **파일만 (SSH)**을 선택하고 주소와 SSH 포트를 입력합니다. 처음 연결할 때는 서버 지문을 확인하세요.
 
 파일 탐색은 화면 공유와 별도로 사용하며, 창을 닫아도 진행 중인 전송은 계속됩니다. 기기를 전환하거나 창을 닫으면 사용하지 않는 탐색 연결을 정리하고, 진행 중인 전송은 끝날 때까지 연결을 유지합니다.
 
@@ -166,9 +170,9 @@ macOS 앱 종료 시 모든 WebView와 창을 Objective-C thread-local 정리 �
 
 ### 주변 기기에서 바로 추가
 
-Bonjour와 Tailscale에서 찾은 기기를 같은 화면에서 추가합니다.
+로컬 네트워크와 Tailscale에서 찾은 기기를 같은 화면에서 추가합니다. 호스트 이름이나 IP 주소는 목록 위의 **주소 입력**에서 직접 추가할 수 있습니다.
 
-<img src="docs/img/nearby-window.png?v=7" width="960" alt="Bonjour와 Tailscale에서 찾은 Mac과 PC가 표시된 주변 기기 화면">
+<img src="docs/img/nearby-window.png?v=8" width="960" alt="로컬 네트워크와 Tailscale 검색 결과 위에 주소 입력 버튼이 있는 주변 기기 화면">
 
 ### 휴대폰에서는 브라우저로
 
@@ -223,7 +227,7 @@ flowchart LR
 | 화면 | 내용 |
 |---|---|
 | 주소록 | 카드 또는 목록, 마지막 화면 미리보기, 응답 여부 ●, 즐겨찾기 ★, 그룹, 검색. 주소를 입력하고 Enter를 누르면 바로 연결합니다. |
-| 주변 기기 | Bonjour(mDNS)로 화면 공유가 켜진 Mac과 Itda가 실행 중인 모든 PC·Mac을 찾습니다. 공유가 꺼져 있어도 나타나고, 켜는 방법을 알려 줍니다. 30초마다 새로 찾고, Tailscale 기기도 함께 보여 줍니다. 한 번 눌러 추가합니다. |
+| 주변 기기 | Bonjour(mDNS)로 로컬 네트워크에서 화면 공유를 켠 Mac, Itda가 실행 중인 기기, SSH/SFTP를 알리는 서버를 찾습니다. Tailscale 기기는 별도 목록에 표시됩니다. 검색 결과 옆의 **추가** 또는 목록 위의 **주소 입력**을 누르세요. |
 | 연결 중 | 단계(주소 → 연결 → 로그인 → 화면)를 보여 줍니다. 취소하거나 뒤에서 계속 진행하게 둘 수 있습니다. |
 | 오류 | 원인과 해결 방법을 기기 종류(Mac, PC, RDP, Linux)에 맞는 말로 설명합니다. |
 | 설정 | 테마, **화면 크기(Ctrl +/−, Ctrl+휠; Mac은 ⌘)**, 새 연결 기본값, 알림, 미리보기. Windows는 네이티브 접속 창 툴바·단축키와 알림 영역 설정도 제공합니다. |
@@ -254,19 +258,19 @@ FPS/Mbps/RTT 통계 표시와 위 단축키는 Windows 네이티브 VNC 접속 �
 <details>
 <summary><b>웹 뷰어: 휴대폰, 태블릿, Mac</b></summary>
 
-왼쪽의 **공유** → **웹 뷰어**(또는 **모두 켜기**)를 엽니다. 아무 기기에서 주소를 열거나 QR 코드를 찍고 **6자리 PIN**을 넣습니다.
+데스크톱 앱의 **공유**에서 **웹 뷰어**를 켭니다. 주소를 열거나 QR 코드를 찍고 **6자리 PIN**을 넣습니다.
 
 - **열 수 있는 것:**
   - Mac과 그 밖의 VNC 서버
-  - 원격 데스크톱을 켠 Windows PC (PC의 Itda가 RDP를 처리)
+  - 원격 데스크톱을 켠 Windows PC (웹 뷰어를 켠 Itda가 RDP 연결을 중계)
   - **이 PC** ("이 PC 공유"가 켜져 있을 때). PIN으로 이미 확인했으므로 허용을 묻지 않습니다.
-- **브라우저에서 관리:** 기기 추가·편집·삭제와 계정 관리. 바뀐 내용은 PC에 바로 저장됩니다.
+- **브라우저에서 관리:** **공유**에서 브라우저 편집을 허용하면 기기와 계정을 관리할 수 있습니다. 바뀐 내용은 Itda를 실행 중인 컴퓨터에 저장됩니다.
 - **터치:**
-  - 탭 = 클릭, 두 손가락 탭 = 오른쪽 클릭, 끌기 = 스크롤
+  - 탭 = 클릭, 두 손가락 탭 = 오른쪽 클릭, 두 손가락 끌기 = 스크롤
   - 휴대폰 키보드 (한글 입력 가능)
   - 보조 키 잠금: Mac은 ⌘⌥⌃⇧, PC는 Ctrl/Alt/⇧/⊞
   - 단축키 모음: Mac, 또는 Windows (Ctrl+Alt+Del, Alt+Tab, …)
-  - 클립보드, 맞춤/1:1, 보기 전용
+  - 클립보드(VNC 연결), 맞춤/1:1, 보기 전용
 - **앱처럼 설치:**
   - iPhone: Safari → 공유 → **홈 화면에 추가**
   - Mac: Safari → **파일 → Dock에 추가**
@@ -275,8 +279,8 @@ FPS/Mbps/RTT 통계 표시와 위 단축키는 Windows 네이티브 VNC 접속 �
   - 12시간짜리 HttpOnly 쿠키
   - PIN을 다섯 번 틀리면 1분 동안 다시 입력할 수 없고, 이후 실패하면 대기 시간이 늘어납니다. 앱 프로세스마다 최근 24시간 동안 미인식 브라우저의 실패는 전체 976회, 인식된 브라우저의 실패는 브라우저당 20회까지 따로 셉니다. 이를 넘으면 그 브라우저도 미인식 브라우저와 같은 한도를 씁니다. 인식된 브라우저도 다시 PIN을 입력합니다. 기존 세션은 유지됩니다.
   - 출처(same-origin) 확인
-  - 새 PIN을 만들면 모두 로그아웃
-  - 브라우저 ↔ PC 구간은 일반 HTTP입니다. 내 Wi-Fi나 Tailscale에서만 쓰고 **인터넷에 포트를 열지 마세요**.
+  - **공유 → 로그인한 브라우저**에서 하나씩 또는 모두 로그아웃할 수 있습니다. 새 PIN을 만들 때도 모두 로그아웃됩니다.
+  - 내 Wi-Fi 또는 **Tailscale HTTPS**를 사용하세요. 일반 HTTP에서는 PIN과 화면이 암호화되지 않습니다. **인터넷에 포트를 열지 마세요**.
 </details>
 
 <details>
@@ -326,11 +330,11 @@ Windows 보안 정책상 잠금 화면, UAC 창, 관리자 권한 창은 원격�
 ## 🛠️ 소스에서 빌드
 
 ```powershell
-cargo build --release      # → target\release\itda.exe
-cargo test --release
+cargo build --locked --release
+cargo test --locked --release
 ```
 
-Mac에서는 `scripts/macos-bundle.sh universal`로 `dist/Itda-macos-universal.zip`을 만듭니다. 배포용 Windows exe는 `scripts/windows-release.ps1`로 빌드합니다. 두 스크립트 모두 빌드한 컴퓨터의 경로를 바이너리에 남기지 않습니다.
+실행 파일은 Windows의 `target/release/itda.exe`, macOS의 `target/release/itda`입니다. 플랫폼별 준비 사항과 검증 방법은 [기여 안내](CONTRIBUTING.md)를 참고하세요. Mac에서는 `scripts/macos-bundle.sh universal`로 `dist/Itda-macos-universal.zip`을 만듭니다. 배포용 Windows exe는 `scripts/windows-release.ps1`로 빌드합니다. 두 스크립트 모두 빌드한 컴퓨터의 경로를 바이너리에 남기지 않습니다.
 
 파일 기능 검증은 `cargo test files::`로 실행합니다. macOS에서는 `cargo build` 후 Playwright가 설치된 환경에서 `node scripts/files-e2e.mjs`로 임시 SSH 서버를 사용하는 UI·전송 통합 테스트도 실행할 수 있습니다. 시스템 SSH 설정과 실제 사용자 파일은 변경하지 않습니다.
 
