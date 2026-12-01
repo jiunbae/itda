@@ -43,7 +43,61 @@ async function checkoutAssets(context,errors){
     catch(error){errors.push(`Font asset ${url}: ${error.message}`);await route.abort();}
   });
 }
+async function checkLanguageRouting(){
+  const context=await browser.newContext({locale:'ko-KR',viewport:{width:390,height:1100},reducedMotion:'reduce'});
+  try{
+    if(local)await checkoutAssets(context,[]);
+    const page=await context.newPage();
+    const language=()=>page.locator('html').getAttribute('lang');
+    const download=page.locator('.nav .btn.primary.small');
+    const click=async(link,destination,lang)=>{
+      await link.click();
+      await page.waitForLoadState();
+      const actual=await language();
+      assert(actual===lang,`Language after following a link to ${page.url()}: expected ${lang}, got ${actual}`);
+      assert(page.url()===base+destination,`Expected ${base+destination}, got ${page.url()}`);
+    };
+
+    await page.goto(base+'?lang=en');
+    assert(await page.evaluate(()=>navigator.language==='ko-KR'&&localStorage.getItem('itda.lang')===null),'Language routing must start with a fresh Korean-locale context');
+    assert(await language()==='en'&&await download.and(page.getByRole('link',{name:'Download',exact:true})).isVisible(),'Explicit English landing page should have a named Download link');
+    assert(await download.getAttribute('href')==='https://github.com/jiunbae/itda/releases/latest','External download URL changed');
+    await click(page.getByRole('link',{name:/Quick[- ]start guide/i}),'start.html?lang=en','en');
+    await click(page.locator('header .brand'),'?lang=en','en');
+    await click(page.getByRole('link',{name:/Use it on a phone/}),'start.html?lang=en#browser','en');
+    assert(await page.locator('#browser:target').count()===1,'Cross-page guide fragment missed its target');
+
+    const mac=page.locator('.paths a').first();
+    assert(await mac.getAttribute('href')==='#mac','In-page guide anchor was rewritten');
+    await click(mac,'start.html?lang=en#mac','en');
+    assert(await page.locator('#mac:target').count()===1,'In-page guide fragment missed its target');
+    const faq=page.locator('footer').getByRole('link',{name:'FAQ',exact:true});
+    await click(faq,'?lang=en#faq','en');
+    assert(await page.locator('#faq:target').count()===1,'Cross-page landing fragment missed its target');
+
+    await click(page.getByRole('link',{name:/Use it on a phone/}),'start.html?lang=en#browser','en');
+    await page.locator('.lang [data-set="ko"]').click();
+    assert(page.url()===base+'start.html?lang=ko#browser','Language control left a stale shareable URL or lost the fragment');
+    await click(faq,'?lang=ko#faq','ko');
+
+    if(local){
+      // Exercise explicit target overrides and query parameters absent from the production links.
+      await page.route(base+'index.html?lang=en',route=>route.fulfill({contentType:'text/html',body:`
+        <!doctype html><html lang="ko"><body>
+          <a id="override" href="./start.html?from=landing&amp;lang=ko#files">Korean guide</a>
+          <a id="relative" href="./start.html?from=landing#files">File guide</a>
+          <script src="site.js"></script>
+        </body></html>`}));
+      await page.goto(base+'index.html?lang=en');
+      assert(await language()==='en','Explicit URL did not take precedence over the saved Korean choice');
+      assert(await page.locator('#relative').evaluate(a=>a.href)===base+'start.html?from=landing&lang=en#files','Relative link lost its query or fragment');
+      await click(page.locator('#override'),'start.html?from=landing&lang=ko#files','ko');
+    }
+    console.log('PASS: explicit language routing at 390px in a fresh Korean-locale context');
+  }finally{await context.close();}
+}
 try{
+  await checkLanguageRouting();
   for(const width of [360,390,768,1024,1440]) for(const colorScheme of ['light','dark']) for(const lang of ['ko','en']){
     const context=await browser.newContext({locale:'ko-KR',viewport:{width,height:1100},colorScheme,reducedMotion:'reduce'});
     const errors=[];

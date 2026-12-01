@@ -7,8 +7,21 @@
   // ---- language: ?lang= > saved choice > browser language (Korean first)
   function saved() { try { return localStorage.getItem('itda.lang'); } catch (e) { return null; } }
   function save(v) { try { localStorage.setItem('itda.lang', v); } catch (e) {} }
-  var q = (location.search.match(/[?&]lang=(ko|en)/) || [])[1];
-  var lang = q || saved() || (/^ko\b/i.test(navigator.language || 'ko') ? 'ko' : 'en');
+  var q = new URLSearchParams(location.search).get('lang');
+  var explicit = q === 'ko' || q === 'en';
+  var lang = (explicit ? q : saved()) || (/^ko\b/i.test(navigator.language || 'ko') ? 'ko' : 'en');
+
+  // Collect links without a language override before adding the current language.
+  var languageLinks = [];
+  if (explicit) {
+    var site = new URL('./', location.href);
+    var pagePaths = [site.pathname, site.pathname + 'index.html', site.pathname + 'start.html'];
+    document.querySelectorAll('a[href]:not([href^="#"]):not([download])').forEach(function (a) {
+      if (a.origin !== site.origin || !pagePaths.includes(a.pathname)) return;
+      var url = new URL(a.href);
+      if (!url.searchParams.has('lang')) languageLinks.push({anchor: a, url: url});
+    });
+  }
   function apply(l) {
     lang = l;
     root.dataset.lang = l;
@@ -20,13 +33,23 @@
     var t = document.querySelector('meta[name="title-' + l + '"]');
     if (t) document.title = t.content;
     document.querySelectorAll('.lang button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.set === l)); });
+    languageLinks.forEach(function (link) {
+      link.url.searchParams.set('lang', l);
+      link.anchor.href = link.url.href;
+    });
   }
   apply(lang);
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('.lang button');
     if (!b) return;
-    save(b.dataset.set);
-    apply(b.dataset.set);
+    var l = b.dataset.set;
+    if (explicit && l !== lang) {
+      var url = new URL(location.href);
+      url.searchParams.set('lang', l);
+      history.replaceState(history.state, '', url);
+    }
+    save(l);
+    apply(l);
   });
 
   // Compare the platform layouts without leaving the file-browser story.
