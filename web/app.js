@@ -1905,7 +1905,8 @@ function stepsHtml(stage, ssh) {
 
 function showConnecting(id) {
   const h = hostById(id);
-  if (!h) return;
+  // On Windows, mstsc owns the RDP session and Itda reports its launch with a toast.
+  if (!h || (!MAC && h.kind === 'rdp')) return;
   const s = S.sessions[id];
   const img = h.thumb ? `<img class="big-thumb" src="thumb/${esc(h.id)}.png?v=${h.thumb}" alt="" onerror="this.remove()">` : `<div class="logo" style="width:56px;height:56px;border-radius:16px;margin-bottom:18px"></div>`;
   const m = openModal('connecting', `<div class="dialog small" data-for="${esc(id)}"><div class="connecting">${img}
