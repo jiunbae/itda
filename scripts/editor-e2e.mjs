@@ -123,6 +123,23 @@ try {
   const pc = { id: "pc", name: "PC", host: "pc.local", user: "a", os: "windows", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } };
   const saved = () => page.evaluate(() => (window.sent || []).filter((x) => x.cmd === "save_host"));
   await page.evaluate(([a, b]) => { itda.recv({ type: "state", hosts: [a, b], settings: { onboarded: true, theme: "light", defaults: {} } }); }, [mac, pc]);
+  await page.getByRole('button', { name: '공유', exact: true }).click();
+  const shareAddresses = page.locator('.share-page .urls code');
+  assert(await shareAddresses.count() === 0, 'Share displayed an address before receiving the Mac hostname');
+  const reportShare = local_name => page.evaluate(local_name => itda.recv({
+    type: 'share', builtin: true, local_name, user: 'alex', tailscale: 'studio.example.ts.net',
+  }), local_name);
+  await reportShare('');
+  const hostnameHint = page.locator('.share-page').getByText(/로컬 호스트 이름/);
+  assert(await hostnameHint.isVisible(), 'missing Mac hostname has no recovery instructions');
+  assert(await shareAddresses.count() === 1 && await shareAddresses.first().innerText() === 'studio.example.ts.net', 'missing LAN hostname hid or replaced the reported Tailscale address');
+  await page.getByRole('button', { name: '공유 설정 열기' }).click();
+  assert(await page.evaluate(() => sent.at(-1)?.url === 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'), 'hostname recovery did not request Sharing settings');
+  await reportShare('studio.local');
+  assert(await shareAddresses.count() === 2 && await shareAddresses.first().innerText() === 'studio.local', 'reported LAN hostname did not appear');
+  assert(await hostnameHint.count() === 0, 'hostname recovery hint remained after the hostname arrived');
+  await page.getByRole('button', { name: '모든 연결', exact: true }).click();
+  console.log('PASS: Share uses the reported Mac hostname and provides recovery when unavailable');
   await page.setViewportSize({ width: 720, height: 450 });
   assert(await page.getByRole('button', { name: '파일 브라우저', exact: true }).count() === 1, 'collapsed navigation lost its name');
   assert(await page.getByRole('button', { name: '설정', exact: true }).count() === 1, 'collapsed settings lost its name');

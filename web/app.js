@@ -946,7 +946,9 @@ function renderShareMac() {
         <span>${T('share.hero.mac.text')}</span></div>
         <button class="btn primary" data-act="web-on">${I('E768')}${T('share.web.turnOn')}</button></div>`
     : '';
-  const addr = info.local_name || 'mac.local';
+  const lan = info.local_name
+    ? `<div class="url-row"><code class="url">${esc(info.local_name)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>`
+    : `<span>${T('share.mac.howto.localHostname')}</span>`;
   const ts = info.tailscale ? `<div class="url-row"><code class="url">${esc(info.tailscale)}</code><span class="pill mute">${T('share.pill.tsAnywhere')}</span></div>` : '';
   return `<div class="page share-page">
     ${hero}
@@ -961,7 +963,7 @@ function renderShareMac() {
       <button class="btn" data-act="sys-sharing">${I('E8A7')}${T('share.mac.ss.open')}</button></div>
     <div class="setting last">${I('E946')}<div class="txt"><b>${T('share.mac.howto.title')}</b>
         <span>${info.user ? T('share.mac.howto.user', { user: esc(info.user) }) : T('share.mac.howto.noUser')}</span>
-        <div class="urls"><div class="url-row"><code class="url">${esc(addr)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>${ts}</div>
+        <div class="urls">${lan}${ts}</div>
         <span>${T('share.mac.howto.ssh')}</span></div></div>
   </div>`;
 }
