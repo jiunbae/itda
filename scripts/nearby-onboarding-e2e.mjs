@@ -1,4 +1,4 @@
-// The first-run Mac screen path against the real home frontend with a fixture IPC host.
+// First-run screen connections against the real home frontend with a fixture IPC host.
 // Run with node scripts/nearby-onboarding-e2e.mjs (optional CHROMIUM or ENGINE=webkit).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -115,6 +115,39 @@ try {
       assert(await scopedTitle.evaluate(el => el === document.activeElement), 'focus did not move into Mac Nearby');
       assert.equal(await page.evaluate(() => sent.at(-1)?.cmd), 'scan');
     };
+
+    for (const [choice, kind] of [['win-itda', ''], ['win-rdp', 'rdp']]) {
+      await page.locator('[data-ob="win"]').click();
+      await page.locator(`[data-ob="${choice}"]`).click();
+      await editor.locator('#f-host').fill('office-pc.example');
+      await editor.locator('[data-x="connect"]').click();
+      const save = await page.evaluate(() => sent.at(-1));
+      assert.equal(save.cmd, 'save_host');
+      assert.equal(save.host.os, 'windows');
+      assert.equal(save.host.kind, kind);
+      assert.equal(save.then, 'connect');
+      const host = { ...save.host, id: choice };
+      await recv({ type: 'hosts', hosts: [host] });
+      await recv({ type: 'saved', id: host.id, then: save.then, request: save.request });
+      assert.deepEqual(await page.evaluate(() => sent.at(-1)), { cmd: 'connect', id: host.id });
+
+      const progress = page.locator('[data-key="connecting"]');
+      if (kind === 'rdp' && userAgent.includes('Windows')) {
+        // The native Windows launcher reports a toast and never emits session stages for mstsc.
+        await recv({ type: 'toast', text: 'Opened Remote Desktop' });
+        await page.locator('#toasts').getByText('Opened Remote Desktop', { exact: true }).waitFor();
+        assert.equal(await progress.count(), 0, 'Windows RDP left the Itda progress dialog open after launch');
+      } else {
+        assert(await progress.isVisible(), `missing Itda progress for ${choice}`);
+        await recv({ type: 'session', id: host.id, state: 'connecting', stage: 'tcp' });
+        assert.equal(await progress.locator('.st.now').getAttribute('data-stage'), 'tcp');
+        await recv({ type: 'session', id: host.id, state: 'idle' });
+        assert.equal(await progress.count(), 0);
+      }
+      await recv({ type: 'hosts', hosts: [] });
+      await button(ui.guide).click();
+    }
+    console.log(`PASS: ${lang} Windows onboarding, Itda sharing and Remote Desktop connection handoff`);
 
     await findMacs();
     await discovered(otherDevices);

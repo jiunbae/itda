@@ -946,7 +946,9 @@ function renderShareMac() {
         <span>${T('share.hero.mac.text')}</span></div>
         <button class="btn primary" data-act="web-on">${I('E768')}${T('share.web.turnOn')}</button></div>`
     : '';
-  const addr = info.local_name || 'mac.local';
+  const lan = info.local_name
+    ? `<div class="url-row"><code class="url">${esc(info.local_name)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>`
+    : `<span>${T('share.mac.howto.localHostname')}</span>`;
   const ts = info.tailscale ? `<div class="url-row"><code class="url">${esc(info.tailscale)}</code><span class="pill mute">${T('share.pill.tsAnywhere')}</span></div>` : '';
   return `<div class="page share-page">
     ${hero}
@@ -961,7 +963,7 @@ function renderShareMac() {
       <button class="btn" data-act="sys-sharing">${I('E8A7')}${T('share.mac.ss.open')}</button></div>
     <div class="setting last">${I('E946')}<div class="txt"><b>${T('share.mac.howto.title')}</b>
         <span>${info.user ? T('share.mac.howto.user', { user: esc(info.user) }) : T('share.mac.howto.noUser')}</span>
-        <div class="urls"><div class="url-row"><code class="url">${esc(addr)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>${ts}</div>
+        <div class="urls">${lan}${ts}</div>
         <span>${T('share.mac.howto.ssh')}</span></div></div>
   </div>`;
 }
@@ -1531,8 +1533,8 @@ function openEdit(init = {}, mode = {}) {
         ${hp.on ? '<label class="switch"><input type="checkbox" id="f-hp" checked><span></span></label>' : (existing ? `<button type="button" class="btn sm" id="hp-enable">${T('editor.hp.enable')}</button>` : '')}</div>
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
   const general = `<div data-pane="general">
-      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="group" aria-labelledby="f-kind-title">
-          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-pressed="${k === K0}">${d.label}</button>`).join('')}</div>
+      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
+          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" role="radio" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
       ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
@@ -1730,12 +1732,13 @@ ${quick ? sshBox : ''}
     if (go && !quick) go.innerHTML = d.files ? `${I('E8B7')}${T('editor.saveOpenFiles')}` : `${I('E768')}${T('editor.saveConnect')}`;
   };
   screenParts(KD);
-  const kindButtons = m.querySelectorAll('.kind-seg button');
+  const kindButtons = [...m.querySelectorAll('.kind-seg button')];
   kindButtons.forEach((b) => (b.onclick = () => {
     kindButtons.forEach((x) => {
       const selected = x === b;
       x.classList.toggle('on', selected);
-      x.setAttribute('aria-pressed', String(selected));
+      x.setAttribute('aria-checked', String(selected));
+      x.tabIndex = selected ? 0 : -1;
     });
     const d = KINDS[b.dataset.kind];
     m.querySelector('.ssh-box').hidden = !d.ssh;
@@ -1755,6 +1758,16 @@ ${quick ? sshBox : ''}
     if (hpb) hpb.hidden = d.kind === 'rdp' || d.os !== 'mac';
     screenParts(d);
   }));
+  m.querySelector('.kind-seg')?.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const index = kindButtons.indexOf(e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const next = kindButtons[(index + step + kindButtons.length) % kindButtons.length];
+    next.click();
+    next.focus();
+  });
   m.querySelector('#f-account').onchange = (e) => {
     if (e.target.value === '__new') {
       e.target.value = '';
@@ -1892,7 +1905,8 @@ function stepsHtml(stage, ssh) {
 
 function showConnecting(id) {
   const h = hostById(id);
-  if (!h) return;
+  // On Windows, mstsc owns the RDP session and Itda reports its launch with a toast.
+  if (!h || (!MAC && h.kind === 'rdp')) return;
   const s = S.sessions[id];
   const img = h.thumb ? `<img class="big-thumb" src="thumb/${esc(h.id)}.png?v=${h.thumb}" alt="" onerror="this.remove()">` : `<div class="logo" style="width:56px;height:56px;border-radius:16px;margin-bottom:18px"></div>`;
   const m = openModal('connecting', `<div class="dialog small" data-for="${esc(id)}"><div class="connecting">${img}

@@ -123,6 +123,23 @@ try {
   const pc = { id: "pc", name: "PC", host: "pc.local", user: "a", os: "windows", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } };
   const saved = () => page.evaluate(() => (window.sent || []).filter((x) => x.cmd === "save_host"));
   await page.evaluate(([a, b]) => { itda.recv({ type: "state", hosts: [a, b], settings: { onboarded: true, theme: "light", defaults: {} } }); }, [mac, pc]);
+  await page.getByRole('button', { name: '공유', exact: true }).click();
+  const shareAddresses = page.locator('.share-page .urls code');
+  assert(await shareAddresses.count() === 0, 'Share displayed an address before receiving the Mac hostname');
+  const reportShare = local_name => page.evaluate(local_name => itda.recv({
+    type: 'share', builtin: true, local_name, user: 'alex', tailscale: 'studio.example.ts.net',
+  }), local_name);
+  await reportShare('');
+  const hostnameHint = page.locator('.share-page').getByText(/로컬 호스트 이름/);
+  assert(await hostnameHint.isVisible(), 'missing Mac hostname has no recovery instructions');
+  assert(await shareAddresses.count() === 1 && await shareAddresses.first().innerText() === 'studio.example.ts.net', 'missing LAN hostname hid or replaced the reported Tailscale address');
+  await page.getByRole('button', { name: '공유 설정 열기' }).click();
+  assert(await page.evaluate(() => sent.at(-1)?.url === 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'), 'hostname recovery did not request Sharing settings');
+  await reportShare('studio.local');
+  assert(await shareAddresses.count() === 2 && await shareAddresses.first().innerText() === 'studio.local', 'reported LAN hostname did not appear');
+  assert(await hostnameHint.count() === 0, 'hostname recovery hint remained after the hostname arrived');
+  await page.getByRole('button', { name: '모든 연결', exact: true }).click();
+  console.log('PASS: Share uses the reported Mac hostname and provides recovery when unavailable');
   await page.setViewportSize({ width: 720, height: 450 });
   assert(await page.getByRole('button', { name: '파일 브라우저', exact: true }).count() === 1, 'collapsed navigation lost its name');
   assert(await page.getByRole('button', { name: '설정', exact: true }).count() === 1, 'collapsed settings lost its name');
@@ -140,11 +157,11 @@ try {
   // nested confirmations; closing restores the actual trigger rather than <body>.
   assert(await page.getByRole('dialog', { name: '연결 편집' }).count() === 1, 'editor has no named dialog');
   const namedEditor = page.getByRole('dialog', { name: '연결 편집' });
-  const typeGroup = editor => editor.getByRole('group', { name: '종류', exact: true });
+  const typeGroup = editor => editor.getByRole('radiogroup', { name: '종류', exact: true });
   const assertType = async (types, name) => {
-    assert(await types.getByRole('button', { pressed: true }).count() === 1, `expected one pressed type for ${name}`);
-    assert(await types.getByRole('button', { pressed: false }).count() === 4, `expected four unpressed types for ${name}`);
-    assert(await types.getByRole('button', { name, exact: true, pressed: true }).count() === 1, `${name} is not pressed`);
+    assert(await types.getByRole('radio', { checked: true }).count() === 1, `expected one checked type for ${name}`);
+    assert(await types.getByRole('radio', { checked: false }).count() === 4, `expected four unchecked types for ${name}`);
+    assert(await types.getByRole('radio', { name, exact: true, checked: true }).count() === 1, `${name} is not checked`);
   };
   await assertType(typeGroup(namedEditor), 'Mac');
   for (const name of ['이름', '주소', 'Mac 계정 이름']) {
@@ -175,15 +192,32 @@ try {
   const newEditor = page.getByRole('dialog', { name: '새 연결', exact: true });
   const newTypes = typeGroup(newEditor);
   await assertType(newTypes, 'Mac');
-  await newTypes.getByRole('button', { name: 'Linux · 기타 VNC', exact: true }).press('Enter');
+  await newEditor.locator('[data-tab=general]').focus();
+  await page.keyboard.press('Tab');
+  const macType = newTypes.getByRole('radio', { name: 'Mac', exact: true });
+  assert(await macType.evaluate(radio => document.activeElement === radio), 'Tab did not enter the Type group on its selected option');
+  await page.keyboard.press('ArrowRight');
+  await assertType(newTypes, 'Windows · Itda');
+  await page.keyboard.press('ArrowDown');
+  await assertType(newTypes, 'Windows 원격 데스크톱');
+  await page.keyboard.press('ArrowRight');
   await assertType(newTypes, 'Linux · 기타 VNC');
   await newEditor.locator('[data-tab=conn]').click();
   assert(await newEditor.getByRole('checkbox', { name: 'SSH로 암호화해서 연결' }).isVisible(), 'Linux SSH toggle is hidden');
   await newEditor.locator('[data-tab=general]').click();
-  await newTypes.getByRole('button', { pressed: true }).focus();
-  await page.keyboard.press('Tab');
+  const linuxType = newTypes.getByRole('radio', { checked: true });
+  await linuxType.focus();
+  await page.keyboard.press('ArrowRight');
+  await assertType(newTypes, '파일만 (SSH)');
+  await page.keyboard.press('ArrowDown');
+  await assertType(newTypes, 'Mac');
+  await page.keyboard.press('ArrowUp');
+  const filesType = newTypes.getByRole('radio', { checked: true });
+  assert(await filesType.evaluate(radio => radio.dataset.kind === 'files' && document.activeElement === radio), 'arrow did not wrap to and focus Files only');
   await page.keyboard.press('Space');
   await assertType(newTypes, '파일만 (SSH)');
+  await page.keyboard.press('Tab');
+  assert(await newEditor.locator('#f-name').evaluate(input => document.activeElement === input), 'Tab did not leave the Type group');
   assert(await newEditor.getByLabel('SSH 암호', { exact: true }).isVisible(), 'files-only SSH password is hidden');
   await newEditor.locator('[data-tab=conn]').click();
   assert(await newEditor.getByLabel('SSH로 암호화해서 연결', { exact: true }).isHidden(), 'files-only SSH tunnel toggle is visible');
@@ -269,7 +303,7 @@ try {
   assert(await page.locator(".hp-box").isHidden(), "another connection's HP event changed this editor");
   // Switching the kind to Mac shows it.
   await page.locator("[data-tab=general]").click();
-  await savedTypes.getByRole('button', { name: 'Mac', exact: true }).click();
+  await savedTypes.getByRole('radio', { name: 'Mac', exact: true }).click();
   await assertType(savedTypes, 'Mac');
   await page.locator("[data-tab=conn]").click();
   assert(await page.locator(".hp-box").isVisible(), "HP block missing after switching to Mac");
