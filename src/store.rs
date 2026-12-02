@@ -231,6 +231,10 @@ impl Host {
         hosts.iter().find(|h| h.id != self.id && h.hp.on && mac(h) && h.places().iter().any(|p| here.contains(p)))
     }
 
+    pub(crate) fn hp_ssh_port(&self) -> u16 {
+        [self.ssh.port, self.files.port].into_iter().find(|&port| port != 0).unwrap_or(22)
+    }
+
     /// Where a connection to `address` (this host's, or its LAN one) is first answered: Remote
     /// Desktop, SSH when the screen goes through it, else the VNC port.
     pub fn probe_addr(&self, address: &str) -> String {
@@ -243,7 +247,11 @@ impl Host {
             if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
         } else if self.ssh.on || self.hp.on {
             let (host, _) = crate::tunnel::split_host(t, 5900);
-            let port = if self.ssh.port == 0 { 22 } else { self.ssh.port };
+            let port = if self.hp.on && self.files.host.is_empty() {
+                self.hp_ssh_port()
+            } else {
+                if self.ssh.port == 0 { 22 } else { self.ssh.port }
+            };
             if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
         } else {
             crate::rfb::addr(t)
@@ -1109,6 +1117,33 @@ mod tests {
         h.ssh.on = true;
         h.kind = String::new();
         assert_eq!(h.lan_fallback(), cfg!(target_os = "macos"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hp_routes_to_lan_using_the_inherited_ssh_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut host = super::Host {
+            host: "invalid.invalid".into(),
+            lan: "127.0.0.1".into(),
+            hp: super::Hp { on: true, ..Default::default() },
+            ..Default::default()
+        };
+        host.files.port = port;
+        assert_eq!(host.probe_addr("127.0.0.1"), format!("127.0.0.1:{port}"));
+        let route = host.reachable();
+        assert_eq!(route.host, "127.0.0.1");
+        assert_eq!(route.key_alias, host.host);
+        let login = super::resolve(&host, &[]);
+        let ssh = crate::hp_upgrade::ssh_cfg_with(&route, &login, String::new());
+        assert_eq!(ssh.port, port);
+        assert_eq!(ssh.key_alias, host.host);
+        host.ssh.port = 2222;
+        assert_eq!(host.probe_addr("127.0.0.1"), "127.0.0.1:2222");
+        host.files.host = "separate.invalid".into();
+        host.ssh.port = 0;
+        assert_eq!(host.probe_addr("127.0.0.1"), "127.0.0.1:22");
     }
 
     #[cfg(not(windows))]
