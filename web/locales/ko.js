@@ -308,7 +308,7 @@ I18N.add('ko', {
   'share.mac.howto.user': '종류는 <strong>Mac</strong>을 선택하고 이 Mac의 주소를 입력하세요. 계정 이름은 <strong>{user}</strong>, 암호는 이 Mac의 로그인 암호입니다.',
   'share.mac.howto.noUser': '종류는 <strong>Mac</strong>을 선택하고 이 Mac의 주소를 입력하세요. 이 Mac의 짧은 계정 이름과 로그인 암호로 연결하세요.',
   'share.mac.howto.localHostname': '같은 Wi-Fi에서는 이 Mac의 공유 설정 하단에 표시된 <strong>로컬 호스트 이름</strong>을 주소로 사용하세요.',
-  'share.mac.howto.ssh': '같은 화면의 <strong>원격 로그인</strong>도 켜 두면 밖에서 SSH로 암호화해 연결할 수 있습니다.',
+  'share.mac.howto.ssh': '다른 네트워크에서 연결하려면 두 기기를 Tailscale에 연결하세요. 화면 공유를 SSH로 암호화하려면 <strong>원격 로그인</strong>을 켜세요.',
   'settings.keys.fullscreen': '전체 화면',
   'settings.keys.fit': '창에 맞춤 / 실제 크기',
   'settings.keys.stats': '통계 표시',

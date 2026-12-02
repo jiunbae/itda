@@ -308,7 +308,7 @@ I18N.add('en', {
   'share.mac.howto.user': 'Choose <strong>Mac</strong>, enter this Mac’s address, and sign in as <strong>{user}</strong> with this Mac’s login password.',
   'share.mac.howto.noUser': 'Choose <strong>Mac</strong>, enter this Mac’s address, and sign in with this Mac’s short account name and login password.',
   'share.mac.howto.localHostname': 'On the same Wi-Fi, use the <strong>Local hostname</strong> shown at the bottom of this Mac’s Sharing settings.',
-  'share.mac.howto.ssh': 'Also turn on <strong>Remote Login</strong> on the same screen to connect from outside, encrypted with SSH.',
+  'share.mac.howto.ssh': 'To connect from another network, put both devices on Tailscale. Turn on <strong>Remote Login</strong> to encrypt Screen Sharing with SSH.',
   'settings.keys.fullscreen': 'Full screen',
   'settings.keys.fit': 'Fit to window / actual size',
   'settings.keys.stats': 'Show stats',
