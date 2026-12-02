@@ -89,6 +89,7 @@ fn history_entry(event: &Value, request: &Value) -> Option<Value> {
         "type": "files_job", "job": job, "id": id, "state": event["state"],
         "moving": request["move"] == true,
         "engine": event["engine"].as_str().filter(|s| ["sftp", "rsync"].contains(s)),
+        "resume_mode": event["resume_mode"].as_str().filter(|s| ["sftp", "rsync", "restart"].contains(s)),
         "completed_names": completed.filter(|_| can_retry),
         "partial": partial.filter(|_| can_retry).map(|(name, dir)| json!({"name": name, "dir": dir})),
         "source_closed": event["source_closed"] == true,
@@ -494,7 +495,7 @@ mod tests {
                 job: job.into(), seq: 12, page: "private-window".into(), orphan: true,
                 ended: state != "running", ended_at, emit: None, request,
                 event: json!({"job":job,"id":"device","state":state,"completed_names":["done"],
-                    "partial":{"name":"partial","dir":true,"unknown":"private-partial"},
+                    "partial":{"name":"partial","dir":true,"unknown":"private-partial"},"resume_mode":"restart",
                     "req":"private-req","error":"private-error","detail":"private-detail","source_closed":true}),
             };
             let mut all = vec![
@@ -518,6 +519,7 @@ mod tests {
             assert_eq!(event["partial"], json!({"name":"partial","dir":true}));
             assert_eq!(event["request"]["names"], json!(["done","partial"]));
             assert_eq!(event["request"]["policy"], "compare");
+            assert_eq!(event["resume_mode"], "restart");
             assert_eq!(event["request"]["from_id"], "source-device");
             assert_eq!(event["moving"], true);
             assert_eq!(event["source_closed"], true);
