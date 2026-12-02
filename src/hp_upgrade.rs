@@ -40,7 +40,7 @@ pub fn ssh_cfg_with(host: &crate::store::Host, login: &crate::store::Login, pass
     let user = [&host.ssh.user, &host.files.user, &login.user].into_iter().find(|u| !u.is_empty()).cloned().unwrap_or_default();
     SshCfg {
         host: if host.files.host.is_empty() { h } else { host.files.host.clone() },
-        port: [host.ssh.port, host.files.port].into_iter().find(|p| *p != 0).unwrap_or(22),
+        port: host.hp_ssh_port(),
         user,
         pass,
         vnc_port: if host.hp.port == 0 { crate::host_mac_port() } else { host.hp.port },
