@@ -1531,8 +1531,8 @@ function openEdit(init = {}, mode = {}) {
         ${hp.on ? '<label class="switch"><input type="checkbox" id="f-hp" checked><span></span></label>' : (existing ? `<button type="button" class="btn sm" id="hp-enable">${T('editor.hp.enable')}</button>` : '')}</div>
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
   const general = `<div data-pane="general">
-      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="group" aria-labelledby="f-kind-title">
-          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-pressed="${k === K0}">${d.label}</button>`).join('')}</div>
+      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
+          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" role="radio" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
       ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
@@ -1730,12 +1730,13 @@ ${quick ? sshBox : ''}
     if (go && !quick) go.innerHTML = d.files ? `${I('E8B7')}${T('editor.saveOpenFiles')}` : `${I('E768')}${T('editor.saveConnect')}`;
   };
   screenParts(KD);
-  const kindButtons = m.querySelectorAll('.kind-seg button');
+  const kindButtons = [...m.querySelectorAll('.kind-seg button')];
   kindButtons.forEach((b) => (b.onclick = () => {
     kindButtons.forEach((x) => {
       const selected = x === b;
       x.classList.toggle('on', selected);
-      x.setAttribute('aria-pressed', String(selected));
+      x.setAttribute('aria-checked', String(selected));
+      x.tabIndex = selected ? 0 : -1;
     });
     const d = KINDS[b.dataset.kind];
     m.querySelector('.ssh-box').hidden = !d.ssh;
@@ -1755,6 +1756,16 @@ ${quick ? sshBox : ''}
     if (hpb) hpb.hidden = d.kind === 'rdp' || d.os !== 'mac';
     screenParts(d);
   }));
+  m.querySelector('.kind-seg')?.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const index = kindButtons.indexOf(e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const next = kindButtons[(index + step + kindButtons.length) % kindButtons.length];
+    next.click();
+    next.focus();
+  });
   m.querySelector('#f-account').onchange = (e) => {
     if (e.target.value === '__new') {
       e.target.value = '';
