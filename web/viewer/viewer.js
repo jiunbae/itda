@@ -1063,11 +1063,12 @@ function refreshHpMode(h, rfb, attempt) {
 // Screen Sharing stood in because that Mac was locked: once it's unlocked there (often through
 // this very window), switch to high-performance. The app keeps this Screen Sharing session a
 // few seconds past the switch, so the Mac doesn't lock again before the new connection is in.
-// Asks every 4 s for the first 15 minutes, then every 30 s for as long as this window stays on it
-// (each ask is an SSH login there).
+// Each check opens an SSH connection. Check often after a lock to make unlocking feel immediate,
+// but use 30 seconds from the start while another user's session has the screen.
 function watchUnlock(context, tries = 0) {
   const live = () => S.hpModeContext === context && S.rfb === context.rfb && S.host?.id === context.h.id && hpExpected(S.host) && S.hpMode === 'fallback';
   if (!live()) return;
+  const delay = !context.otherUser && tries < 225 ? 4000 : 30000;
   setTimeout(() => {
     if (!live()) return;
     const controller = new AbortController();
@@ -1080,7 +1081,7 @@ function watchUnlock(context, tries = 0) {
       S.unlockSwitchAt = Date.now();
       reconnectWithHpInfo();
     }).catch(() => watchUnlock(context, tries + 1)).finally(() => clearTimeout(timeout));
-  }, tries < 225 ? 4000 : 30000);
+  }, delay);
 }
 function unavailableText(context) {
   if (context.otherUser && context.otherUserName) return T('viewer.hp.otherUserNamed', { user: context.otherUserName });
