@@ -386,7 +386,7 @@ footer .fine { grid-column: 1 / -1; padding-top: 20px; border-top: 1px solid var
 .page-hero::before { content: ""; position: absolute; inset: -80px 0 auto; height: 520px; z-index: -1; background: radial-gradient(520px 300px at 20% 30%, var(--glow-1), transparent 70%), radial-gradient(460px 280px at 85% 10%, var(--glow-2), transparent 70%); }
 .page-hero h1 { font-size: clamp(36px, 5.4vw, 60px); line-height: 1.08; letter-spacing: -.04em; margin: 14px 0 12px; font-weight: 850; }
 .page-hero p { color: var(--text-2); font-size: 18px; max-width: 700px; margin: 0; }
-.paths { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 30px; }
+.paths { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 30px; }
 .path {
   display: flex; flex-direction: column; gap: 6px; padding: 18px; border-radius: 16px; text-decoration: none;
   background: var(--surface); border: 1px solid var(--line); transition: transform .2s, border-color .2s;

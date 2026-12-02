@@ -164,6 +164,14 @@ try {
     assert.equal(await content.locator('.found').count(), lan.length + macs.length + tailnet.peers.length);
     assert.equal(await button(ui.broaden).count(), 0);
     assert.equal(await content.getByRole('button', { name: ui.add, exact: true }).count(), 0, 'an Add action still lacks a device');
+    const manualAddress = button(ui.address);
+    assert(await manualAddress.isVisible(), 'address entry disappeared when devices were discovered');
+    assert(await manualAddress.evaluate(el => !!(el.compareDocumentPosition(document.querySelector('.found-list')) & Node.DOCUMENT_POSITION_FOLLOWING)), 'address entry should precede the device list');
+    await manualAddress.press('Enter');
+    await editor.waitFor();
+    assert.equal(await editor.locator('#f-host').inputValue(), '', 'manual address entry started with a discovered device');
+    await page.keyboard.press('Escape');
+    await editor.waitFor({ state: 'hidden' });
 
     // Tailscale puts online peers first. Keep the same device through an order and DNS change.
     const [remote, ...otherPeers] = tailnet.peers;

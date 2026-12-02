@@ -10,7 +10,7 @@ Connect to your devices’ **screens and files** from **Windows and Mac**. Brows
 
 [![Release](https://img.shields.io/github/v/release/jiunbae/itda?style=flat-square&color=4744b0)](https://github.com/jiunbae/itda/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/jiunbae/itda/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jiunbae/itda/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-33d1c2?style=flat-square)](LICENSE) ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows) ![macOS 12.3+](https://img.shields.io/badge/macOS-12.3%2B-555?style=flat-square&logo=apple) ![Rust](https://img.shields.io/badge/Built_with-Rust-ff6a43?style=flat-square&logo=rust)
 
-[**Download**](https://github.com/jiunbae/itda/releases/latest) · [Website](https://jiun.dev/itda/) · [Getting started](https://jiun.dev/itda/start.html) · [Security](SECURITY.md) · [한국어](README.ko.md)
+[**Download**](https://github.com/jiunbae/itda/releases/latest) · [Website](https://jiun.dev/itda/) · [Getting started](https://jiun.dev/itda/start.html?lang=en) · [Security](SECURITY.md) · [한국어](README.ko.md)
 
 <a href="https://jiun.dev/itda/#film"><img src="docs/media/itda-film-poster.jpg" width="960" alt="Itda film poster: a remote Mac opened from a device card"></a>
 
@@ -37,7 +37,7 @@ Connect to your devices’ **screens and files** from **Windows and Mac**. Brows
 | 🛰️ **Anywhere with Tailscale** | Tailnet devices show up automatically, and the web viewer gets a `https://…ts.net` address. No port forwarding. |
 | 📁 **Files in their own window** | Reuse saved accounts over SSH/SFTP, with tabs, previews, copy/move and delta copies through rsync when available. Mac and Windows have their own file-browser layouts. |
 | 👤 **Accounts** | Save one login and use it on many devices. Change the password once, and every device that uses it is updated. |
-| 🧭 **Friendly** | A first-run guide, a help center with screenshots, and errors that say what to do in plain Korean. |
+| 🧭 **Friendly** | A first-run guide, a help center with screenshots, and actionable error messages in Korean and English. |
 
 ## 🍏 Itda for Mac
 
@@ -45,10 +45,10 @@ Download `Itda-macos-universal.zip` from [Releases](https://github.com/jiunbae/i
 
 1. Unzip it and move **Itda.app** to Applications.
 2. Open **Itda.app**. Official Mac releases are Developer ID signed and notarized by Apple.
-3. **Add a device:** pick one from **주변 기기** (Bonjour and Tailscale), or type an address.
+3. **Add a device:** pick one from **Nearby** (Bonjour and Tailscale), or choose **Enter an address** at the top of that page.
 
 It is the same home as on Windows: address book with live previews, nearby devices, accounts, the web viewer for your phone (QR + PIN), the help center and settings, worded for the Mac.
-- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own and shares the clipboard. A Remote Desktop takes the window's size and follows it as you resize.
+- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window.
 - **Your devices and accounts:** passwords stay in your login **Keychain**, and your data is in `~/Library/Application Support/Itda`.
 - **Sharing this Mac:** macOS has Screen Sharing built in; the 공유 page opens its settings and shows what other devices should type.
 
@@ -69,12 +69,12 @@ The viewer’s **선명하게 (Retina)** control chooses native pixels for clear
 1. **Download** `itda.exe` for Windows or `Itda-macos-universal.zip` for Mac from [Releases](https://github.com/jiunbae/itda/releases/latest). Run the Windows executable, or move the unzipped Mac app to Applications and open it. WebView2 is built into Windows 11; on Windows 10 install the [WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703) if it's missing.
 2. **Get the other device ready**
    - **Mac:** System Settings → General → Sharing → **Screen Sharing** on.
-   - **Windows:** Itda → **공유** → **이 PC 공유**, or turn on Remote Desktop on a Pro edition.
+   - **Windows:** Itda → **Share → Share this PC**, or enable Remote Desktop on Windows Pro, Enterprise or Education.
    - **Linux:** run any VNC server.
-3. **Connect.** The first-run guide walks you through it, and nearby devices appear on their own.
-4. **From your phone or Mac:** open **공유** → **모두 켜기** → scan the QR code → enter the PIN.
+3. **Connect.** Open **Nearby** and choose **Add** next to the device. If you already know its hostname or IP address, choose **Enter an address** above the results.
+4. **From a phone or tablet:** open **Share** in the desktop app, enable the **Web viewer**, scan the QR code and enter the PIN.
 
-> Itda's interface is in Korean. The [website](https://jiun.dev/itda/) has an English version of the guide, and there is a [Korean README](README.ko.md).
+> Choose **Settings → Language** in Itda to switch between Korean and English. **Automatic** follows your system language. The [getting-started guide](https://jiun.dev/itda/start.html?lang=en) links directly to [file browsing](https://jiun.dev/itda/start.html?lang=en#files) and [troubleshooting](https://jiun.dev/itda/start.html?lang=en#trouble).
 
 In **Share**, choose which devices the browser can open or turn off browser address-book editing. If Tailscale HTTPS is configured, its address is selected first for the QR code.
 
@@ -82,13 +82,13 @@ When the Mac app or web viewer first connects over RDP, compare the displayed se
 
 ### Install on another device over SSH
 
-Open **Settings → Install on another device / share settings**, or the same action in a saved device's menu. Select a saved SSH account or enter an address, then choose the connection profiles and portable app preferences to send. A confirmation shows the destination and selected scope before installation. The destination needs macOS Remote Login or Windows OpenSSH Server; installation uses the SSH user's permissions and does not enable remote access services.
+Open **Settings → Install on and share settings with remote devices**, or the same action in a saved device's menu. Select a saved SSH account or enter an address, then choose the connection profiles and portable app preferences to send. A confirmation shows the destination and selected scope before installation. The destination needs macOS Remote Login or Windows OpenSSH Server; installation uses the SSH user's permissions and does not enable remote access services.
 
 On the first SSH connection, compare the displayed SHA-256 fingerprint with the destination’s fingerprint in the setup dialog. Installation checks the saved host key strictly. A newer destination app is never deliberately downgraded. Passwords and explicitly assigned account SSH private keys are separate, unchecked options. They travel over SSH stdin into the destination's OS credential store and private key folder. Default `~/.ssh` contents, agent keys, host trust records, sharing/public-web settings, and macOS permission grants are excluded. Existing destination profiles remain; sharing again updates only the imported profiles. Configuration backups are retained under `Itda/configuration-backups`. An already running destination app must be closed before applying; the optional cooperative close can be refused and never force-kills the app. On Windows, credential sharing is checked with a disposable test entry before installation; SSH logons without credential-vault access must omit passwords and key passphrases. An SSH session without an interactive desktop installs successfully but asks you to open Itda directly on the destination.
 
 ### Start at login
 
-Enable **설정 → 로그인하면 Itda 실행** to start Itda after signing into your OS account. If macOS Login Items or Windows Startup Apps disables it, Itda shows that state and a shortcut to the system setting. This does not start a desktop session before login or grant capture/input permissions. On macOS, the notification and **Allow in the Background** list name the item after Itda's signing developer, **Jiun Bae**, rather than the app.
+Enable **Settings → Open Itda at login** to start Itda after signing into your OS account. If macOS Login Items or Windows Startup Apps disables it, Itda shows that state and a shortcut to the system setting. This does not start a desktop session before login or grant capture/input permissions. On macOS, the notification and **Allow in the Background** list name the item after Itda's signing developer, **Jiun Bae**, rather than the app.
 
 ### Update Itda
 
@@ -145,7 +145,7 @@ The macOS file window uses a single command bar, a resizable sidebar, a bottom p
 
 Files inherit the device account by default. Selecting another saved account for files leaves the screen account unchanged. Transport settings are collapsed under connection settings. Auto mode opens a configured SMB share, otherwise attempts SFTP; unavailable SSH can hand off to Finder/Explorer when an SMB service is reachable. Authentication failures require correcting the account. SMB authentication belongs to the OS and may still require its own login prompt.
 
-- **SSH/SFTP:** browse a Mac with Remote Login, Linux/OpenSSH or Windows OpenSSH server. Reuse a saved account/key, or store a separate file password in the OS credential vault.
+- **SSH/SFTP:** browse a Mac with Remote Login, a Windows or Linux SSH server, or a NAS with SFTP enabled. Add an advertised server from **Nearby**, or choose **Files only (SSH)** in the connection editor and enter its address and SSH port. Verify the server fingerprint on first connection. Reuse a saved account/key, or store a separate file password in the OS credential vault.
 - **SMB:** open `smb://server/share` or a UNC share in the actual Finder/File Explorer. The remote device must enable file sharing and grant access. LAN and Tailscale addresses work independently of VNC/RDP ports.
 - The SFTP workspace follows the local OS style and provides list/icon views, search, sorting, multiselection, history, parent navigation, folders, rename, copy/cut/paste, split-pane drag transfers, and native incoming file drops. Conflicts offer **Keep both**, **Replace changed files**, **Replace using content comparison**, or **Skip existing files**. Fast replacement compares size and modification time (SFTP v3 timestamps have one-second precision). With content comparison, standard transfers also compare SHA-256 when size and time match, and rsync uses checksums.
 - Writes stage to a temporary destination before renaming. Cross-device moves verify SHA-256 and recheck source metadata before removing it. Same-filesystem moves try rename first. Jobs can be cancelled without removing untransferred sources or replacing existing destinations with partial files.
@@ -169,9 +169,9 @@ The macOS quit path releases all WebViews and containing windows before Objectiv
 
 ### Nearby devices
 
-Bonjour and Tailscale devices can be added from the same page.
+Add devices found on your local network or Tailscale. Use **Enter an address** above the list to add a hostname or IP address directly.
 
-<img src="docs/img/nearby-window.png?v=7" width="960" alt="Nearby Macs and PCs discovered through Bonjour and Tailscale">
+<img src="docs/img/nearby-window.png?v=8" width="960" alt="Nearby with an Enter an address button above the local and Tailscale results">
 
 ### Open from your phone
 
@@ -226,7 +226,7 @@ The browser never gets a password. Itda on your PC or Mac signs in to each devic
 | Screen | What's there |
 |---|---|
 | Address book | Cards or a list, a preview of the last screen, online ●, favorites ★, groups, search. Type an address and press Enter to connect right away. |
-| Nearby | Bonjour (mDNS): Macs with Screen Sharing and every PC or Mac running Itda, even with sharing off (it says how to turn it on); refreshed every 30 s. Plus your Tailscale devices. Add one with a single click. |
+| Nearby | Bonjour (mDNS) finds Macs with Screen Sharing enabled, devices running Itda, and servers advertising SSH/SFTP on the local network. Tailscale devices appear in a separate list. Use **Add** beside a result or **Enter an address** above the lists. |
 | Connecting | Shows each step (address → connect → sign in → screen). You can cancel, or leave it running in the background. |
 | Errors | Explains the cause and what to do, worded for the kind of device: Mac, PC, RDP or Linux. |
 | Settings | Theme, **display size (Ctrl +/− and Ctrl+wheel; ⌘ on Mac)**, defaults, notifications and previews. Windows also has native session toolbar/hotkey and tray settings. |
@@ -257,19 +257,19 @@ If the network drops, the session dims and **reconnects automatically**. Options
 <details>
 <summary><b>Web viewer: phones, tablets, and Macs</b></summary>
 
-Open **공유** in the sidebar → **웹 뷰어** (or **모두 켜기**). Open the address or scan the QR code on any device, then enter the **6-digit PIN**.
+Enable **Web viewer** from **Share** in the desktop app. Open the address or scan its QR code, then enter the **6-digit PIN**.
 
 - **What it opens:**
   - Macs and other VNC servers
-  - Windows PCs over Remote Desktop (the PC's Itda speaks RDP)
+  - Windows PCs with Remote Desktop enabled (the Itda app running the web viewer bridges RDP)
   - **This PC**, when "Share this PC" is on. There's no allow prompt, because the PIN already proved who you are.
-- **Manage from the browser:** add, edit and delete devices, and manage accounts. Changes are saved on the PC right away.
+- **Manage from the browser:** if editing is enabled in **Share**, you can manage devices and accounts from the browser. Changes are saved on the computer running Itda.
 - **Touch:**
-  - tap = click, two-finger tap = right-click, drag = scroll
+  - tap = click, two-finger tap = right-click, two-finger drag = scroll
   - the phone keyboard (Korean works)
   - modifier latches: ⌘⌥⌃⇧ for Macs, Ctrl/Alt/⇧/⊞ for PCs
   - shortcut sheets: Mac, or Windows (Ctrl+Alt+Del, Alt+Tab, …)
-  - clipboard, fit/1:1, view-only
+  - clipboard (VNC sessions), fit/1:1, view-only
 - **Install as an app:**
   - iPhone: Safari → Share → **Add to Home Screen**
   - Mac: Safari → **File → Add to Dock**
@@ -278,8 +278,8 @@ Open **공유** in the sidebar → **웹 뷰어** (or **모두 켜기**). Open t
   - HttpOnly cookie for 12 hours
   - Five wrong PINs start a one-minute pause that grows with further failures. Unrecognized browsers share a limit of 976 failures per 24 hours. Each recognized browser has a separate 20-failure limit per 24 hours and still enters the PIN; past it, that browser counts like an unrecognized one. These limits apply per app process. Existing sessions stay active.
   - same-origin checks
-  - a new PIN signs everyone out
-  - The browser ↔ PC leg is plain HTTP, so use it on your own Wi-Fi or over Tailscale and **never forward the port to the internet**.
+  - under **Share → Signed-in browsers**, sign out one or all browsers. A new PIN also signs everyone out.
+  - Use your own Wi-Fi or **Tailscale HTTPS** for browser access. An ordinary HTTP address leaves the PIN and screen traffic unencrypted. **Never forward the port to the internet**.
 </details>
 
 <details>
@@ -329,11 +329,11 @@ Windows security doesn't let a remote viewer control the lock screen, UAC prompt
 ## 🛠️ Build from source
 
 ```powershell
-cargo build --release      # → target\release\itda.exe
-cargo test --release
+cargo build --locked --release
+cargo test --locked --release
 ```
 
-Release builds go through `scripts/windows-release.ps1` (Windows) and `scripts/macos-bundle.sh universal` (Mac → `dist/Itda-macos-universal.zip`). Both keep the build machine's paths out of the binary.
+The executable is `target/release/itda.exe` on Windows and `target/release/itda` on macOS. See [Contributing](CONTRIBUTING.md) for platform prerequisites and focused checks. Release builds go through `scripts/windows-release.ps1` (Windows) and `scripts/macos-bundle.sh universal` (Mac → `dist/Itda-macos-universal.zip`). Both keep the build machine's paths out of the binary.
 
 Run `cargo test files::` for file operation tests. On macOS, after `cargo build`, run `node scripts/files-e2e.mjs` with Playwright installed for UI and transfer integration tests against a temporary SSH server. The fixture does not change system SSH settings or user files.
 

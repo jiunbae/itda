@@ -36,7 +36,7 @@ done
 
 `PLAYWRIGHT` can point to an existing Playwright `index.mjs`, `CHROMIUM` to a browser executable, and `CAPTURE_DIR` to an alternative output directory. The script checks that nearby devices are present, columns retain ancestors, gallery preview loads and the Windows toolbar icon is sized correctly. It generates light/dark images, whole-window overviews at 2× density, readable file details, mobile variants and the social preview. Keep overview images uncropped; use the existing responsive detail crops where the landing page needs readable controls on a small screen.
 
-The current capture set was refreshed on 2026-10-24 from the product frontend at `03d832b7` on `main`, including the accessibility contrast and file-navigation updates. Re-running the capture on 2026-11-10 at v1.0.22 produced identical images. The help-center images use the same capture set, plus the account editor, the phone sign-in and the key sheet (2026-11-12, Korean and English). This records source provenance, not an installed or released build. Screenshots omit the app version so a docs-only or release version bump does not make otherwise current UI images obsolete. Recreate them after changes to tabs, commands, navigation, device cards, account editing or sharing. Do not label fictional data as a live connection or use captures as proof of native transfer/permission behavior.
+The baseline capture set was refreshed on 2026-10-24 from the product frontend at `03d832b7` on `main`, including the accessibility contrast and file-navigation updates. Re-running the capture on 2026-11-10 at v1.0.22 produced identical images. The help-center images use the same capture set, plus the account editor, the phone sign-in and the key sheet (2026-11-12, Korean and English). The 2026-12-02 refresh captures the updated Nearby screen from the frontend at `b2fee68` for the website, READMEs and Korean and English in-app help. These captures identify the frontend source used to generate them. Screenshots omit the app version so a docs-only or release version bump does not make otherwise current UI images obsolete. Recreate them after changes to tabs, commands, navigation, device cards, account editing or sharing. Do not label fictional data as a live connection or use captures as proof of native transfer/permission behavior.
 
 ## Recreate the film
 
@@ -48,7 +48,7 @@ node scripts/film/render-film.mjs --preview 4,9.5    # stills + contact sheet in
 node scripts/film/render-film.mjs --reuse-plates     # re-cut without recapturing
 ```
 
-Re-render after UI changes to the home, nearby devices, viewer toolbar, files window or phone viewer, then check the contact sheet and a 1-second grid of the encoded MP4 before committing. Captions are English. Targets: 34 s, 1920×1080, 30 fps, MP4 under 6 MB.
+The current film was rendered on 2026-12-02 from the Nearby changes at `b2fee68`. Re-render after UI changes to the home, nearby devices, viewer toolbar, files window or phone viewer, then check the contact sheet and a 1-second grid of the encoded MP4 before committing. Captions are English. Targets: 34 s, 1920×1080, 30 fps, MP4 under 6 MB.
 
 Refresh the web poster after regenerating the film. The README uses the JPEG.
 
@@ -64,7 +64,7 @@ Run the layout check against the checkout:
 node scripts/site-check.mjs
 ```
 
-This checks 40 landing/guide combinations across five widths, light/dark themes and Korean/English, including image loading, overflow, platform tabs, enlargement and keyboard focus. QA images go to the temporary directory `itda-landing-qa`; use `SCREENSHOT_DIR` to override it. `SITE_URL` can target the published site for the same checks.
+This checks 40 landing/guide combinations across five widths, light/dark themes and Korean/English, including image loading, overflow, platform tabs, enlargement and keyboard focus on the file-browser and troubleshooting shortcuts. QA images go to the temporary directory `itda-landing-qa`; use `SCREENSHOT_DIR` to override it. `SITE_URL` can target the published site for the same checks.
 
 Visually review desktop/mobile layouts and both file-browser platforms. Confirm that the product controls remain legible, whole-window views preserve context, device frames do not distort images and enlargement opens the matching platform. Bump an image URL's existing cache revision when replacing its content.
 
