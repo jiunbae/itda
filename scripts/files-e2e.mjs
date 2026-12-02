@@ -239,10 +239,20 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
   const setupCheck = async () => {
     await page.evaluate(() => go("settings"));
     await page.locator('[data-act="remote-setup"]').click();
+    // The modal focuses its first field asynchronously. Wait before editing so
+    // WebKit cannot move focus while Playwright is entering the SSH endpoint.
+    await page.waitForFunction(() =>
+      document.activeElement?.matches(".remote-setup [data-target]"));
     await setup.locator("[data-address]").fill("127.0.0.1");
     await setup.locator("[data-port]").fill(String(sshPort));
     await setup.locator("[data-account]").selectOption("files-fixture");
-    await setup.locator("[data-probe]").click();
+    const sent = await page.evaluate(() => window.trustPackets?.length ?? 0);
+    await setup.locator("[data-probe]").press("Space");
+    await page.waitForFunction(({ sent, sshPort }) =>
+      window.trustPackets?.slice(sent).some(packet =>
+        packet.cmd === "remote_setup_probe" &&
+        packet.address === "127.0.0.1" && packet.port === sshPort),
+      { sent, sshPort });
   };
   await setupCheck();
   await setupKey.waitFor();
