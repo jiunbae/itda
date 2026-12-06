@@ -27,7 +27,7 @@ try{
    const entry=(name,dir=false)=>({name,dir,size:100,modified:1780000000});
    // studio and build answer; slow never finishes connecting (used for cancel).
    const homes={studio:'/Users/alex',build:'/home/dev',fresh:'/fresh'};
-   const tree={'/Users/alex':[entry('Docs',true),entry('Alpha-A.txt')],'/Users/alex/Docs':[entry('Inside-A.txt')],'/Users/alex/uncached':[entry('nested',true)],'/Users/alex/uncached/nested':[entry('Nested.txt')],'/Users/alex/pending':[entry('Arrived.txt')],'/home/dev':[entry('Beta-B.txt')],'/fresh':[entry('Fresh.txt')],'/local':[entry('Local.txt')]};
+   const tree={'/Users/alex':[entry('Docs',true),entry('Alpha-A.txt')],'/Users/alex/Docs':[entry('Inside-A.txt')],'/Users/alex/uncached':[entry('nested',true)],'/Users/alex/uncached/nested':[entry('Nested.txt')],'/Users/alex/pending':[entry('Arrived.txt')],'/home/dev':[entry('Beta-B.txt')],'/home/dev/received':[entry('Received.txt')],'/fresh':[entry('Fresh.txt')],'/local':[entry('Local.txt')]};
    window.testPackets=[];
    window.ipc={postMessage:raw=>{const m=JSON.parse(raw);if(['files_clipboard','files_sort','files_drag_release'].includes(m.cmd)){testPackets.push(m);return;}if(m.cmd!=='files')return;testPackets.push(m);
     const result={...m,type:'files_result',ok:true};
@@ -35,6 +35,7 @@ try{
     if(m.op==='connect'){if(!homes[m.id])return;result.data={path:homes[m.id],entries:tree[homes[m.id]],local_path:'/local',local_entries:tree['/local'],rsync:true};}
     else if(m.op==='list')result.data={path:m.path,entries:window.sortTesting&&m.path==='/Users/alex' ? [entry('Folder2',true),{...entry('file10.txt'),size:20,modified:300},{...entry('Zebra.pdf'),size:5,modified:100},entry('Docs',true),{...entry('file2.txt'),size:20,modified:200}] : tree[m.path]||[]};
     else return;
+    if(m.op==='connect'&&window.holdNextConnect){window.holdNextConnect=false;window.heldConnect=result;return;}
     if(m.op==='list'&&window.holdListReplies){(window.heldListReplies||=[]).push(result);return;}
     setTimeout(()=>itda.recv(result),10);
    }};
@@ -503,6 +504,32 @@ try{
    }else assert(await row('Arrived.txt').isVisible(),'Cancelling left the previous device’s folder loading');
    assert((await packets()).filter(m=>m.op==='list'&&m.path===path).length===1,'The already finished folder had to be requested again');
   }
+  // A folder chosen for an abandoned device must not become the next device's path.
+  for(const [id,path] of [['slow','/slow/recent'],['share','/share/recent']]){
+   await p.evaluate(([id,path])=>ItdaFiles.launch(S.hosts.find(h=>h.id===id),false,path),[id,path]);
+   const setup=p.locator('.files-setup');
+   await setup.waitFor();
+   if(id==='share')await p.evaluate(()=>itda.recv(heldNativeReply));
+   else await setup.locator('[data-close]').click();
+   await layer.locator('[data-action="more"]').click();
+   await p.getByRole('menuitem',{name:'연결 설정…',exact:true}).click();
+   await setup.locator('[data-connect]').click();
+   await setup.waitFor({state:'detached'});
+   assert(!(await packets()).some(m=>m.op==='list'&&m.path===path),'Abandoned folder was sent through the next connection');
+   await row('Alpha-A.txt').waitFor();
+  }
+  // Retrying the same setup after a connection failure keeps its chosen folder.
+  await p.evaluate(()=>{
+   window.holdNextConnect=true;
+   ItdaFiles.launch(S.hosts.find(h=>h.id==='build'),false,'/home/dev/received');
+   itda.recv({...heldConnect,ok:false,error:'Fixture connection failed'});
+  });
+  const retry=p.locator('.files-setup');
+  assert(await retry.locator('.files-dialog-error').textContent()==='Fixture connection failed','Connection error did not leave the chosen folder ready for retry');
+  await retry.locator('[data-connect]').click();
+  await row('Received.txt').waitFor();
+  const received=(await packets()).filter(m=>m.op==='list'&&m.path==='/home/dev/received');
+  assert(received.length===1&&received[0].id==='build','Retry did not use the chosen folder on its own device');
   assert(!errors.length,errors.join('\n'));
   await c.close();
  }
