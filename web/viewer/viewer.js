@@ -642,7 +642,7 @@ $('#status').addEventListener('click', (e) => {
   if (!a) return;
   const h = S.host;
   if (a.dataset.a === 'retry') open(h);
-  else if (a.dataset.a === 'confirm-rdp-key' && S.rdpFingerprint) open(h, S.rdpFingerprint);
+  else if (a.dataset.a === 'confirm-rdp-key' && S.rdpFingerprint) open(h, { rdpKey: S.rdpFingerprint });
   else if (a.dataset.a === 'fix') {
     const acct = h.account && S.accounts.find((x) => x.id === h.account);
     if (acct) editAccount(acct, () => open(S.hosts.find((x) => x.id === h.id) || h));
@@ -680,8 +680,10 @@ function hpUndecodable(owner, e) {
   open(h);
 }
 
-function open(h, rdpKey = '') {
+function open(h, { rdpKey = '', recovering = false } = {}) {
   if (!h) return;
+  // A fresh browser attempt owns its recovery check and starts at the first retry delay.
+  if (!APP && !recovering) endRecovery();
   if (S.host?.id !== h.id) {
     S.fit = !h.opts?.actual;
     S.clip = '';
@@ -839,8 +841,8 @@ function lockedDrop(h, info) {
 
 // One owner for a dropped browser connection's recovery: at most one gateway check (a
 // cancellable request) and one timer at a time. The attempt count grows the wait (2, 4,
-// 8 … 30 s) across reconnects of the same screen; a successful connection, leaving the
-// screen or signing in again ends it.
+// 8 … 30 s) across automatic reconnects of the same screen. Opening a new attempt
+// manually, connecting successfully, leaving the screen or signing in again ends it.
 const rec = { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false };
 function endRecovery() {
   clearTimeout(rec.timer);
@@ -881,7 +883,7 @@ async function recoverStep() {
   if (rec.h !== h || S.gen !== gen || S.rfb) return;
   if (state === 401) { endRecovery(); return expired(); }
   // The computer answers again after it was away: reopen the screen now.
-  if (state === 200 && rec.away) { rec.away = false; return open(h); }
+  if (state === 200 && rec.away) { rec.away = false; return open(h, { recovering: true }); }
   rec.away = state !== 200;
   const wait = Math.min(2 ** n, 30);
   const [title, text] = state === 'offline' ? [T('viewer.recover.offline.title'), T('viewer.recover.offline.text')]
@@ -893,7 +895,7 @@ async function recoverStep() {
     rec.timer = 0;
     if (rec.h !== h || S.gen !== gen || S.rfb) return;
     if (document.hidden) { rec.paused = true; return; }
-    if (rec.away) recoverStep(); else open(h);
+    if (rec.away) recoverStep(); else open(h, { recovering: true });
   }, wait * 1000);
 }
 
