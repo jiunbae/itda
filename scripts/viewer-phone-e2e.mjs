@@ -371,9 +371,18 @@ try {
   await page.evaluate(() => { dispatchEvent(new Event("online")); dispatchEvent(new Event("online")); dispatchEvent(new Event("online")); });
   await page.waitForTimeout(300);
   assert(st.held.length - heldBefore === 1, `online events stacked checks: ${st.held.length - heldBefore}`);
+  // A manual retry owns a new connection even while the old gateway check is held.
+  // If its socket drops, it must run its own recovery check.
+  const isGatewayCheck = (request) => new URL(request.url()).pathname === "/api/me";
+  const [cancelled, fresh] = await Promise.all([
+    page.waitForEvent("requestfailed", { predicate: isGatewayCheck, timeout: 4000 }),
+    page.waitForRequest(isGatewayCheck, { timeout: 4000 }),
+    page.locator("#status [data-a=retry]").tap(),
+  ]);
+  assert(cancelled !== fresh, "manual retry did not replace the previous recovery request");
   st.holdMe = false;
-  for (const res of st.held.splice(0)) json(res, 200, { ok: true });
-  await page.waitForTimeout(300); // that check's answer handled: a wait is scheduled
+  for (const res of st.held.splice(0)) if (!res.destroyed) json(res, 200, { ok: true });
+  await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""));
   // Hidden: nothing more happens. Visible again: exactly one check.
   await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); document.dispatchEvent(new Event("visibilitychange")); });
   const [hiddenMe, hiddenWs] = [st.me, await page.evaluate(() => wsUrls.length)];
