@@ -158,7 +158,12 @@
     previewKey = "";
     renderPanes();
     // A tab switched during a list request must not wait for a now-stale response.
-    for (const side of ["local", "remote"]) if (!networkMode && (side !== "remote" || host.id !== NETWORK) && (panes[side].busy || side === active)) nav(side, panes[side].busy ? panes[side].history[panes[side].at] || panes[side].path : panes[side].path, false);
+    for (const side of ["local", "remote"]) {
+      if (networkMode || (side === "remote" && host.id === NETWORK)) continue;
+      const p = panes[side];
+      if (p.busy) nav(side, p.pendingPath, p.pendingHistory);
+      else if (side === active) nav(side, p.path, false);
+    }
   }
   function closeTab(id) {
     const focused = layer.querySelector(".files-tabs").contains(document.activeElement);
@@ -359,6 +364,7 @@
       seq: 0,
       busy: false,
       pendingPath: null,
+      pendingHistory: false,
     };
   }
   const call = (op, data = {}) => send("files", { id: host.id, window: pageToken, op, ...data });
@@ -1221,17 +1227,35 @@
       layer.querySelector(`[data-action="${a}"]`).disabled = thisPC() || (a === "rename" && !MAC ? p.selected.size !== 1 : !p.selected.size);
     if (thisPC()) for (const a of ["paste", "new", "mkdir"]) layer.querySelector(`[data-action="${a}"]`)?.setAttribute("disabled", "");
     if (!MAC) {
-      layer.querySelector('[data-action="back"]').disabled = p.at <= 0 && !returnPage;
-      layer.querySelector('[data-action="forward"]').disabled = p.at + 1 >= p.history.length;
+      const at = historyIndex(p);
+      layer.querySelector('[data-action="back"]').disabled = at <= 0 && !returnPage;
+      layer.querySelector('[data-action="forward"]').disabled = at + 1 >= p.history.length;
       layer.querySelector('[data-action="up"]').disabled = p.path === "" || (!driveRoot(active, p.path) && parent(p.path) === p.path);
       const details = layer.querySelector('[data-action="details"]');
       details.setAttribute("aria-pressed", String(previewOn && previewKind === "details"));
+    }
+  }
+  // Repeated Back/Forward can step past a history entry that is still loading.
+  const historyIndex = (p) => Number.isInteger(p.pendingHistory) ? p.pendingHistory : p.at;
+  // A new visit appends a path; Back and Forward select an existing index.
+  function commitHistory(p, path, history) {
+    if (history === true) {
+      p.history.splice(p.at + 1, p.history.length, path);
+      p.at = p.history.length - 1;
+    } else if (Number.isInteger(history)) {
+      p.at = history;
     }
   }
   function nav(side, path, history = true) {
     const p = panes[side];
     folderCache.set(cacheKey(side, p.path), p.entries);
     p.seq = ++sequence;
+    if (history === true) {
+      p.start = 0;
+      p.scroll = 0;
+      p.focus = -1;
+      p.selected.clear();
+    }
     // A folder seen before shows at once from its last listing; the fresh one replaces it
     // when it arrives. Only an unseen folder shows "reading".
     const seen = folderCache.get(cacheKey(side, path));
@@ -1240,21 +1264,14 @@
       p.entries = seen;
       p.busy = false;
       p.pendingPath = null;
+      p.pendingHistory = false;
+      commitHistory(p, path, history);
       p.start = Math.min(p.start || 0, Math.max(0, seen.length - 160));
     } else {
+      // Keep the current path and history until a new listing succeeds.
       p.busy = true;
       p.pendingPath = path;
-    }
-    if (history) {
-      p.start = 0;
-      p.scroll = 0;
-      p.focus = -1;
-      p.selected.clear();
-    }
-    if (history) {
-      p.history.splice(p.at + 1);
-      p.history.push(path);
-      p.at = p.history.length - 1;
+      p.pendingHistory = history;
     }
     renderPanes();
     call("list", { side, path, seq: p.seq });
@@ -1562,13 +1579,17 @@
       }
       case "refresh":
         return nav(active, p.path, false);
-      case "back":
-        if (p.at <= 0 && returnPage) { const page = returnPage; returnPage = null; return network(page); }
-        if (p.at > 0) nav(active, p.history[--p.at], false);
+      case "back": {
+        const at = historyIndex(p);
+        if (at <= 0 && returnPage) { const page = returnPage; returnPage = null; return network(page); }
+        if (at > 0) nav(active, p.history[at - 1], at - 1);
         return;
-      case "forward":
-        if (p.at + 1 < p.history.length) nav(active, p.history[++p.at], false);
+      }
+      case "forward": {
+        const at = historyIndex(p);
+        if (at + 1 < p.history.length) nav(active, p.history[at + 1], at + 1);
         return;
+      }
       case "up":
         return nav(active, up(active, p.path));
       case "hidden":
@@ -2456,6 +2477,7 @@
         if (m.seq !== p.seq) return true;
         p.busy = false;
         p.pendingPath = null;
+        p.pendingHistory = false;
         renderPanes();
       }
       fail(m.error || T("files.failed"));
@@ -2494,6 +2516,7 @@
         if (m.side === "remote") rememberFolder();
         return true;
       }
+      commitHistory(p, m.data.path, p.pendingHistory);
       p.path = m.data.path;
       p.entries = m.data.entries;
       folderCache.set(cacheKey(m.side, p.path), p.entries);
@@ -2506,6 +2529,7 @@
       );
       p.busy = false;
       p.pendingPath = null;
+      p.pendingHistory = false;
       renderPanes();
       return true;
     }
