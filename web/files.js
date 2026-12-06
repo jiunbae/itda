@@ -199,15 +199,19 @@
     return `<div class="files-columns">${paths.map((path, n) => {
       const loading = p.busy && path === target;
       const current = path === p.path && !p.busy, k = cacheKey(side, path);
-      const entries = loading ? null : current ? visible(side) : folderCache.get(k);
+      const cached = loading || current ? undefined : folderCache.get(k);
+      const entries = current ? visible(side) : Array.isArray(cached) ? cached : null;
       const shown = entries && (current ? entries : orderedColumn(entries));
-      if (!loading && !entries && ![...columnRequests.values()].some(r => r.key === k)) {
+      if (!loading && !current && cached === undefined && ![...columnRequests.values()].includes(k)) {
         const seq = ++sequence;
-        columnRequests.set(seq, { key: k, side });
+        columnRequests.set(seq, k);
         call("list", { side, path, seq });
       }
       const next = paths[n + 1];
-      return `<section class="files-column" data-column="${esc(path)}" role="${current ? "listbox" : "group"}" aria-label="${esc(path)}" ${current ? 'aria-multiselectable="true"' : ""}><header>${esc(path.split(/[\\/]/).filter(Boolean).pop() || "/")}</header>${shown?.length ? shown.map((e, i) => current ? `<div role="option" aria-selected="${p.selected.has(e.name)}" class="files-item ${p.selected.has(e.name) ? "selected" : ""}" data-index="${i}">${icon(e.dir,e.name)}<span>${esc(e.name)}</span>${e.dir ? "<b>›</b>" : ""}</div>` : `<button class="files-column-entry ${child(path,e.name) === next ? "on" : ""}" data-column-folder="${esc(e.dir ? child(path,e.name) : path)}">${icon(e.dir,e.name)}<span>${esc(e.name)}</span>${e.dir ? "<b>›</b>" : ""}</button>`).join("") : `<p class="files-note">${loading || !entries ? T("files.reading") : T("files.empty")}</p>`}</section>`;
+      const note = cached && !entries
+        ? `<p class="files-note" role="status">${esc(cached.error || T("files.failed"))}</p><button class="files-column-entry" data-column-retry="${esc(path)}">${T("error.btn.retry")}</button>`
+        : `<p class="files-note">${entries ? T("files.empty") : T("files.reading")}</p>`;
+      return `<section class="files-column" data-column="${esc(path)}" role="${current ? "listbox" : "group"}" aria-label="${esc(path)}" ${current ? 'aria-multiselectable="true"' : ""}><header>${esc(path.split(/[\\/]/).filter(Boolean).pop() || "/")}</header>${shown?.length ? shown.map((e, i) => current ? `<div role="option" aria-selected="${p.selected.has(e.name)}" class="files-item ${p.selected.has(e.name) ? "selected" : ""}" data-index="${i}">${icon(e.dir,e.name)}<span>${esc(e.name)}</span>${e.dir ? "<b>›</b>" : ""}</div>` : `<button class="files-column-entry ${child(path,e.name) === next ? "on" : ""}" data-column-folder="${esc(e.dir ? child(path,e.name) : path)}">${icon(e.dir,e.name)}<span>${esc(e.name)}</span>${e.dir ? "<b>›</b>" : ""}</button>`).join("") : note}</section>`;
     }).join("")}</div>`;
   }
   function previewTarget() {
@@ -1146,9 +1150,12 @@
     const p = panes[side];
     return `<div class="files-path"><strong>${side === "local" ? here() : esc(label(host))}</strong><nav class="files-breadcrumbs" aria-label="${T("files.folderPath")}">${crumbs(p.path, side)}</nav><input aria-label="${T("files.folderPath.input")}" value="${esc(p.path)}" data-path="${side}"></div>`;
   }
-  function renderPanes() {
+  function renderPanes({ keepColumnScroll = false } = {}) {
     if (!layer) return;
     const focusedSide = document.activeElement?.closest(".files-list")?.closest("[data-pane]")?.dataset.pane;
+    const columnScroll = keepColumnScroll
+      ? [...layer.querySelectorAll(".files-columns")].map(el => el.scrollLeft)
+      : [];
     refreshNetwork();
     tabBar();
     if (networkMode) return;
@@ -1199,7 +1206,7 @@
     if (focusedSide) layer.querySelector(`[data-pane="${focusedSide}"] .files-list`)?.focus({ preventScroll: true });
     layer.classList.toggle("has-preview", previewOn || view === "gallery");
     layer.classList.toggle("gallery-view", view === "gallery");
-    layer.querySelectorAll(".files-columns").forEach(el => { el.scrollLeft = el.scrollWidth; });
+    layer.querySelectorAll(".files-columns").forEach((el, i) => { el.scrollLeft = columnScroll[i] ?? el.scrollWidth; });
     status();
     updatePreview();
   }
@@ -1246,9 +1253,13 @@
       p.at = history;
     }
   }
+  function cacheFolder(key, listing) {
+    folderCache.set(key, listing);
+    if (folderCache.size > 64) folderCache.delete(folderCache.keys().next().value);
+  }
   function nav(side, path, history = true) {
     const p = panes[side];
-    folderCache.set(cacheKey(side, p.path), p.entries);
+    cacheFolder(cacheKey(side, p.path), p.entries);
     p.seq = ++sequence;
     if (history === true) {
       p.start = 0;
@@ -1259,7 +1270,7 @@
     // A folder seen before shows at once from its last listing; the fresh one replaces it
     // when it arrives. Only an unseen folder shows "reading".
     const seen = folderCache.get(cacheKey(side, path));
-    if (seen && path) {
+    if (Array.isArray(seen) && path) {
       p.path = path;
       p.entries = seen;
       p.busy = false;
@@ -1352,6 +1363,13 @@
     }
     const tab = e.target.closest("[data-tab]");
     if (tab) return switchTab(Number(tab.dataset.tab));
+    const retryColumn = e.target.closest("[data-column-retry]");
+    if (retryColumn) {
+      const side = retryColumn.closest("[data-pane]").dataset.pane;
+      folderCache.delete(cacheKey(side, retryColumn.dataset.columnRetry));
+      renderPanes({ keepColumnScroll: true });
+      return;
+    }
     const column = e.target.closest("[data-column-folder]");
     if (column) return nav(column.closest("[data-pane]").dataset.pane, column.dataset.columnFolder);
     const device = e.target.closest("[data-device]");
@@ -2462,9 +2480,10 @@
       return true;
     }
     if (m.op === "list" && columnRequests.has(m.seq)) {
-      const request = columnRequests.get(m.seq); columnRequests.delete(m.seq);
-      folderCache.set(request.key, m.ok ? m.data.entries : []);
-      if (view === "columns") renderPanes();
+      const key = columnRequests.get(m.seq); columnRequests.delete(m.seq);
+      // Navigation may have already supplied a newer listing for this column.
+      if (!folderCache.has(key)) cacheFolder(key, m.ok ? m.data.entries : { error: m.error });
+      if (view === "columns") renderPanes({ keepColumnScroll: true });
       return true;
     }
     if (m.op === "connect" && m.seq != null && setup?.connectSeq != null) {
@@ -2519,8 +2538,7 @@
       commitHistory(p, m.data.path, p.pendingHistory);
       p.path = m.data.path;
       p.entries = m.data.entries;
-      folderCache.set(cacheKey(m.side, p.path), p.entries);
-      if (folderCache.size > 64) folderCache.delete(folderCache.keys().next().value);
+      cacheFolder(cacheKey(m.side, p.path), p.entries);
       if (m.side === "remote") rememberFolder();
       p.start = Math.min(p.start || 0, Math.max(0, p.entries.length - 160));
       p.scroll = Math.min(

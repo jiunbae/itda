@@ -35,7 +35,7 @@ try{
     const result={...m,type:'files_result',ok:true};
     if(m.op==='connect')result.data={path:home,entries:tree[home],local_path:home,local_entries:tree[home],rsync:true};
     else if(m.op==='list'){
-      if(m.path===home+'/Denied'){result.ok=false;result.error='Fixture folder unavailable';}
+      if(m.path===home+'/Denied'||m.path===window.deniedColumnPath){result.ok=false;result.error='Fixture folder unavailable';}
       else result.data={path:m.path,entries:tree[m.path]||[]};
     }
     else if(m.op==='preview')result.data={mime:'text/plain',text:'Preview fixture'};
@@ -171,6 +171,37 @@ try{
   }else{
    assert(!await layer.locator('.files-explorer-address').count(),'Mac layout was replaced');
    await layer.locator('[data-mode="columns"]').click();assert(await layer.locator('.files-columns').count()===1,'Mac columns regressed');
+   await p.evaluate(()=>{window.deniedColumnPath='/Users/alex/Documents';});
+   await p.keyboard.press('Meta+Shift+g');
+   const goto=p.getByRole('dialog',{name:'폴더로 이동',exact:true});
+   await goto.getByLabel('폴더 경로',{exact:true}).fill('/Users/alex/Documents/Nested');
+   await goto.getByRole('button',{name:'이동',exact:true}).click();
+   const ancestor=layer.locator('[data-column="/Users/alex/Documents"]');
+   const nested=layer.locator('[data-column="/Users/alex/Documents/Nested"]');
+   await p.waitForFunction(()=>testPackets.some(m=>m.op==='list'&&m.path==='/Users/alex/Documents'));
+   await nested.getByText('표시할 항목이 없습니다').waitFor();
+   assert((await ancestor.textContent()).includes('Fixture folder unavailable'),'An unreadable ancestor was shown as an empty folder');
+   assert(!await ancestor.getByText('표시할 항목이 없습니다').count(),'Ancestor error and an empty listing were conflated');
+   const readAncestor=()=>p.evaluate(()=>testPackets.filter(m=>m.op==='list'&&m.path==='/Users/alex/Documents').length);
+   const beforeRetry=await readAncestor();
+   await layer.locator('[data-mode="list"]').click();
+   await layer.locator('[data-mode="columns"]').click();
+   assert(await readAncestor()===beforeRetry,'Repainting a failed column retried without user action');
+   await p.evaluate(()=>{window.deniedColumnPath=null;});
+   await p.setViewportSize({width:600,height:800});
+   const columns=layer.locator('.files-columns');
+   assert(await columns.evaluate(e=>e.scrollWidth>e.clientWidth),'Columns fixture cannot scroll horizontally');
+   await columns.evaluate(e=>{e.scrollLeft=0;});
+   await ancestor.getByRole('button',{name:'다시 시도',exact:true}).evaluate(e=>e.focus({preventScroll:true}));
+   await p.keyboard.press('Enter');
+   await ancestor.getByRole('button',{name:'Alpha.txt'}).waitFor();
+   assert(await readAncestor()===beforeRetry+1,'Column retry did not request exactly one listing');
+   assert(await nested.getByText('표시할 항목이 없습니다').isVisible(),'Retry navigated away from the open folder');
+   assert(await columns.evaluate(e=>e.scrollLeft)===0,'Column retry scrolled away from the result');
+   await p.setViewportSize({width:1200,height:800});
+   await p.keyboard.press('Meta+Shift+g');
+   await goto.getByLabel('폴더 경로',{exact:true}).fill('/Users/alex');
+   await goto.getByRole('button',{name:'이동',exact:true}).click();
    await layer.locator('[data-mode="list"]').click();await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).click();await p.keyboard.press('Meta+c');assert(!await layer.locator('[data-action="paste"]').isDisabled(),'Mac copy regressed');
    for(const mode of ['grid','list','columns','gallery']) {await layer.locator(`[data-mode="${mode}"]`).click();await auditFiles(p);}
    await layer.locator('.files-list').focus();await p.keyboard.press('Space');await p.keyboard.press('Escape');
