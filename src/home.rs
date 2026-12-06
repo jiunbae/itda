@@ -2348,7 +2348,34 @@ fn learn_lan(hosts: &mut [store::Host], peers: &[crate::tailscale::Peer]) -> boo
     changed
 }
 
-/// Every 20 s (or on demand): is each Mac's Screen Sharing port answering?
+fn probe_device(h: &Host) -> bool {
+    if h.is_files() {
+        return crate::files::ssh_answers(h);
+    }
+    if h.answers_at(&h.host) {
+        return true;
+    }
+    // Count a LAN address only when a connection would try it.
+    h.lan_fallback() && { let lan = h.at_lan(); lan.answers_at(&lan.host) }
+}
+
+#[cfg(test)]
+#[test]
+fn files_only_probe_follows_the_sftp_endpoint() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut host = Host { host: format!("127.0.0.2:{port}"), kind: "files".into(), ..Host::default() };
+    assert!(!probe_device(&host));
+    host.lan = "127.0.0.1".into();
+    assert!(probe_device(&host), "SFTP's LAN alternate is reachable");
+    host.files.host = "127.0.0.2".into();
+    assert!(!probe_device(&host), "a separate file endpoint doesn't try the device's LAN address");
+    host.lan.clear();
+    host.files.host = "127.0.0.1".into();
+    assert!(probe_device(&host), "the separate SFTP endpoint is reachable");
+}
+
+/// Refresh the saved devices' reachability on the network.
 fn start_probes() {
     std::thread::spawn(|| loop {
         // hosts.json is small and only written by the UI thread (atomically): just read it.
@@ -2357,16 +2384,7 @@ fn start_probes() {
         let results: HashMap<String, bool> = std::thread::scope(|sc| {
             let hs: Vec<_> = hosts
                 .iter()
-                .map(|h| {
-                    sc.spawn(move || {
-                        if h.answers_at(&h.host) {
-                            return (h.id.clone(), true);
-                        }
-                        // (Counted only where a connection would really go there.)
-                        let lan = h.lan_fallback() && { let a = h.at_lan(); a.answers_at(&a.host) };
-                        (h.id.clone(), lan)
-                    })
-                })
+                .map(|h| sc.spawn(move || (h.id.clone(), probe_device(h))))
                 .collect();
             hs.into_iter().filter_map(|h| h.join().ok()).collect()
         });
