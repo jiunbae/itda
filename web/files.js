@@ -18,7 +18,7 @@
   // Windows keeps this gesture until its native terminal event, even after the
   // DOM drag is cleared at the edge. A quick Escape must survive queued IPC.
   let nativeGesturePending = null, nativeSequence = 0;
-  let pendingFolder = null, tabSwitch = null, pendingDeviceDrop = null;
+  let tabSwitch = null, pendingDeviceDrop = null;
   let localRsyncAvailable = false;
   let searchTimer;
   let host,
@@ -752,7 +752,7 @@
   // `password`: the device's own, typed in its editor but not saved. It goes with this first
   // automatic connection only, and only when the files sign in as the device does (the app
   // checks that again); a failed attempt or a separate file login asks for one in the form.
-  function open(h, reuse = false, password = "") {
+  function open(h, reuse = false, password = "", folder = null) {
     if (!h) return;
     if (host && host.id !== h.id) {
       if (layer) {
@@ -767,7 +767,7 @@
       }
     }
     useHost(h);
-    showSetup();
+    showSetup(folder);
     const f = h.files || {};
     if (reuse && (h.login_user || f.user || f.account || f.share || f.method === "smb")) {
       setupStarted = true;
@@ -784,13 +784,14 @@
     dialog?.sshPrompt?.abort();
     dialog?.remove();
   }
-  function showSetup(error = "") {
+  function showSetup(folder = null) {
     const returnFocus = document.activeElement;
     closeSetup();
     setupStarted = false;
     const f = host.files || {};
     const account = f.account || "";
     setup = document.createElement("div");
+    setup.initialFolder = folder;
     setup.className = "files-prompt";
     setup.style.cssText =
       "position:fixed;inset:0;z-index:3700;background:#0004;display:flex;align-items:center;justify-content:center";
@@ -803,7 +804,7 @@
       <div class="field files-custom" style="margin-top:12px"><label>${T("files.setup.user")}</label><input class="input" name="user" value="${esc(f.user || "")}" autocomplete="username"></div>
       <details class="files-password"><summary>${T("files.setup.password")}</summary><div class="field"><label>${T("files.setup.passwordLabel")}</label><input class="input" name="password" type="password" autocomplete="current-password" placeholder="${T("files.setup.passwordPh")}"></div><label class="check"><input name="save_password" type="checkbox" checked>${MAC ? T("files.setup.savePassword.mac") : T("files.setup.savePassword.win")}</label></details>
       <details class="files-advanced"><summary>${T("files.connectionSettings")}</summary><div class="field"><label>${T("files.setup.method")}</label><select class="input" name="method"><option value="auto">${T("files.setup.auto")}</option><option value="sftp">SSH / SFTP</option><option value="smb">${T("files.setup.smb", { app: nativeName() })}</option></select></div><div class="row"><div class="field" style="flex:1"><label>${T("files.setup.host")}</label><input class="input" name="host" value="${esc(address)}"></div><div class="field" style="width:90px"><label>${T("share.port")}</label><input class="input" name="port" type="number" min="1" max="65535" value="${shownPort}"></div></div><div class="field"><label>${T("files.setup.path")}</label><input class="input" name="path" value="${esc(f.path || "")}" placeholder="${T("files.setup.pathPh")}"></div><div class="field"><label>${T("files.setup.share")}</label><input class="input" name="share" value="${esc(f.share || "")}" placeholder="${T("files.setup.sharePh")}"></div><p class="hint">${T("files.setup.autoHint", { app: nativeName() })}</p><p class="hint">${T("files.setup.smbRetry", { app: nativeName() })}</p></details>
-      <p class="hint">${T("files.setup.hint")}</p><div class="files-dialog-error" role="alert">${esc(error)}</div></div><div class="foot"><button type="button" class="btn" data-close>${T("common.cancel")}</button><button type="submit" class="btn primary" data-connect>${T("files.openFiles")}</button></div></form>`;
+      <p class="hint">${T("files.setup.hint")}</p><div class="files-dialog-error" role="alert"></div></div><div class="foot"><button type="button" class="btn" data-close>${T("common.cancel")}</button><button type="submit" class="btn primary" data-connect>${T("files.openFiles")}</button></div></form>`;
     document.body.append(setup);
     const form = setup.querySelector("form");
     form.querySelectorAll("summary").forEach(el => { el.tabIndex = 0; });
@@ -912,8 +913,7 @@
     booted = true;
     document.body.classList.add("file-window");
     document.title = T("files.windowTitle", { name: label(h) });
-    pendingFolder = window.ITDA_FILE_PATH || null;
-    open(h, true);
+    open(h, true, "", window.ITDA_FILE_PATH || null);
   }
   function launch(h, newWindow = false, path = null, password = "") {
     if (!h) return;
@@ -921,8 +921,7 @@
     if (host?.id === h.id && layer) {
       active = "remote"; networkMode = false; if (path) nav("remote", path); else renderPanes(); return;
     }
-    pendingFolder = path;
-    open(h, true, password);
+    open(h, true, password, path);
   }
   function restorePreviousDevice() {
     const { previous, remoteListing } = tabSwitch;
@@ -933,7 +932,7 @@
     layer.querySelector(networkMode ? "[data-search]" : ".files-list")?.focus({ preventScroll: true });
   }
   // A connection opened inside an existing window fills the current tab only.
-  function adopt(data) {
+  function adopt(data, folder) {
     const previous = tabSwitch?.previous;
     tabSwitch = null;
     closeSetup();
@@ -950,7 +949,7 @@
     rememberFolder();
     renderPanes();
     renderJobs();
-    if (pendingFolder) { const path = pendingFolder; pendingFolder = null; nav("remote", path); }
+    if (folder) nav("remote", folder);
     layer.querySelector(".files-list")?.focus({ preventScroll: true });
     if (pendingDeviceDrop?.id === host.id) {
       const { drag: d, move } = pendingDeviceDrop;
@@ -958,7 +957,7 @@
       transfer(d.side, d.path, d.names, "remote", panes.remote.path, move, host.id, d.side === "remote" ? { id: d.host } : null);
     }
   }
-  function workspace(data) {
+  function workspace(data, folder) {
     if (fileWindow()) send("files_window_context", { window: fileWindow(), id: host.id, page: pageToken });
     networkMode = host.id === NETWORK;
     closeSetup();
@@ -1088,7 +1087,7 @@
     renderJobs();
     // No device yet: this computer's own folders still need their home.
     if (host.id === NETWORK) call("local_home");
-    if (pendingFolder) { const path = pendingFolder; pendingFolder = null; nav("remote", path); }
+    if (folder) nav("remote", folder);
     layer.querySelector(networkMode ? "[data-search]" : ".files-list")?.focus({ preventScroll: true });
   }
   function visible(side) {
@@ -2599,7 +2598,7 @@
     }
     if (m.op === "connect") {
       localRsyncAvailable = m.data.rsync === true;
-      (layer ? adopt : workspace)(m.data);
+      (layer ? adopt : workspace)(m.data, setup.initialFolder);
       return true;
     }
     if (m.op === "native") {
