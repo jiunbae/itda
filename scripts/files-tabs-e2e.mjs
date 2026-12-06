@@ -530,6 +530,31 @@ try{
   await row('Received.txt').waitFor();
   const received=(await packets()).filter(m=>m.op==='list'&&m.path==='/home/dev/received');
   assert(received.length===1&&received[0].id==='build','Retry did not use the chosen folder on its own device');
+  // OS drag/paste messages can arrive even though the setup overlay blocks DOM input.
+  await layer.locator('[data-device="slow"]').first().click();
+  await p.locator('.files-setup').waitFor();
+  const sendNativeInput=blocked=>p.evaluate(blocked=>{
+   const windowId=window.ITDA_FILE_WINDOW||window.ITDA_FILE_HOST||null;
+   const paths=['/local/Native-input.txt'];
+   if(blocked){
+    const origin={id:'studio',window:'source-window',side:'remote',path:'/Users/alex',names:['Alpha-A.txt'],drag:'drop-during-setup'};
+    itda.recv({type:'files_drop',window:windowId,origin,position:[600,400]});
+    itda.recv({type:'files_drop',window:windowId,paths,position:[600,400]});
+   }
+   itda.recv({type:'files_native_paste',window:ItdaFiles.windowToken,id:blocked?'slow':'build',side:'remote',path:'/home/dev/received',paths});
+  },blocked);
+  const copiesBefore=(await packets()).filter(m=>m.op==='transfer').length;
+  await sendNativeInput(true);
+  assert(!await p.locator('.files-prompt [data-choice="ok"]').count(),'OS input opened a transfer over the connection dialog');
+  assert(await p.locator('#toasts .toast').filter({hasText:'파일 연결을 마치거나 취소한 뒤 다시 시도해 주세요'}).count()>0,'Blocked OS input had no recovery message');
+  assert((await packets()).filter(m=>m.cmd==='files_drag_release'&&m.drag==='drop-during-setup').length===1,'Blocked native drag was not released');
+  await p.locator('.files-setup [data-close]').click();
+  await row('Received.txt').waitFor();
+  await sendNativeInput(false);
+  const copy=p.getByRole('dialog',{name:'파일 복사',exact:true});
+  assert((await copy.textContent()).includes('Build Server: /home/dev/received'),'Paste did not return to the restored destination');
+  await copy.locator('[data-choice="cancel"]').click();
+  assert((await packets()).filter(m=>m.op==='transfer').length===copiesBefore,'OS input started an unconfirmed transfer');
   assert(!errors.length,errors.join('\n'));
   await c.close();
  }

@@ -1417,6 +1417,7 @@ I18N.add('en', {
   'files.native.filesRequested': 'Asked {app} to open the file connection',
   'files.drop.openFirst': 'First open a file window for the device to transfer to',
   'files.drop.needSftp': 'For transfers between devices, connect with SSH / SFTP and try again',
+  'files.transfer.finishConnection': 'Finish or cancel the file connection before trying again',
   'files.failed': 'The file operation failed',
   'files.readOnlyCopy': 'Opened a read-only copy. The remote file won’t change',
   // Remote setup (web/remote-setup.js).
