@@ -334,8 +334,38 @@ try{
   await layer.locator('[data-tab]').nth(0).click();await row('Inside-A.txt').waitFor();
   // Cancel while another device is connecting: the tab returns to its device.
   await layer.locator('.files-list').focus();await p.keyboard.press(`${mod}+t`);
-  await layer.locator('[data-device="slow"]').first().click();
-  await p.locator('.files-setup [data-close]').click();
+  const previewClock=new Date('2026-01-01T00:00:00Z');
+  await p.clock.install({time:previewClock});
+  await p.clock.pauseAt(new Date(previewClock.getTime()+1000));
+  const beforeSwitch=(await packets()).filter(x=>x.op==='preview').length;
+  await p.evaluate(platform=>{
+   const layer=document.querySelector('.files-layer');
+   [...layer.querySelectorAll('[data-index]')].find(e=>e.textContent.includes('Inside-A.txt')).click();
+   if(platform==='mac')layer.querySelector('[data-action="preview"]').click();
+   else layer.querySelector('.files-list').dispatchEvent(new KeyboardEvent('keydown',{key:'p',code:'KeyP',altKey:true,bubbles:true}));
+   if(!layer.querySelector('.files-preview-content small'))throw Error('Preview was not scheduled');
+   layer.querySelector('[data-device="slow"]').click();
+  },platform);
+  assert(await p.locator('.files-setup').isVisible(),'Target connection is no longer pending');
+  await p.clock.runFor(250);
+  assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A pending preview was sent after the device changed');
+  await p.evaluate(()=>{
+   const sort=JSON.parse(localStorage.getItem('itda.file.sort')||'{"key":"name","desc":false}');
+   itda.recv({type:'files_sort',sort:{...sort,desc:!sort.desc}});
+   itda.recv({type:'files_sort',sort});
+  });
+  await p.clock.runFor(250);
+  assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A repaint during connection requested the previous device’s file');
+  await p.evaluate(()=>document.querySelector('.files-setup [data-close]').click());
+  assert(await row('Inside-A.txt').isVisible(),'Cancelling lost the previous folder');
+  await p.evaluate(()=>{
+   const layer=document.querySelector('.files-layer');
+   if(!layer.querySelector('.files-preview-content small'))throw Error('Returning to the device did not reschedule its preview');
+   layer.querySelector('[data-action="close-preview"]').click();
+  });
+  await p.clock.runFor(250);
+  assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'Closing the preview still sent its queued request');
+  await p.clock.resume();
   await p.locator('.files-setup').waitFor({state:'detached'});
   assert(await layer.locator('[data-tab]').count()===3,'Cancelling closed a tab');
   await row('Inside-A.txt').waitFor();

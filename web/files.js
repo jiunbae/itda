@@ -177,9 +177,8 @@
   }
   // Point the window at the device of the current tab; the other tabs keep their connections.
   function useHost(h) {
-    send("files_preview_release", {page:pageToken});
+    cancelPreview();
     host = h;
-    previewKey = "";
     document.title = T("files.windowTitle", { name: label(h) });
     if (fileWindow()) send("files_window_context", { window: fileWindow(), id: h.id, page: pageToken });
     if (!layer) return;
@@ -218,22 +217,29 @@
     const p = panes[active];
     return visible(active).find(e => p.selected.has(e.name));
   }
+  function cancelPreview() {
+    const hadPreview = previewKey || previewTimer !== undefined;
+    clearTimeout(previewTimer);
+    previewTimer = undefined;
+    previewKey = "";
+    previewSeq = ++sequence;
+    if (hadPreview) send("files_preview_release", {page:pageToken});
+  }
   function updatePreview() {
-    if (!layer) return;
+    // The connection dialog has the new host before the panes adopt its folders.
+    if (!layer || tabSwitch) return;
     const el = layer.querySelector(".files-preview"), entry = previewTarget();
     const wasHidden = el.hidden, hadFocus = el.contains(document.activeElement);
     const focusOverlay = () => { if (hadFocus || (wasHidden && !MAC && matchMedia("(max-width:600px)").matches)) el.querySelector('[data-action="close-preview"]')?.focus(); };
     const show = previewOn || view === "gallery" || previewModal;
     el.hidden = !show;
     el.classList.toggle("quick-look", previewModal);
-    if (!show) { if (previewKey) send("files_preview_release", {page:pageToken}); clearTimeout(previewTimer); previewKey = ""; ++previewSeq; return; }
+    if (!show) { cancelPreview(); return; }
     const details = !MAC && previewKind === "details" && view !== "gallery" && !previewModal;
     const identity = `${currentTab}:${active}:${panes[active].path}:${entry?.name || ""}:${entry?.size || 0}:${entry?.modified || 0}:${details}`;
     if (previewKey === identity) return;
-    send("files_preview_release", {page:pageToken});
+    cancelPreview();
     previewKey = identity;
-    clearTimeout(previewTimer);
-    previewSeq = ++sequence;
     zoom = null;
     if (details) {
       el.innerHTML = `<header><strong>${T("files.details")}</strong><span class="spacer"></span><button class="btn sm" data-action="close-preview" aria-label="${T("files.details.close")}">×</button></header><div class="files-details">${entry ? `${icon(entry.dir, entry.name)}<h3>${esc(entry.name)}</h3><dl><dt>${T("files.col.kind.win")}</dt><dd>${esc(kind(entry))}</dd><dt>${T("files.details.location")}</dt><dd>${esc(panes[active].path)}</dd>${entry.dir ? "" : `<dt>${T("files.col.size")}</dt><dd>${bytes(entry.size)}</dd>`}<dt>${T("files.col.modified")}</dt><dd>${entry.modified ? esc(new Date(entry.modified * 1000).toLocaleString(I18N.locale)) : "—"}</dd></dl>` : `<p>${T("files.details.empty")}</p>`}</div>`;
@@ -243,11 +249,13 @@
     el.innerHTML = `<header><strong>${T("files.preview")}</strong><span class="spacer"></span><button class="btn sm subtle files-zoom" data-action="zoom-fit" title="${T("files.preview.zoomHint", { mod: MAC ? "⌘" : "Ctrl+" })}" hidden></button><button class="btn sm" data-action="close-preview" aria-label="${T("files.preview.close")}">×</button></header><div class="files-preview-content">${entry ? icon(entry.dir,entry.name) : ""}<p>${entry ? esc(entry.name) : T("files.preview.empty")}</p></div>${entry ? `<footer>${esc(kind(entry))} · ${entry.dir ? T("files.kind.folder") : bytes(entry.size)}</footer>` : ""}`;
     focusOverlay();
     if (!entry || entry.dir || entry.link) return;
-    const seq = previewSeq, side = active, path = child(panes[active].path, entry.name);
+    const seq = previewSeq, id = host.id, side = active, path = child(panes[active].path, entry.name);
     el.querySelector(".files-preview-content").insertAdjacentHTML("beforeend", `<small>${T("files.preview.loading")}</small>`);
     // Each selection asks at once (after a short pause): the app stops a preview of this
     // device that is still downloading, so moving on never waits for the last one to finish.
-    previewTimer = setTimeout(() => call("preview", { side, path, seq }), 180);
+    previewTimer = setTimeout(() => {
+      if (seq === previewSeq && host?.id === id && layer && !networkMode && !tabSwitch) call("preview", { side, path, seq });
+    }, 180);
   }
   function previewResult(m) {
     const release = () => { if (m.data?.url) send("files_preview_release", {page:pageToken,url:m.data.url}); };
@@ -569,8 +577,8 @@
     </div>`;
   }
   function renderNetwork() {
-    send("files_preview_release", {page:pageToken});
-    previewModal = false; previewKey = ""; ++previewSeq;
+    cancelPreview();
+    previewModal = false;
     layer.querySelector(".files-preview").hidden = true;
     layer.classList.remove("has-preview", "gallery-view");
     const { html, devices, found, peers } = networkData();
@@ -1538,6 +1546,8 @@
     switch (action) {
       case "close":
         pendingDeviceDrop = null;
+        cancelPreview();
+        previewModal = false;
         if (window.ITDA_FILE_HOST) {
           send("files_window", { id: host.id, window: fileWindow(), close: true });
           return;
