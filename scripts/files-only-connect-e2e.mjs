@@ -203,6 +203,34 @@ try{
     assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
   }
 
+  // Late replies must not change an idle form or complete a later connection to the same host.
+  {
+    const p=await page([nas]);
+    await p.evaluate(()=>{window.holdConnect=true;ItdaFiles.launch(hostById('nas'));});
+    const setup=p.locator('.files-prompt .files-setup');
+    await setup.locator('[data-close]').click();
+    await p.evaluate(()=>{
+      window.abandonedConnect=heldConnect;
+      ItdaFiles.open(hostById('nas'));
+      itda.recv({...abandonedConnect,ok:false,error:'Abandoned connection failed'});
+      itda.recv(abandonedConnect);
+    });
+    assert(await setup.isVisible(),'An abandoned SFTP reply closed a new, unsubmitted form');
+    assert(await setup.locator('.files-dialog-error').textContent()==='','An abandoned reply set a new form error');
+    await setup.locator('[data-connect]').click();
+    await p.evaluate(()=>{
+      if(heldConnect.seq===abandonedConnect.seq)throw Error('Expected a new connection sequence');
+      itda.recv({...abandonedConnect,op:'native'});
+      const {seq,...unsequenced}=heldConnect;
+      itda.recv(unsequenced);
+    });
+    assert(await setup.locator('[data-connect]').isDisabled(),'An abandoned SMB reply or an unsequenced result ended the current connection');
+    await p.evaluate(()=>itda.recv(heldConnect));
+    await p.locator('.files-layer [data-index]').filter({hasText:'Backup.tar'}).first().waitFor();
+    assert(!await setup.isVisible(),'The matching result did not close the form');
+    assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
+  }
+
   // 2. Port: after a failed first connection the form shows the address's port, and keeps it.
   {
     const p=await page([nas],true);
