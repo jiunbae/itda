@@ -27,7 +27,7 @@ try{
    const entry=(name,dir=false)=>({name,dir,size:100,modified:1780000000});
    // studio and build answer; slow never finishes connecting (used for cancel).
    const homes={studio:'/Users/alex',build:'/home/dev',fresh:'/fresh'};
-   const tree={'/Users/alex':[entry('Docs',true),entry('Alpha-A.txt')],'/Users/alex/Docs':[entry('Inside-A.txt')],'/home/dev':[entry('Beta-B.txt')],'/fresh':[entry('Fresh.txt')],'/local':[entry('Local.txt')]};
+   const tree={'/Users/alex':[entry('Docs',true),entry('Alpha-A.txt')],'/Users/alex/Docs':[entry('Inside-A.txt')],'/Users/alex/uncached':[entry('nested',true)],'/Users/alex/uncached/nested':[entry('Nested.txt')],'/home/dev':[entry('Beta-B.txt')],'/fresh':[entry('Fresh.txt')],'/local':[entry('Local.txt')]};
    window.testPackets=[];
    window.ipc={postMessage:raw=>{const m=JSON.parse(raw);if(['files_clipboard','files_sort','files_drag_release'].includes(m.cmd)){testPackets.push(m);return;}if(m.cmd!=='files')return;testPackets.push(m);
     const result={...m,type:'files_result',ok:true};
@@ -356,7 +356,6 @@ try{
   await layer.locator('[data-tab]').nth(0).click();await row('Inside-A.txt').waitFor();
   // Cancel while another device is connecting: the tab returns to its device.
   await layer.locator('.files-list').focus();await p.keyboard.press(`${mod}+t`);
-  if(platform==='mac')await mode('columns');
   const previewClock=new Date('2026-01-01T00:00:00Z');
   await p.clock.install({time:previewClock});
   await p.clock.pauseAt(new Date(previewClock.getTime()+1000));
@@ -380,11 +379,9 @@ try{
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A pending preview was sent after the device changed');
   await p.evaluate(()=>{
-   const before=testPackets.length;
    const sort=JSON.parse(localStorage.getItem('itda.file.sort')||'{"key":"name","desc":false}');
    itda.recv({type:'files_sort',sort:{...sort,desc:!sort.desc}});
    itda.recv({type:'files_sort',sort});
-   if(testPackets.slice(before).some(packet=>packet.op==='list'&&packet.side==='remote'))throw Error('A repaint listed an ancestor of the previous remote folder');
   });
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A repaint during connection requested the previous device’s file');
@@ -398,7 +395,6 @@ try{
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'Closing the preview still sent its queued request');
   await p.clock.resume();
-  if(platform==='mac')await mode('list');
   await p.locator('.files-setup').waitFor({state:'detached'});
   assert(await layer.locator('[data-tab]').count()===3,'Cancelling closed a tab');
   await row('Inside-A.txt').waitFor();
@@ -448,6 +444,36 @@ try{
   await row('Fresh.txt').waitFor();
   await layer.locator('[data-device="studio"]').first().click();await row('Alpha-A.txt').waitFor();
   assert((await packets()).filter(x=>x.op==='transfer').length===transfers,'Cancelled device drop later transferred files');
+  if(platform==='mac'){
+   const ancestor='/Users/alex/uncached';
+   await mode('columns');
+   await p.evaluate(ancestor=>{
+    window.holdListReplies=true;
+    const nested=`${ancestor}/nested`;
+    ItdaFiles.launch(S.hosts.find(h=>h.id==='studio'),false,nested);
+    const visit=heldListReplies.findIndex(reply=>reply.path===nested);
+    if(visit<0||!heldListReplies.some(reply=>reply.path===ancestor))throw Error('Expected a folder and its uncached ancestor to be requested separately');
+    itda.recv(heldListReplies.splice(visit,1)[0]);
+   },ancestor);
+   await row('Nested.txt').waitFor();
+   await layer.locator('[data-device="slow"]').first().click();
+   await p.locator('.files-setup').waitFor();
+   await p.evaluate(ancestor=>{
+    const reply=heldListReplies.find(m=>m.path===ancestor);
+    if(reply?.id!=='studio')throw Error('Expected the previous device’s held ancestor reply');
+    heldListReplies.length=0;
+    const before=testPackets.length;
+    itda.recv(reply);
+    const sort=JSON.parse(localStorage.getItem('itda.file.sort')||'{"key":"name","desc":false}');
+    itda.recv({type:'files_sort',sort:{...sort,desc:!sort.desc}});
+    if(testPackets.slice(before).some(packet=>packet.op==='list'&&packet.side==='remote'))throw Error('A repaint listed an uncached ancestor through the connecting device');
+   },ancestor);
+   const beforeRestore=(await packets()).length;
+   await p.locator('.files-setup [data-close]').click();
+   await p.evaluate(()=>{window.holdListReplies=false;for(const reply of heldListReplies.splice(0))itda.recv(reply);});
+   const restored=(await packets()).slice(beforeRestore).filter(m=>m.op==='list'&&m.path===ancestor);
+   assert(restored.length===1&&restored[0].id==='studio','Cancelling did not resume the previous device’s ancestor listing');
+  }
   assert(!errors.length,errors.join('\n'));
   await c.close();
  }
