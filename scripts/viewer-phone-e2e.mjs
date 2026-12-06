@@ -180,6 +180,7 @@ try {
   await page.locator("#loginForm button").tap();
   await page.waitForFunction(() => document.querySelector("#loginError").textContent.length > 0);
   assert(/공유 페이지/.test(await text("#loginError")) && /5번 틀리면 1분/.test(await text("#loginError")), "wrong-PIN advice");
+  assert(await page.inputValue("#pin") === "", "a wrong PIN is cleared so the next one fits the 6-digit field");
   for (let i = 0; i < 5; i++) {
     await page.fill("#pin", "222222");
     await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/login")), page.locator("#loginForm button").tap()]);

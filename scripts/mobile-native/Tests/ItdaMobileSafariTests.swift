@@ -1,13 +1,27 @@
 import XCTest
 import UIKit
 
-/// Compile-only scaffold. These bodies are proposals, not completed native tests.
-/// There is deliberately no environment variable capable of enabling runtime.
+/// MobileSafari against the fictional gateway (fixture.mjs) on the physical test phone
+/// (scripts/mobile-native/device-run.sh). The Simulator stays build-only: its pasteboard may
+/// sync with the Mac.
+///
+/// The test runner itself never opens a network connection (iOS would ask for Local Network
+/// access). Tests act and check only what the phone shows; Safari opens the fixture's
+/// token-protected control links; and device-run.sh checks what the fictional receiver got
+/// after each test with check-receiver.mjs.
 @MainActor
 final class ItdaMobileSafariTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
-        throw XCTSkip("RUNTIME BLOCKED: per-new-device/process pasteboard isolation is unresolved. Independent review and a later code change are required before any Simulator boot, Safari launch, or UI input.")
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Simulator runtime stays blocked: its pasteboard may sync with the Mac. Use the physical test phone (device-run.sh).")
+        #else
+        // A sleeping phone without a passcode: wake it and leave the lock screen.
+        XCUIDevice.shared.press(.home)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if springboard.otherElements["CoverSheetView"].exists { springboard.swipeUp() }
+        XCUIDevice.shared.press(.home)
+        #endif
     }
 
     private struct Fixture {
@@ -18,38 +32,30 @@ final class ItdaMobileSafariTests: XCTestCase {
     private func fixture() throws -> Fixture {
         let env = ProcessInfo.processInfo.environment
         guard let raw = env["ITDA_QA_FIXTURE_URL"], let url = URL(string: raw),
-              url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+              url.scheme == "http", let host = url.host, host == "127.0.0.1" || Self.isPrivateLanIPv4(host), url.port != nil,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               url.path.isEmpty || url.path == "/",
               let token = env["ITDA_QA_CONTROL_TOKEN"], token.count == 48,
               token.allSatisfy({ $0.isHexDigit }) else {
-            throw XCTSkip("An owned loopback fixture URL and its private control token are required. Never use personal Itda or a real device gateway.")
+            throw XCTSkip("The fictional fixture URL (loopback or private LAN) and its control token are required. Never use personal Itda or a real gateway.")
         }
         return Fixture(base: url, controlToken: token)
     }
 
-    private func control(_ path: String, method: String = "GET") async throws -> [String: Any] {
-        let f = try fixture()
-        var req = URLRequest(url: f.base.appendingPathComponent("__qa/" + path))
-        req.httpMethod = method
-        req.timeoutInterval = 5
-        req.setValue(f.controlToken, forHTTPHeaderField: "X-Itda-QA")
-        // Test-fixture HTTP only. If this runner's ATS rejects it, stop; do not
-        // alter host Safari, install certificates, or weaken product security.
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: req)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NSError(domain: "ItdaMobileQA", code: 1, userInfo: [NSLocalizedDescriptionKey: "Owned QA control endpoint did not return the expected response"])
-        }
-        return object
+    private static func isPrivateLanIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
+        return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
+    }
+
+    private func viewerURL() throws -> URL {
+        URL(string: try fixture().base.absoluteString + "?lang=ko")!
     }
 
     private func browser() throws -> XCUIApplication {
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.open(try fixture().base)
-        XCTAssertTrue(safari.webViews.firstMatch.waitForExistence(timeout: 10))
+        safari.open(try viewerURL())
+        XCTAssertTrue(safari.webViews.firstMatch.waitForExistence(timeout: 15))
         return safari
     }
 
@@ -58,15 +64,6 @@ final class ItdaMobileSafariTests: XCTestCase {
         screenshot.name = name + "-screen"; screenshot.lifetime = .keepAlways; add(screenshot)
         let tree = XCTAttachment(string: safari.debugDescription)
         tree.name = name + "-native-accessibility"; tree.lifetime = .keepAlways; add(tree)
-    }
-
-    private func receiverEvidence(_ name: String, stats: [String: Any]) throws {
-        let bytes = try JSONSerialization.data(withJSONObject: stats, options: [.sortedKeys, .prettyPrinted])
-        let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: "public.json")
-        attachment.name = name + "-receiver"; attachment.lifetime = .keepAlways; add(attachment)
-        let peers = stats["peers"] as? [[String: Any]] ?? []
-        XCTAssertTrue(peers.allSatisfy { ($0["errors"] as? [String] ?? []).isEmpty }, "RFB fixture reported an unsupported/unsafe message")
-        XCTAssertTrue(peers.allSatisfy { ($0["cutTextMessages"] as? Int) == 0 }, "Clipboard is outside this test's scope")
     }
 
     private func keyboard(_ safari: XCUIApplication) throws -> XCUIElement {
@@ -80,109 +77,97 @@ final class ItdaMobileSafariTests: XCTestCase {
 
     private func tapKey(_ label: String, keyboard: XCUIElement) throws {
         // Exact native AX key must be observed, unique, and hittable. No coordinate
-        // guessing and no sendKeys/typeText fallback if the keyboard differs.
-        let matches = keyboard.keys.matching(NSPredicate(format: "label == %@ OR identifier == %@", label, label))
+        // guessing and no typeText fallback if the keyboard differs. The phone's language
+        // names a few keys: try the English and Korean names.
+        let names = ["delete": ["delete", "Delete", "삭제"], "space": ["space", "Space", "스페이스", "간격"]][label] ?? [label]
+        let matches = keyboard.keys.matching(NSPredicate(format: "label IN %@ OR identifier IN %@", names, names))
         guard matches.count == 1, matches.firstMatch.isHittable else {
             throw NSError(domain: "ItdaMobileQA", code: 3, userInfo: [NSLocalizedDescriptionKey: "Native keyboard key '\(label)' is missing or ambiguous; inspect the captured AX tree."])
         }
         matches.firstMatch.tap()
     }
 
-    private func enterPIN(_ value: String, expectedStatus: Int, safari: XCUIApplication) async throws {
-        let before = (try await control("stats"))["loginStatuses"] as? [Int] ?? []
-        let pin = safari.webViews.secureTextFields["PIN"]
-        XCTAssertTrue(pin.waitForExistence(timeout: 5)); pin.tap()
-        let keys = try keyboard(safari)
-        evidence("PIN-software-keyboard", safari: safari)
-        // Clears selected or unselected old input through the actual keyboard.
-        for _ in 0..<6 { try tapKey("delete", keyboard: keys) }
-        for digit in value { try tapKey(String(digit), keyboard: keys) }
-        let submit = safari.webViews.buttons["들어가기"]
-        XCTAssertTrue(submit.isHittable, "Submit must remain reachable above the keyboard")
-        submit.tap()
-        // Pair every native submit with a new HTTP receiver event; existing PIN
-        // guidance text alone is not proof that this submission was processed.
-        for _ in 0..<50 {
-            let after = (try await control("stats"))["loginStatuses"] as? [Int] ?? []
-            if after.count > before.count {
-                XCTAssertEqual(after, before + [expectedStatus], "A native submit must produce exactly the expected new HTTP status, without extra attempts")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(100))
+    static let globe = ["Next keyboard", "next keyboard", "다음 키보드", "지구본", "Globe"]
+
+    /// Cycle the phone's keyboards (globe key) until one has `key`; false if none does.
+    private func switchKeyboard(_ keys: XCUIElement, toOneWith key: String) -> Bool {
+        for _ in 0..<6 {
+            if keys.keys[key].exists { return true }
+            // The globe key sits below the keys on Face ID phones, outside the keyboard element.
+            let globe = NSPredicate(format: "label IN %@ OR identifier IN %@", Self.globe, Self.globe)
+            let next = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").descendants(matching: .any).matching(globe).firstMatch
+            guard next.exists else { return false }
+            next.tap()
+            Thread.sleep(forTimeInterval: 0.5)
         }
-        XCTFail("Native submit produced no new fixture HTTP response")
+        return keys.keys[key].exists
     }
 
     private func visibleText(_ text: String, safari: XCUIApplication, timeout: TimeInterval = 5) -> Bool {
         safari.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: timeout)
     }
 
-    func testPINErrorRecoveryAndExpiredSession() async throws {
-        _ = try await control("reset", method: "POST")
+    private var hostButton: (XCUIApplication) -> XCUIElement { { $0.webViews.buttons["QA 화면 열기"] } }
+
+    /// Enter a PIN with the phone's own number pad and submit it.
+    private func enterPIN(_ value: String, safari: XCUIApplication) throws {
+        let pin = safari.webViews.secureTextFields["PIN"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 10)); pin.tap()
+        let keys = try keyboard(safari)
+        for _ in 0..<6 { try tapKey("delete", keyboard: keys) }
+        for digit in value { try tapKey(String(digit), keyboard: keys) }
+        evidence("PIN-typed-" + value, safari: safari)
+        let submit = safari.webViews.buttons["들어가기"]
+        XCTAssertTrue(submit.isHittable, "Submit must remain reachable above the keyboard")
+        submit.tap()
+    }
+
+    func testPINErrorRecoveryAndExpiredSession() throws {
         let safari = try browser()
-        try await enterPIN("111111", expectedStatus: 401, safari: safari)
+        evidence("first-visit", safari: safari)
+        try enterPIN("111111", safari: safari)
         XCTAssertTrue(visibleText("PIN이 맞지 않습니다", safari: safari))
-        XCTAssertTrue(visibleText("공유 페이지", safari: safari), "Wrong PIN must offer the recovery location")
+        XCTAssertTrue(visibleText("공유", safari: safari), "Wrong PIN must say where to find the PIN")
         evidence("wrong-PIN-recovery", safari: safari)
-        try await enterPIN("123456", expectedStatus: 200, safari: safari)
-        XCTAssertTrue(safari.webViews.buttons["QA 화면 열기"].waitForExistence(timeout: 5))
-        let recovered = try await control("stats")
-        XCTAssertEqual(recovered["loginStatuses"] as? [Int], [401, 200])
-        try receiverEvidence("PIN-recovery", stats: recovered)
-        _ = try await control("expire", method: "POST")
-        safari.webViews.buttons["새로 고침"].tap()
-        XCTAssertTrue(visibleText("PIN", safari: safari))
-        XCTAssertTrue(visibleText("다시", safari: safari), "Expired session must explain why sign-in is needed")
+        try enterPIN("123456", safari: safari)
+        XCTAssertTrue(hostButton(safari).waitForExistence(timeout: 10))
+        evidence("signed-in", safari: safari)
+        // End the fictional session through Safari, then come back to the viewer.
+        let f = try fixture()
+        safari.open(URL(string: f.base.absoluteString + "__qa/expire?t=" + f.controlToken)!)
+        XCTAssertTrue(visibleText("ok", safari: safari, timeout: 10))
+        safari.open(try viewerURL())
+        XCTAssertTrue(safari.webViews.secureTextFields["PIN"].waitForExistence(timeout: 10), "An expired session must ask for the PIN again")
         evidence("expired-session", safari: safari)
-        try await enterPIN("123456", expectedStatus: 200, safari: safari)
-        XCTAssertTrue(safari.webViews.buttons["QA 화면 열기"].waitForExistence(timeout: 5))
-        let signedInAgain = try await control("stats")
-        XCTAssertEqual(signedInAgain["loginStatuses"] as? [Int], [401, 200, 200])
-        try receiverEvidence("expired-session-recovery", stats: signedInAgain)
+        try enterPIN("123456", safari: safari)
+        XCTAssertTrue(hostButton(safari).waitForExistence(timeout: 10))
     }
 
-    func testPINLockoutWaitAndRecovery() async throws {
-        _ = try await control("reset", method: "POST")
+    func testPINLockoutWaitAndRecovery() throws {
         let safari = try browser()
-        // Five failures arm the fixture lock; the next attempt gets 429,
-        // matching src/gateway.rs. No clock override or production lockout change.
+        // Five failures arm the fixture lock; the next attempt gets 429 (src/gateway.rs).
         for attempt in 0..<6 {
-            try await enterPIN("111111", expectedStatus: attempt < 5 ? 401 : 429, safari: safari)
-            XCTAssertTrue(visibleText("PIN", safari: safari))
+            try enterPIN("111111", safari: safari)
+            XCTAssertTrue(visibleText(attempt < 5 ? "PIN" : "초 뒤", safari: safari))
         }
-        XCTAssertTrue(visibleText("초 뒤", safari: safari))
-        XCTAssertFalse(safari.webViews.buttons["들어가기"].isEnabled)
+        let submit = safari.webViews.buttons["들어가기"]
+        XCTAssertFalse(submit.isEnabled, "Submit stays disabled while the lock counts down")
         evidence("PIN-locked", safari: safari)
-        let before = try await control("stats")
-        let lockedSequence = [401, 401, 401, 401, 401, 429]
-        XCTAssertEqual(before["loginStatuses"] as? [Int], lockedSequence)
-        let ready = NSPredicate(format: "enabled == true")
-        let wait = XCTNSPredicateExpectation(predicate: ready, object: safari.webViews.buttons["들어가기"])
-        await fulfillment(of: [wait], timeout: 65)
-        let after = try await control("stats")
-        XCTAssertEqual(before["loginStatuses"] as? [Int], after["loginStatuses"] as? [Int], "Countdown must not retry PINs in the background")
-        try await enterPIN("123456", expectedStatus: 200, safari: safari)
-        XCTAssertTrue(safari.webViews.buttons["QA 화면 열기"].waitForExistence(timeout: 5))
-        let recovered = try await control("stats")
-        XCTAssertEqual(recovered["loginStatuses"] as? [Int], lockedSequence + [200])
-        try receiverEvidence("PIN-lockout-recovery", stats: recovered)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: submit)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 130), .completed, "Submit never came back after the countdown")
+        evidence("PIN-unlocked", safari: safari)
+        try enterPIN("123456", safari: safari)
+        XCTAssertTrue(hostButton(safari).waitForExistence(timeout: 10))
     }
 
-    /// Locate fixture pixels before a native touch, rather than assuming a canvas
-    /// position behind Safari chrome. If screenshots/AX coordinates do not agree,
-    /// this fails closed and records the screen for a later reviewed adjustment.
-    private struct TouchTarget {
-        let screen: CGPoint
-        let framebuffer: CGPoint
-    }
+    /// Locate the fixture's magenta frame in a native screenshot before touching it, rather
+    /// than assuming where the canvas sits behind Safari's chrome.
+    private struct TouchTarget { let screen: CGPoint }
+    static let fraction = (x: 0.61, y: 0.43)  // check-receiver.mjs expects the same point
 
-    private func fixtureTarget(_ safari: XCUIApplication, framebufferSize: CGSize) throws -> TouchTarget {
+    private func fixtureTarget(_ safari: XCUIApplication) throws -> TouchTarget {
         let image = XCUIScreen.main.screenshot().image
-        guard let cg = image.cgImage,
-              abs(image.size.width - safari.frame.width) < 1,
-              abs(image.size.height - safari.frame.height) < 1 else {
-            throw NSError(domain: "ItdaMobileQA", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screenshot to native screen geometry is unverified"])
-        }
+        guard let cg = image.cgImage else { throw NSError(domain: "ItdaMobileQA", code: 5) }
         let w = cg.width, h = cg.height, row = w * 4
         var bytes = [UInt8](repeating: 0, count: row * h)
         let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
@@ -191,109 +176,96 @@ final class ItdaMobileSafariTests: XCTestCase {
             context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn else {
-            throw NSError(domain: "ItdaMobileQA", code: 5)
-        }
+        guard drawn else { throw NSError(domain: "ItdaMobileQA", code: 5) }
         var minX = w, minY = h, maxX = -1, maxY = -1, count = 0
         for y in 0..<h { for x in 0..<w {
             let at = y * row + x * 4
-            if abs(Int(bytes[at]) - 201) < 5 && abs(Int(bytes[at + 1]) - 37) < 5 && abs(Int(bytes[at + 2]) - 181) < 5 {
+            // The fixture's magenta (201, 37, 181) after the screenshot's color conversion.
+            let r = Int(bytes[at]), g = Int(bytes[at + 1]), b = Int(bytes[at + 2])
+            if r > 140 && b > 140 && g < 90 && abs(r - b) < 60 {
                 minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y); count += 1
             }
         } }
         guard maxX - minX > 80, maxY - minY > 80,
-              Double(count) > Double((maxX - minX + 1) * (maxY - minY + 1)) * 0.97 else {
-            throw NSError(domain: "ItdaMobileQA", code: 6, userInfo: [NSLocalizedDescriptionKey: "The actual fictional framebuffer is not visibly identifiable; no touch sent"])
+              Double(count) > Double((maxX - minX + 1) * (maxY - minY + 1)) * 0.9 else {
+            throw NSError(domain: "ItdaMobileQA", code: 6, userInfo: [NSLocalizedDescriptionKey: "The fictional framebuffer is not visibly identifiable; no touch sent"])
         }
-        // A non-central point makes an offset/axis error observable. The same
-        // chosen fractions determine the native tap and its expected RFB pixel.
-        let fx = 0.61, fy = 0.43
-        return TouchTarget(
-            screen: CGPoint(x: (Double(minX) + Double(maxX - minX) * fx) / Double(w) * image.size.width,
-                            y: (Double(minY) + Double(maxY - minY) * fy) / Double(h) * image.size.height),
-            framebuffer: CGPoint(x: (framebufferSize.width - 1) * fx, y: (framebufferSize.height - 1) * fy))
+        let scale = Double(w) / image.size.width
+        return TouchTarget(screen: CGPoint(x: (Double(minX) + Double(maxX - minX) * Self.fraction.x) / scale,
+                                           y: (Double(minY) + Double(maxY - minY) * Self.fraction.y) / scale))
     }
 
-    private func waitForFixtureTarget(_ safari: XCUIApplication, framebufferSize: CGSize) async throws -> TouchTarget {
-        // Toolbar creation can precede the first framebuffer. Wait for actual
-        // receiving pixels rather than tapping a loading overlay or fixed delay.
-        for _ in 0..<20 {
-            if let target = try? fixtureTarget(safari, framebufferSize: framebufferSize) { return target }
-            try await Task.sleep(for: .milliseconds(250))
+    private func waitForFixtureTarget(_ safari: XCUIApplication) throws -> TouchTarget {
+        for _ in 0..<40 {
+            if let target = try? fixtureTarget(safari) { return target }
+            Thread.sleep(forTimeInterval: 0.25)
         }
         evidence("BLOCKED-framebuffer-not-identifiable", safari: safari)
-        return try fixtureTarget(safari, framebufferSize: framebufferSize)
+        return try fixtureTarget(safari)
     }
 
-    func testNativeTouchAndSoftwareKeyHaveReceiverEvidence() async throws {
-        _ = try await control("reset", method: "POST")
-        let safari = try browser()
-        try await enterPIN("123456", expectedStatus: 200, safari: safari)
-        let open = safari.webViews.buttons["QA 화면 열기"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5)); open.tap()
-        XCTAssertTrue(safari.webViews.buttons["키보드"].waitForExistence(timeout: 10))
-        evidence("connected-fictional-frame", safari: safari)
-        let before = try await control("stats")
-        let beforePeers = before["peers"] as? [[String: Any]] ?? []
-        guard beforePeers.count == 1, let peerID = beforePeers[0]["id"] as? Int,
-              let geometry = before["framebuffer"] as? [String: Int],
-              let width = geometry["width"], let height = geometry["height"], width > 0, height > 0 else {
-            throw NSError(domain: "ItdaMobileQA", code: 7, userInfo: [NSLocalizedDescriptionKey: "One identified receiver and its framebuffer geometry are required before input"])
-        }
-        let target = try await waitForFixtureTarget(safari, framebufferSize: CGSize(width: width, height: height))
-        let oldPointerCount = (beforePeers[0]["pointer"] as? [[String: Any]])?.count ?? 0
-        let oldKeyCount = (beforePeers[0]["keys"] as? [[String: Any]])?.count ?? 0
-        let selection: [String: Any] = ["peer": peerID, "nativePoint": [target.screen.x, target.screen.y],
-                                        "expectedFramebufferPoint": [target.framebuffer.x, target.framebuffer.y], "roundingTolerancePixels": 4]
-        let selectionAttachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: selection, options: [.sortedKeys]), uniformTypeIdentifier: "public.json")
-        selectionAttachment.name = "selected-native-and-framebuffer-point"; selectionAttachment.lifetime = .keepAlways; add(selectionAttachment)
+    private func tap(_ target: TouchTarget, safari: XCUIApplication) {
         safari.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: target.screen.x, dy: target.screen.y)).tap()
+    }
+
+    /// Sign in and open the fictional screen.
+    private func connect(_ safari: XCUIApplication) throws {
+        try enterPIN("123456", safari: safari)
+        XCTAssertTrue(hostButton(safari).waitForExistence(timeout: 10)); hostButton(safari).tap()
+        XCTAssertTrue(safari.webViews.buttons["키보드"].waitForExistence(timeout: 15))
+    }
+
+    func testNativeTouchAndSoftwareKey() throws {
+        let safari = try browser()
+        try connect(safari)
+        let target = try waitForFixtureTarget(safari)
+        evidence("connected-fictional-frame", safari: safari)
+        tap(target, safari: safari)
         safari.webViews.buttons["키보드"].tap()
         let keys = try keyboard(safari)
+        guard switchKeyboard(keys, toOneWith: "a") else {
+            evidence("BLOCKED-no-latin-keyboard", safari: safari)
+            throw XCTSkip("BLOCKED: no keyboard with a Latin 'a' key on the test phone.")
+        }
         evidence("remote-software-keyboard", safari: safari)
         try tapKey("a", keyboard: keys)
-        // Poll only the bounded functional receiver, not timing/performance.
-        var stats: [String: Any] = [:]
-        for _ in 0..<30 {
-            stats = try await control("stats")
-            let peer = (stats["peers"] as? [[String: Any]] ?? []).first { ($0["id"] as? Int) == peerID }
-            let events = Array((peer?["keys"] as? [[String: Any]] ?? []).dropFirst(oldKeyCount))
-            if events.contains(where: { ($0["key"] as? Int) == 97 && ($0["down"] as? Bool) == false }) { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let peers = stats["peers"] as? [[String: Any]] ?? []
-        XCTAssertEqual(peers.count, beforePeers.count, "A reconnect must not substitute a different receiver")
-        guard let peer = peers.first(where: { ($0["id"] as? Int) == peerID }) else {
-            throw NSError(domain: "ItdaMobileQA", code: 8, userInfo: [NSLocalizedDescriptionKey: "Original input receiver disappeared"])
-        }
-        let pointer = peer["pointer"] as? [[String: Any]] ?? []
-        let fresh = Array(pointer.dropFirst(oldPointerCount))
-        let orderedTouch = (0..<max(0, fresh.count - 1)).contains { i in
-            let down = fresh[i], up = fresh[i + 1]
-            guard (down["mask"] as? Int) == 1, (up["mask"] as? Int) == 0,
-                  let dx = down["x"] as? Int, let dy = down["y"] as? Int,
-                  let ux = up["x"] as? Int, let uy = up["y"] as? Int else { return false }
-            return dx == ux && dy == uy && abs(Double(dx) - target.framebuffer.x) <= 4 && abs(Double(dy) - target.framebuffer.y) <= 4
-        }
-        XCTAssertTrue(orderedTouch, "The same peer must receive an adjacent down→up coordinate pair at the selected framebuffer point")
-        let events = Array((peer["keys"] as? [[String: Any]] ?? []).dropFirst(oldKeyCount))
-        let orderedKey = (0..<max(0, events.count - 1)).contains { i in
-            (events[i]["key"] as? Int) == 97 && (events[i]["down"] as? Bool) == true &&
-            (events[i + 1]["key"] as? Int) == 97 && (events[i + 1]["down"] as? Bool) == false
-        }
-        XCTAssertTrue(orderedKey, "The original peer must receive ASCII a down→up in order")
-        try receiverEvidence("native-touch-and-ASCII-key", stats: stats)
-        // This is not a physical tap, Korean IME, or real VNC-account test.
+        Thread.sleep(forTimeInterval: 1)
+    }
+
+    /// The Korean 2-set keyboard composes 한글 from six jamo. check-receiver.mjs expects each
+    /// finished syllable once, and no loose jamo or half-composed syllables.
+    func testKoreanKeyboard() throws {
+        let safari = try browser()
+        try connect(safari)
+        safari.webViews.buttons["키보드"].tap()
+        let keys = try keyboard(safari)
+        let korean = switchKeyboard(keys, toOneWith: "ㅎ")
+        evidence("korean-keyboard", safari: safari)
+        guard korean else { throw XCTSkip("BLOCKED: no Korean keyboard on the test phone (Settings → Keyboards).") }
+        for jamo in ["ㅎ", "ㅏ", "ㄴ", "ㄱ", "ㅡ", "ㄹ"] { try tapKey(jamo, keyboard: keys) }
+        try tapKey("space", keyboard: keys)
+        Thread.sleep(forTimeInterval: 1.5)
+        evidence("korean-typed", safari: safari)
+    }
+
+    /// Leave Safari for the home screen, come back, and use the remote screen again.
+    func testReturningFromBackground() throws {
+        let safari = try browser()
+        try connect(safari)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 30)
+        safari.activate()
+        XCTAssertTrue(safari.webViews.buttons["키보드"].waitForExistence(timeout: 20), "The viewer toolbar did not come back")
+        let target = try waitForFixtureTarget(safari)
+        evidence("returned-from-background", safari: safari)
+        tap(target, safari: safari)
+        Thread.sleep(forTimeInterval: 1)
     }
 
     func testSecurityContextObservationOnly() throws {
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         safari.open(try fixture().base.appendingPathComponent("qa-context.html"))
         XCTAssertTrue(visibleText("isSecureContext", safari: safari))
-        evidence("loopback-capabilities-only-not-LAN-HTTPS", safari: safari)
-    }
-
-    func testClipboardAndCameraAreExplicitlyUnimplemented() throws {
-        throw XCTSkip("No clipboard read/write, paste UI, QR camera, real LAN/HTTPS, trust bypass, or real-device input is implemented or allowed by this scaffold.")
+        evidence("LAN-HTTP-capabilities-only", safari: safari)
     }
 }

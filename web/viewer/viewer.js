@@ -271,7 +271,10 @@ $('#loginForm').addEventListener('submit', async (e) => {
   }
   if (r.status === 429) { $('#pin').value = ''; return lockedOut(r.data.retry_after); }
   tx($('#loginError'), r.status === 401 ? () => T('viewer.login.wrongPin') : r.data.error ? () => srvText(r.data.error, r.data.code) : () => T('viewer.login.failed'));
-  $('#pin').select();
+  // Empty, not selected: on a phone the submit tap closed the keyboard, so a selection isn't
+  // kept, and the six old digits would fill the 6-digit field and swallow the new PIN.
+  $('#pin').value = '';
+  $('#pin').focus();
 });
 
 $('#logout').addEventListener('click', async () => {
