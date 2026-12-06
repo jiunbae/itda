@@ -1417,6 +1417,7 @@ I18N.add('ko', {
   'files.native.filesRequested': '{app}에 파일 연결을 요청했습니다',
   'files.drop.openFirst': '전송할 기기의 파일 창을 먼저 열어 주세요',
   'files.drop.needSftp': '기기 간 전송은 SSH / SFTP로 연결한 뒤 다시 시도해 주세요',
+  'files.transfer.finishConnection': '파일 연결을 마치거나 취소한 뒤 다시 시도해 주세요',
   'files.failed': '파일 작업에 실패했습니다',
   'files.readOnlyCopy': '보기 전용 사본을 열었습니다. 원격 파일은 변경되지 않습니다',
   // Remote setup (web/remote-setup.js).
