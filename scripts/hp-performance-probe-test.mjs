@@ -17,7 +17,7 @@ const totals = [];
 const framePeriodMs = 80;
 const classicTurnaroundMs = 45;
 
-async function check(mode) {
+async function check(mode, maxGap) {
   const sockets = new Set(), errors = [];
   let interval, requestedFrame, requests = 0, continuous = false, sent = 0;
   const server = net.createServer(s => {
@@ -28,7 +28,8 @@ async function check(mode) {
     function take(n) { const b = buffer.subarray(0, n); buffer = buffer.subarray(n); return b; }
     function frame() {
       if (s.destroyed || mode === 'closed') return;
-      if (sent === 0) s.write(Buffer.from([0, 0, 0, 0]));
+      if (sent === 0 || (mode === 'stall' && sent === 2)) s.write(Buffer.from([0, 0, 0, 0]));
+      if (mode === 'stall' && sent === 2) return;
       const chunks = [Buffer.from([0, 0, 0, 3])];
       for (let r = 0; r < 3; r++) {
         const video = r === 0, payload = video
@@ -113,9 +114,10 @@ async function check(mode) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const child = spawn(process.execPath, [probe, '--local', '--port', String(server.address().port),
-      '--credential-file', credential, '--seconds', '1', '--samples',
+      '--credential-file', credential, '--seconds', mode === 'stall' ? '2' : '1', '--samples',
       '--mode', mode === 'classic' ? 'classic' : 'continuous',
-      ...(mode === 'continuous' ? ['--scaled-video'] : [])]);
+      ...(mode === 'continuous' ? ['--scaled-video'] : []),
+      ...(maxGap === undefined ? [] : ['--max-update-gap-ms', String(maxGap)])]);
     let stdout = '', stderr = '';
     child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b);
     const code = await new Promise(resolve => child.on('exit', resolve));
@@ -140,17 +142,39 @@ async function check(mode) {
       assert.equal(result.rtt_sample_count, result.rtt_samples_ms.length);
       assert.equal(result.interval_p50_ms, gaps[Math.ceil(gaps.length * .5) - 1]);
       assert.equal(result.interval_p95_ms, gaps[Math.ceil(gaps.length * .95) - 1]);
+      assert.equal(result.trailing_update_gap_ms, 1000 - result.samples.at(-1).ms);
+      assert.equal(result.max_update_gap_ms,
+        Math.max(result.samples[0].ms, result.trailing_update_gap_ms, ...gaps));
       const expectedMs = framePeriodMs + (mode === 'classic' ? classicTurnaroundMs : 0);
       // Allow timer jitter but reject a measurement that includes the empty update or batches frames.
       assert(result.first_after_init_ms >= expectedMs - 10, `${mode}: first-frame time ${result.first_after_init_ms}`);
       assert(result.interval_p50_ms >= expectedMs - 10, `${mode}: median gap ${result.interval_p50_ms}`);
       assert(result.first_frame_ms >= result.first_after_init_ms);
+    } else if (mode === 'stall') {
+      assert.equal(result.updates, 2);
+      assert(result.empty_updates > 1);
+      assert(result.rtt_sample_count > 1);
+      assert(result.trailing_update_gap_ms > 500);
+      assert.equal(result.max_update_gap_ms, result.trailing_update_gap_ms);
+      assert.equal(result.interval_sample_count, 1);
+      assert(result.interval_p95_ms < result.max_update_gap_ms);
+      if (maxGap === undefined) {
+        assert.equal(code, 0);
+        assert.equal(result.status, 'ok');
+      } else {
+        assert.equal(code, 1);
+        assert.equal(result.status, 'failed');
+        assert.match(result.error, /update gap.*exceeded/i);
+        assert.equal(result.fps, null);
+      }
     } else {
       assert.equal(code, 1); assert.equal(result.status, 'failed'); assert.equal(result.fps, null);
       assert(mode === 'closed' ? /closed/i.test(result.error) : /ContinuousUpdates/.test(result.error));
+      assert.equal(result.trailing_update_gap_ms, null);
+      assert.equal(result.max_update_gap_ms, null);
     }
     assert.equal(errors.length, 0, errors.map(String).join('\n'));
-    totals.push({mode, status: 'passed', updates: result.updates,
+    totals.push({mode, status: 'passed', updates: result.updates, max_update_gap_ms: result.max_update_gap_ms,
       ...(code === 0 ? {first_after_init_ms: result.first_after_init_ms, interval_p50_ms: result.interval_p50_ms,
         interval_p95_ms: result.interval_p95_ms} : {})});
   } finally {
@@ -159,6 +183,7 @@ async function check(mode) {
   }
 }
 try {
-  await check('continuous'); await check('classic'); await check('closed'); await check('no-continuous');
+  await check('continuous', 1000); await check('classic'); await check('stall');
+  await check('stall', 500); await check('closed'); await check('no-continuous');
   console.log(JSON.stringify(totals));
 } finally { fs.rmSync(temporary, {recursive: true, force: true}); }
