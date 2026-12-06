@@ -964,6 +964,14 @@ fn files_control(v: &Value, id: &str, emit: crate::files::Emit) -> bool {
     true
 }
 
+/// A transfer refused before dispatch has no job; send its request ID back to its own page.
+fn files_transfer_rejection(v: &Value, error: &str) -> Option<Value> {
+    (v["op"] == "transfer").then(|| json!({
+        "type": "files_result", "op": "transfer", "ok": false,
+        "id": v["id"], "window": v["window"], "req": v["req"], "error": error,
+    }))
+}
+
 fn on_ipc(v: Value) {
     let id = s(&v, "id");
     match s(&v, "cmd").as_str() {
@@ -1034,7 +1042,10 @@ fn on_ipc(v: Value) {
                     || (v["side"] == "local" && v["op"] != "transfer")
                     || (v["op"] == "transfer" && v["to"] == "local" && (v["from"] == "local" || v["from_id"].as_str().is_some_and(|f| !f.is_empty() && f != id))));
             let found = home(|m| m.hosts.iter().find(|h| h.id == id).cloned());
-            let Some(mut host) = found.or_else(|| local_only.then(|| Host { id: id.clone(), ..Default::default() })) else { return };
+            let Some(mut host) = found.or_else(|| local_only.then(|| Host { id: id.clone(), ..Default::default() })) else {
+                if let Some(rejection) = files_transfer_rejection(&v, tr!("conn.hostNotFound")) { send(rejection); }
+                return;
+            };
             if v["op"] == "finder" {
                 std::thread::spawn(move || {
                     let result = crate::files::native_target(&host).and_then(|target| crate::files::open_native(&target));
@@ -1076,7 +1087,11 @@ fn on_ipc(v: Value) {
                     Some(store::resolve(&selected, &m.accounts))
                 } else { None }
             });
-            let Some(login) = login else { send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("app.files.accountDeleted")})); return; };
+            let Some(login) = login else {
+                let error = tr!("app.files.accountDeleted");
+                send(files_transfer_rejection(&v, error).unwrap_or_else(|| json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":error})));
+                return;
+            };
             crate::files::dispatch(v, host, login, std::sync::Arc::new(|v| post(Event::Page(v))));
         }
         "cancel" | "disconnect" => stop_session(&id),
@@ -2633,6 +2648,20 @@ mod web_edit_tests {
 mod files_control_tests {
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn refused_transfer_reports_to_its_originating_page() {
+        let mut request = json!({
+            "op":"transfer","id":"removed-device","window":"page-own","req":"request1",
+            "source":"/source","destination":"/destination","from_clip":"clipboard-token",
+        });
+        assert_eq!(super::files_transfer_rejection(&request, "Unavailable"), Some(json!({
+            "type":"files_result","op":"transfer","ok":false,"id":"removed-device",
+            "window":"page-own","req":"request1","error":"Unavailable",
+        })));
+        request["op"] = json!("connect");
+        assert_eq!(super::files_transfer_rejection(&request, "Unavailable"), None);
+    }
 
     /// The router hands transfer control to files::dispatch before any device or login
     /// lookup: the device-less window can stop its own transfer, another page can't, and an

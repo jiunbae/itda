@@ -1748,10 +1748,12 @@
       ],
     );
     if (r.choice !== "ok") return false;
+    if (retry && (!jobs.has(retry.job) || [...transferRequests.values()].some(r => r.retryOf === retry.job))) return false;
     const req = randomId();
     transferRequests.set(req, { id, from, source, names, to, destination, move, policy: r.policy, engine: r.engine,
-      fromId: cross ? origin.id : null, fromWindow: cross ? origin.window || pageToken : null, retry: !!retry });
+      fromId: cross ? origin.id : null, fromWindow: cross ? origin.window || pageToken : null, retryOf: retry?.job });
     if (transferRequests.size > 100) transferRequests.delete(transferRequests.keys().next().value);
+    if (retry) renderJobs();
     send("files", { id, window: pageToken, op: "transfer", req,
         ...(cross ? { from_id: origin.id, from_window: origin.window || pageToken, ...(origin.cid ? { from_clip: origin.cid } : {}), ...(origin.drag ? { from_drag: origin.drag } : {}) } : {}),
         from,
@@ -1794,9 +1796,8 @@
     // Keep a failed automatic SFTP download on SFTP so it can find its checkpoint.
     const engine = r.engine === "auto" && j.engine === "sftp" && r.from === "remote" && r.to === "local" && !r.move
       ? "sftp" : r.engine;
-    const sent = await transfer(r.from, r.source, left, r.to, r.destination, r.move, r.id, origin,
-      { state: j.state, done: r.names.length - left.length, partial: j.partial, policy: r.policy, engine });
-    if (sent) dismissTransfer(key);
+    await transfer(r.from, r.source, left, r.to, r.destination, r.move, r.id, origin,
+      { job: key, state: j.state, done: r.names.length - left.length, partial: j.partial, policy: r.policy, engine });
   }
   // A page's own transfer is cancelled as its own; one whose window closed is the app's.
   function cancelTransfer(key) {
@@ -1825,7 +1826,7 @@
     }
     const r = m.request || {};
     const request = previous.request || (Array.isArray(r.names) ? { id: r.id || m.id, from: r.from, source: r.source, names: r.names, to: r.to, destination: r.destination,
-      move: !!r.move, policy: r.policy, engine: r.engine, fromId: r.from_id || null, fromWindow: null, retry: false } : null);
+      move: !!r.move, policy: r.policy, engine: r.engine, fromId: r.from_id || null, fromWindow: null } : null);
     jobs.set(m.job, { ...previous, ...m, orphan: true, request, count: r.count || request?.names.length || 0 });
     // Said once, by the main window when it is in front (otherwise the system notification
     // says it); file windows show the row; never for a snapshot.
@@ -1868,6 +1869,7 @@
     // whose key-up has not arrived yet. Keys also prevent one job's button
     // being reused for another job when a completed row disappears.
     const focused = box.contains(document.activeElement) && [...document.activeElement.attributes].find(a => /^data-(retry|goto|dismiss|cancel)-job$/.test(a.name));
+    const retrying = new Set([...transferRequests.values()].map(r => r.retryOf));
     box.hidden = current.length === 0 && !history;
     layer.querySelectorAll('[data-action="transfers"]').forEach(b => b.setAttribute("aria-pressed", String(showTransferHistory)));
     morph(box, current
@@ -1887,7 +1889,7 @@
         const hint = ended && j.kind === "export" ? ` · ${T("files.job.exportHint")}` : "";
         const actions = live
           ? `<progress ${j.total ? `max="${j.total}" value="${j.bytes || 0}"` : ""}></progress><button class="btn sm" data-id="file-job-cancel-${esc(j.job)}" data-cancel-job="${esc(j.job)}">${T("common.cancel")}</button>`
-          : `${ended && j.request ? `<button class="btn sm" data-id="file-job-retry-${esc(j.job)}" data-retry-job="${esc(j.job)}">${j.source_closed ? T("files.job.openSource") : T("files.job.retry")}</button>` : ""}${device && tabOf(j.id) ? `<button class="btn sm" data-id="file-job-goto-${esc(j.job)}" data-goto-job="${esc(j.job)}">${T("files.job.gotoTab", { name: esc(label(device)) })}</button>` : ""}<button class="btn sm" data-id="file-job-dismiss-${esc(j.job)}" data-dismiss-job="${esc(j.job)}" aria-label="${T("files.job.dismiss")}">${T("common.close")}</button>`;
+          : `${ended && j.request ? `<button class="btn sm" data-id="file-job-retry-${esc(j.job)}" data-retry-job="${esc(j.job)}"${retrying.has(j.job) ? ' disabled aria-busy="true"' : ""}>${j.source_closed ? T("files.job.openSource") : T("files.job.retry")}</button>` : ""}${device && tabOf(j.id) ? `<button class="btn sm" data-id="file-job-goto-${esc(j.job)}" data-goto-job="${esc(j.job)}">${T("files.job.gotoTab", { name: esc(label(device)) })}</button>` : ""}<button class="btn sm" data-id="file-job-dismiss-${esc(j.job)}" data-dismiss-job="${esc(j.job)}" aria-label="${T("files.job.dismiss")}">${T("common.close")}</button>`;
         const resume = resumeInfo(j);
         const tooltip = [j.error || j.file, resume.tooltip].filter(Boolean).join("\n");
         return `<div class="files-job ${ended ? "ended" : ""}" data-id="file-job-${esc(j.job)}"><span>${j.engine === "rsync" ? T("files.job.delta") : T("files.job.file")}</span><span class="job-label" title="${esc(tooltip)}">${device ? `${esc(label(device))} · ` : ""}${esc(what)} · ${esc(text)}${resume.label ? ` · ${esc(resume.label)}` : ""}${progress}${j.error ? ` · ${esc(j.error)}` : ""}${hint}</span>${actions}</div>`;
@@ -1902,7 +1904,7 @@
     if (!current.length && history) box.textContent = T("files.job.none");
     if (focused) {
       const row = box.querySelector(`[data-id="file-job-${CSS.escape(focused.value)}"]`);
-      (box.querySelector(`[${focused.name}="${CSS.escape(focused.value)}"]`) || row?.querySelector("button") || layer.querySelector(`[data-pane="${active}"] .files-list`) || layer.querySelector("[data-search]"))?.focus();
+      (box.querySelector(`[${focused.name}="${CSS.escape(focused.value)}"]:not(:disabled)`) || row?.querySelector("button:not(:disabled)") || layer.querySelector(`[data-pane="${active}"] .files-list`) || layer.querySelector("[data-search]"))?.focus();
     }
   }
   function context(e) {
@@ -2374,12 +2376,16 @@
     if (m.type === "files_job") {
       if (droppedJobs.has(m.job)) return true;
       const previous = jobs.get(m.job) || {};
-      const request = previous.request || (m.req && transferRequests.get(m.req)) || null;
-      if (m.req) transferRequests.delete(m.req);
+      const sent = transferRequests.get(m.req);
+      const pending = sent?.id === m.id ? sent : null;
+      const request = previous.request || pending || null;
+      if (pending) transferRequests.delete(m.req);
       jobs.set(m.job, { ...previous, ...m, request });
+      // Keep the original retry record until the backend provides its replacement.
+      if (pending?.retryOf && jobs.has(pending.retryOf)) dismissTransfer(pending.retryOf);
       const device = hostById(m.id);
       if (m.state === "completed" && previous.state !== "completed") {
-        toast(`${device ? `${label(device)} · ` : ""}${previous.kind === "export" || m.kind === "export" ? T("files.toast.export.completed") : request?.retry ? previous.moving || m.moving ? T("files.toast.retry.move") : T("files.toast.retry.copy") : previous.moving || m.moving ? T("files.toast.move.completed") : T("files.toast.copy.completed")}`, "E8B7");
+        toast(`${device ? `${label(device)} · ` : ""}${previous.kind === "export" || m.kind === "export" ? T("files.toast.export.completed") : request?.retryOf ? previous.moving || m.moving ? T("files.toast.retry.move") : T("files.toast.retry.copy") : previous.moving || m.moving ? T("files.toast.move.completed") : T("files.toast.copy.completed")}`, "E8B7");
       }
       // A transfer that ends badly is announced once, on whichever tab it belongs to; it
       // stays in the transfer list (with its retry) until dismissed. Only one this window
@@ -2454,6 +2460,15 @@
       return true;
     }
     if (m.type !== "files_result") return false;
+    if (m.op === "transfer" && !m.ok) {
+      const pending = transferRequests.get(m.req);
+      if (pending && pending.id === m.id) {
+        transferRequests.delete(m.req);
+        renderJobs();
+        fail(m.error || T("files.failed"));
+      }
+      return true;
+    }
     if (m.op === "local_home" && m.ok) {
       if (!layer) return true;
       // This computer's home is shared by every tab, even if the active tab
