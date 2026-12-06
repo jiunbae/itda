@@ -47,6 +47,28 @@ try{
   const packets=()=>p.evaluate(()=>testPackets),mod=platform==='mac'?'Meta':'Control';
   const count=async(id,op)=>(await packets()).filter(x=>x.id===id&&x.op===op).length;
   await row('Alpha-A.txt').waitFor();
+  // Coalesce file changes while a folder loads, then refresh whichever folder is shown.
+  for(const ok of [false,true]){
+   await p.evaluate(()=>window.holdListReplies=true);
+   await row('Docs').dblclick();
+   await p.evaluate(ok=>{
+    const requested='/Users/alex/Docs',expected=ok?requested:'/Users/alex';
+    const token=ItdaFiles.windowToken;
+    const visit=heldListReplies.find(reply=>reply.side==='remote'&&reply.path===requested);
+    if(!visit)throw Error('The new folder must be waiting on a listing');
+    itda.recv({type:'files_job',window:token,id:'studio',job:`navigation-copy-${ok}`,state:'completed'});
+    itda.recv({type:'files_result',window:token,id:'studio',op:'rename',side:'remote',ok:true});
+    if(heldListReplies.filter(reply=>reply.side==='remote').length!==1)throw Error('A background refresh replaced the pending folder visit');
+    for(const reply of heldListReplies.splice(0))itda.recv(reply===visit&&!ok?{...reply,ok:false,error:'Test folder unavailable'}:reply);
+    const remote=heldListReplies.filter(reply=>reply.side==='remote');
+    if(remote.length!==1||remote[0].path!==expected)throw Error(`Expected one refresh of ${expected} after the folder visit`);
+    window.holdListReplies=false;
+    for(const reply of heldListReplies.splice(0))itda.recv(reply);
+   },ok);
+  }
+  await row('Inside-A.txt').waitFor();
+  await layer.locator('[data-action="back"]').click();
+  await row('Alpha-A.txt').waitFor();
   // Native file-manager actions follow the displayed side, including connected hosts.
   await layer.locator('[data-action="more"]').click();
   await p.getByRole('menuitem',{name:platform==='mac'?'Finder에서 열기':'탐색기에서 열기',exact:true}).click();
@@ -347,6 +369,13 @@ try{
    layer.querySelector('[data-device="slow"]').click();
   },platform);
   assert(await p.locator('.files-setup').isVisible(),'Target connection is no longer pending');
+  await p.evaluate(()=>{
+   const before=testPackets.length;
+   itda.recv({type:'files_job',window:ItdaFiles.windowToken,id:'slow',job:'switch-copy',state:'completed'});
+   const lists=testPackets.slice(before).filter(packet=>packet.op==='list');
+   if(lists.some(packet=>packet.side==='remote'))throw Error('A transfer refresh listed the old folder through the connecting device');
+   if(!lists.some(packet=>packet.side==='local'))throw Error('A device switch blocked the local refresh');
+  });
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A pending preview was sent after the device changed');
   await p.evaluate(()=>{

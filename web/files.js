@@ -377,6 +377,7 @@
       busy: false,
       pendingPath: null,
       pendingHistory: false,
+      refreshAfterVisit: false,
     };
   }
   const call = (op, data = {}) => send("files", { id: host.id, window: pageToken, op, ...data });
@@ -1294,6 +1295,24 @@
     }
     renderPanes();
     call("list", { side, path, seq: p.seq });
+  }
+  function refreshAfterFileChange(side) {
+    const p = panes[side];
+    // The visible remote folder belongs to the previous device during a switch.
+    if (side === "remote" && tabSwitch) return;
+    // Wait for the pending visit to choose which folder is still on screen.
+    if (p.busy) p.refreshAfterVisit = true;
+    else nav(side, p.path, false);
+  }
+  function finishListing(side) {
+    const p = panes[side];
+    const refresh = p.refreshAfterVisit;
+    p.busy = false;
+    p.pendingPath = null;
+    p.pendingHistory = false;
+    p.refreshAfterVisit = false;
+    if (refresh && (side === "local" || !tabSwitch)) nav(side, p.path, false);
+    else renderPanes();
   }
   function parent(path) {
     if (/^[A-Za-z]:[\\/]?$/.test(path)) return path.slice(0,2) + "\\";
@@ -2424,8 +2443,7 @@
         layer &&
         m.id === host.id
       ) {
-        for (const side of ["local", "remote"])
-          nav(side, panes[side].path, false);
+        for (const side of ["local", "remote"]) refreshAfterFileChange(side);
       }
       return true;
     }
@@ -2519,10 +2537,7 @@
       if (m.op === "list") {
         const p = panes[m.side];
         if (m.seq !== p.seq) return true;
-        p.busy = false;
-        p.pendingPath = null;
-        p.pendingHistory = false;
-        renderPanes();
+        finishListing(m.side);
       }
       fail(m.error || T("files.failed"));
       return true;
@@ -2558,6 +2573,7 @@
       const same = (a, b) => a.length === b.length && a.every((e, i) => e.name === b[i].name && e.dir === b[i].dir && e.size === b[i].size && e.modified === b[i].modified && e.link === b[i].link && e.mode === b[i].mode);
       if (!p.busy && p.path === m.data.path && p.entries && same(p.entries, m.data.entries)) {
         if (m.side === "remote") rememberFolder();
+        if (p.refreshAfterVisit) finishListing(m.side);
         return true;
       }
       commitHistory(p, m.data.path, p.pendingHistory);
@@ -2570,10 +2586,7 @@
         p.scroll || 0,
         Math.max(0, (p.entries.length - 1) * rowHeight),
       );
-      p.busy = false;
-      p.pendingPath = null;
-      p.pendingHistory = false;
-      renderPanes();
+      finishListing(m.side);
       return true;
     }
     if (m.op === "open" && m.data?.preview)
@@ -2586,7 +2599,7 @@
       if (undo.length > 50) undo.shift();
     }
     if (["mkdir", "rename", "trash", "undo"].includes(m.op) && layer)
-      nav(m.side, panes[m.side].path, false);
+      refreshAfterFileChange(m.side);
     return true;
   }
   function nativeEdit(action) {
