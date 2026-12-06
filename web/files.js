@@ -420,8 +420,8 @@
   function removeMenu() {
     document.querySelectorAll(".files-menu").forEach((e) => e.remove());
   }
-  function fail(text) {
-    if (setup) {
+  function fail(text, inWorkspace = false) {
+    if (setup && !inWorkspace) {
       setup.classList.remove("is-connecting");
       setup.querySelector(".files-dialog-error").textContent = text;
       setup.querySelector("[data-connect]").disabled = false;
@@ -2512,7 +2512,10 @@
       renderPanes();
       return true;
     }
-    if (!host || m.id !== host.id) {
+    // Local listings use the window and request sequence. Their device ID is the
+    // remote context at dispatch, which can change while the local folder loads.
+    const localListing = layer && m.op === "list" && m.side === "local";
+    if (!host || (m.id !== host.id && !localListing)) {
       // The tab moved to another device; let its folder be asked for again on return.
       if (m.op === "list") columnRequests.delete(m.seq);
       if (m.op === "preview" && m.data?.url) send("files_preview_release", {page:pageToken,url:m.data.url});
@@ -2539,7 +2542,8 @@
         if (m.seq !== p.seq) return true;
         finishListing(m.side);
       }
-      fail(m.error || T("files.failed"));
+      // A folder error must not unlock or replace a pending device connection.
+      fail(m.error || T("files.failed"), m.op === "list");
       return true;
     }
     if (m.op === "connect") {

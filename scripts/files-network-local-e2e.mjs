@@ -78,10 +78,14 @@ try{
     window.ipc={postMessage:raw=>{const m=JSON.parse(raw);testPackets.push(m);if(m.cmd!=='files')return;
       const r={...m,type:'files_result',ok:true};
       if(m.op==='connect'&&m.options?.method==='smb'){r.op='native';r.data={};}
-      else if(m.op==='connect')r.data={path:'/remote',entries:[entry('remote.txt')],local_path:home,local_entries:tree[home]};
+      else if(m.op==='connect'){
+        if(m.id==='slow')return;
+        r.data={path:'/remote',entries:[entry('remote.txt')],local_path:home,local_entries:tree[home]};
+      }
       else if(m.op==='local_home')r.data={path:home,entries:tree[home]};
       else if(m.op==='list')r.data={path:m.path,entries:tree[m.path]||[]};
       else return;
+      if(m.op==='list'&&m.side==='local'&&m.path===''&&window.holdDrives){window.driveReply=r;return;}
       setTimeout(()=>itda.recv(r),m.op==='local_home'?(window.slowHome||10):10);
     }};
   });
@@ -127,6 +131,37 @@ try{
   assert((await p.evaluate(()=>testPackets)).filter(x=>x.op==='list').at(-1)?.id==='__network','Local tab switched to the remote device');
   await tabs.nth(1).click();await row('remote.txt').waitFor();
   assert((await p.evaluate(()=>testPackets)).filter(x=>x.op==='connect'&&x.id==='studio').length===1,'Switching back reconnected remote device');
+  // The local drive listing belongs to this tab even if its remote device changes.
+  await p.evaluate(()=>S.hosts.push({id:'slow',name:'Slow Server',host:'slow.local',login_user:'alex',files:{method:'sftp',user:'alex'}}));
+  const studio=layer.locator('[data-network-sidebar] [data-device="studio"]');
+  await layer.locator('[data-network-sidebar] [data-side="local"]').click();
+  await row('C:').waitFor();
+  await p.evaluate(()=>window.holdDrives=true);
+  await layer.locator('[data-action="refresh"]').click();
+  await layer.locator('[data-network-sidebar] [data-device="slow"]').click();
+  const setup=p.locator('.files-setup');
+  await setup.waitFor();
+  await p.evaluate(()=>{
+    if(driveReply?.id!=='studio')throw Error('Expected a drive refresh before connecting');
+    itda.recv({...driveReply,ok:false,error:'Local drive listing failed'});
+    itda.recv({type:'files_job',window:ItdaFiles.windowToken,id:'slow',job:'drive-refresh',state:'completed'});
+    if(driveReply?.id!=='slow')throw Error('Expected a drive refresh while connecting');
+  });
+  assert(await setup.locator('[data-connect]').isDisabled(),'A failed local listing unlocked the remote connection form');
+  assert(await layer.locator('.files-error').textContent()==='Local drive listing failed','Local listing failure was not reported in the file window');
+  await setup.locator('[data-close]').click();
+  await p.evaluate(()=>{
+    const reply=driveReply;
+    const drive=name=>({name,dir:true,size:0,modified:0});
+    itda.recv({...reply,seq:reply.seq-1,data:{...reply.data,entries:[drive('F:')]}});
+    itda.recv({...reply,window:'another-window',data:{...reply.data,entries:[drive('G:')]}});
+    const rows=document.querySelectorAll('.files-layer [data-pane="local"] [data-index]');
+    if([...rows].some(row=>/[FG]:/.test(row.textContent)))throw Error('This PC accepted a stale or foreign listing');
+    itda.recv({...reply,data:{...reply.data,entries:[...reply.data.entries,drive('E:')]}});
+    window.holdDrives=false;
+  });
+  assert(await row('E:').isVisible(),'This PC ignored its drive listing after the remote switch was cancelled');
+  await studio.click();await row('remote.txt').waitFor();
   // Remove remote tab: remaining local tabs survive and unused connection is released.
   await tabs.nth(1).locator('[data-close-tab]').click();
   assert((await p.evaluate(()=>testPackets)).some(x=>x.op==='release'&&x.id==='studio'),'Last remote tab did not release connection');
