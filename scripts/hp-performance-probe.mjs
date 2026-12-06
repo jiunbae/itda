@@ -12,13 +12,14 @@ import {performance} from 'node:perf_hooks';
 
 const args = process.argv.slice(2);
 const options = {port: 5910, seconds: 10, mode: 'continuous', local: false, samples: false, scaledVideo: false};
+const usage = 'Usage: node scripts/hp-performance-probe.mjs [ssh-host | --local] [--port N] [--seconds 1..120] [--mode continuous|classic] [--scaled-video] [--samples] [--credential-file PATH (local only)] [--max-update-gap-ms N]';
 let target;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === '--local') options.local = true;
   else if (arg === '--samples') options.samples = true;
   else if (arg === '--scaled-video') options.scaledVideo = true;
-  else if (['--port', '--seconds', '--mode', '--credential-file'].includes(arg)) {
+  else if (['--port', '--seconds', '--mode', '--credential-file', '--max-update-gap-ms'].includes(arg)) {
     if (!args[i + 1]) throw Error(`Missing value for ${arg}`);
     options[arg.slice(2)] = args[++i];
   } else if (!arg.startsWith('-') && !target) target = arg;
@@ -26,13 +27,16 @@ for (let i = 0; i < args.length; i++) {
 }
 options.port = Number(options.port);
 options.seconds = Number(options.seconds);
+const gapLimit = options['max-update-gap-ms'] === undefined ? Infinity : Number(options['max-update-gap-ms']);
 if ((!options.local && (!target || !/^[-a-zA-Z0-9_.@]+$/.test(target) || target.startsWith('-')))
     || !Number.isInteger(options.port) || options.port < 1 || options.port > 65535
     || !Number.isFinite(options.seconds) || options.seconds < 1 || options.seconds > 120
+    || (options['max-update-gap-ms'] !== undefined && (!Number.isFinite(gapLimit) || gapLimit <= 0))
     || (options['credential-file'] && !options.local)
     || !['continuous', 'classic'].includes(options.mode)) {
-  throw Error('Usage: node scripts/hp-performance-probe.mjs [ssh-host | --local] [--port N] [--seconds 1..120] [--mode continuous|classic] [--scaled-video] [--samples] [--credential-file PATH (local only)]');
+  throw Error(usage);
 }
+const durationMs = options.seconds * 1000;
 
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
   '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlMaster=no',
@@ -168,7 +172,7 @@ try {
   enc[0] = 2; enc.writeUInt16BE(encodings.length, 2);
   encodings.forEach((e, i) => enc.writeInt32BE(e, 4 + i * 4));
   socket.write(enc); request(true);
-  measuredAt = performance.now(); deadline = measuredAt + options.seconds * 1000;
+  measuredAt = performance.now(); deadline = measuredAt + durationMs;
   pingTimer = setInterval(ping, 200); ping();
   while (performance.now() < deadline) {
     const type = (await reader.read(1))[0];
@@ -226,6 +230,13 @@ try {
 if (!failure && !updates.some(u => u.rectangles)) failure = 'No framebuffer received';
 if (!failure && options.mode === 'continuous' && !continuousEnabled) failure = 'Server did not enable ContinuousUpdates';
 const intervals = updates.slice(1).map((u, i) => u.ms - updates[i].ms);
+// Percentiles cover completed gaps; the final silence otherwise disappears from the results.
+const tailGap = failure ? null : Math.max(0, durationMs - updates.at(-1).ms);
+const maxGap = tailGap === null ? null
+  : intervals.reduce((longest, gap) => Math.max(longest, gap), Math.max(updates[0].ms, tailGap));
+if (maxGap !== null && maxGap > gapLimit) {
+  failure = `Framebuffer update gap of ${maxGap.toFixed(1)} ms exceeded ${gapLimit} ms`;
+}
 const summary = {status: failure ? 'failed' : 'ok', error: failure,
   transport: options.local ? 'remote-loopback' : 'ssh', mode: options.mode, scaled_video: options.scaledVideo,
   width, height, seconds: options.seconds, handshake_ms: handshakeMs,
@@ -237,6 +248,7 @@ const summary = {status: failure ? 'failed' : 'ok', error: failure,
   idr: updates.reduce((n, u) => n + u.idr, 0), bytes: updates.reduce((n, u) => n + u.bytes, 0),
   interval_sample_count: intervals.length, rtt_sample_count: rtts.length,
   interval_p50_ms: percentile(intervals, .5), interval_p95_ms: percentile(intervals, .95),
+  trailing_update_gap_ms: tailGap, max_update_gap_ms: maxGap,
   rtt_p50_ms: percentile(rtts, .5), rtt_p95_ms: percentile(rtts, .95),
   ...(options.samples ? {samples: updates, rtt_samples_ms: rtts} : {})};
 console.log(JSON.stringify(summary));

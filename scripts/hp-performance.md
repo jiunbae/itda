@@ -50,6 +50,19 @@ set produces null percentiles. `--samples` includes each update's arrival time a
 payload byte count, without image data. Run the two modes separately with the
 same duration and workload, and discard failed runs.
 
+`trailing_update_gap_ms` measures the time from the last complete nonempty
+framebuffer update to the measurement deadline. `max_update_gap_ms` covers
+the wait for the first update after the timed window starts, gaps between
+updates, and the trailing gap. Empty updates and Fence replies do not reset it.
+This makes a stream that stops painting near the end visible even if its
+inter-update percentiles look normal. Both fields are null when a run ends
+early or fails protocol checks.
+
+For a known continuously moving workload, pass `--max-update-gap-ms N` to fail
+the probe if this gap exceeds your test's bound. The failed run still reports
+the gap values. A still desktop can legitimately go without updates for a long
+time, so leave the limit unset for passive checks.
+
 ## Repeatable motion
 
 Compile and run the temporary workload on the serving Mac:
@@ -88,6 +101,8 @@ The local synthetic server checks authentication, fragmented mixed-encoding
 updates, update-versus-rectangle counts, continuous/classic negotiation and
 failure reporting. It sends an empty update before the first painted update,
 paces continuous updates at 80 ms and adds 45 ms of turnaround on classic
-requests. The test checks the reported timing against this fixture and emits
+requests. A separate fixture stops sending painted updates while continuing
+to send empty updates and Fence replies. The test checks the reported timing and
+that the optional gap limit rejects this run. It emits
 the observed gaps. These are scripted loopback timings. It uses a temporary
 credential and no real devices.
