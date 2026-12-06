@@ -432,8 +432,9 @@
       el.hidden = !text;
     } else toast(text, "E783", true);
   }
-  function prompt(title, body, buttons) {
+  function prompt(title, body, buttons, signal) {
     return new Promise((resolve) => {
+      if (signal?.aborted) { resolve({ choice: "cancel" }); return; }
       const returnFocus = document.activeElement;
       const el = document.createElement("div");
       el.style.cssText =
@@ -455,6 +456,14 @@
         const label = field.querySelector("label"), input = field.querySelector("input,select,textarea");
         if (label && input) { input.id = `files-prompt-field-${index}`; label.htmlFor = input.id; }
       });
+      const finish = result => {
+        signal?.removeEventListener("abort", cancel);
+        el.remove();
+        (returnFocus?.isConnected && returnFocus !== document.body ? returnFocus : layer?.querySelector(".files-list"))?.focus();
+        resolve(result);
+      };
+      const cancel = () => finish({ choice: "cancel" });
+      signal?.addEventListener("abort", cancel, { once: true });
       el.addEventListener("click", (e) => {
         const b = e.target.closest("[data-choice]");
         if (!b) return;
@@ -464,9 +473,7 @@
             i.type === "checkbox" ? i.checked : i.value,
           ]),
         );
-        el.remove();
-        (returnFocus?.isConnected && returnFocus !== document.body ? returnFocus : layer?.querySelector(".files-list"))?.focus();
-        resolve({ choice: b.dataset.choice, ...fields });
+        finish({ choice: b.dataset.choice, ...fields });
       });
       el.addEventListener("keydown", (e) => {
         e.stopPropagation();
@@ -771,9 +778,15 @@
       startFileConnect({ options: { ...f, method: f.method || "auto" }, reuse: true, ...(own ? { device_password: password } : {}) });
     }
   }
+  function closeSetup() {
+    const dialog = setup;
+    setup = null;
+    dialog?.sshPrompt?.abort();
+    dialog?.remove();
+  }
   function showSetup(error = "") {
     const returnFocus = document.activeElement;
-    setup?.remove();
+    closeSetup();
     setupStarted = false;
     const f = host.files || {};
     const account = f.account || "";
@@ -816,8 +829,7 @@
       pendingDeviceDrop = null;
       if (tabSwitch) {
         if (setupStarted && !fileTabs.some(t => t.host?.id === host.id)) call("disconnect");
-        setup.remove();
-        setup = null;
+        closeSetup();
         restorePreviousDevice();
         return;
       }
@@ -826,8 +838,7 @@
         layer?.remove();
         layer = null;
       }
-      setup.remove();
-      setup = null;
+      closeSetup();
       if (!layer && window.ITDA_FILE_HOST) network();
       if (returnFocus?.isConnected && returnFocus !== document.body) returnFocus.focus({ preventScroll: true });
     };
@@ -925,8 +936,7 @@
   function adopt(data) {
     const previous = tabSwitch?.previous;
     tabSwitch = null;
-    setup?.remove();
-    setup = null;
+    closeSetup();
     networkMode = false;
     returnPage = null;
     Object.assign(panes.remote, emptyPane(), { path: data.path, home: data.path, entries: data.entries, history: [data.path], at: 0 });
@@ -951,8 +961,7 @@
   function workspace(data) {
     if (fileWindow()) send("files_window_context", { window: fileWindow(), id: host.id, page: pageToken });
     networkMode = host.id === NETWORK;
-    setup?.remove();
-    setup = null;
+    closeSetup();
     layer?.remove();
     Object.assign(panes.local, emptyPane(), {
       path: data.local_path,
@@ -2501,15 +2510,22 @@
       const answer = approved => send("files", {
         id: m.id, window: pageToken, op: "ssh_answer", token: m.challenge.token, approved,
       });
-      if (m.id !== host?.id || dialog?.connectSeq !== m.seq) {
+      if (m.id !== host?.id || dialog?.connectSeq == null || dialog.connectSeq !== m.seq) {
         answer(false);
         return true;
       }
+      dialog.sshPrompt?.abort();
+      const verification = new AbortController();
+      dialog.sshPrompt = verification;
       prompt(T("ssh.verify.title"), sshFingerprint(m.challenge.key), [
         ["cancel", T("common.cancel")], ["trust-ssh", T("ssh.verify.confirm"), true],
-      ]).then(({ choice }) => {
-        const approved = setup === dialog && dialog.connectSeq === m.seq && choice === "trust-ssh";
-        if (!approved && setup === dialog) dialog.querySelector('[name="password"]').value = "";
+      ], verification.signal).then(({ choice }) => {
+        const current = setup === dialog && dialog.connectSeq === m.seq && dialog.sshPrompt === verification;
+        const approved = current && choice === "trust-ssh";
+        if (current) {
+          delete dialog.sshPrompt;
+          if (!approved) dialog.querySelector('[name="password"]').value = "";
+        }
         answer(approved);
       });
       return true;
@@ -2568,6 +2584,8 @@
     if (m.op === "connect" && m.seq != null && setup?.connectSeq != null) {
       if (m.seq !== setup.connectSeq) return true;
       delete setup.connectSeq;
+      setup.sshPrompt?.abort();
+      delete setup.sshPrompt;
     }
     if (!m.ok) {
       if (m.op === "list") {
@@ -2586,8 +2604,7 @@
     }
     if (m.op === "native") {
       if (pendingDeviceDrop) { pendingDeviceDrop = null; toast(T("files.drop.needSftp"), "E8B7"); }
-      setup?.remove();
-      setup = null;
+      closeSetup();
       if (tabSwitch) {
         // A native SMB handoff opens Explorer/Finder; it must not close this
         // workspace or replace the tab with an unconnected device's context.
