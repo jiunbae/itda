@@ -776,6 +776,7 @@ function open(h, rdpKey = '') {
   rfb.addEventListener('disconnect', () => {
     rel.hidden = rel.toasted = false;
     if (S.rfb !== rfb) return;
+    S.hpModeContext?.stopWatching?.();
     S.rfb = null;
     S.hpActual = false; S.hpActions = false; S.hpQuality = null; S.hpStatusReq = null; S.hpModeContext = null; S.hpMode = null; S.hpCurtain = undefined; S.hpCurtainAsked = false; renderTools();
     // Only for the attempt still current: a replacement opened meanwhile (the HP toggle, a
@@ -994,6 +995,7 @@ for (const t of ['gesturestart', 'gesturemove', 'gestureend']) {
 
 function close(notifyNative=true) {
   window.ItdaHpSetup?.close(); S.hpBusy=false;
+  S.hpModeContext?.stopWatching?.();
   wheel.reset();
   monitors.disconnect(notifyNative);
   if (S.rfb) { const r = S.rfb; S.rfb = null; try { r.disconnect(); } catch (_) {} }
@@ -1020,6 +1022,7 @@ const hpCapable = () => APP && macHost(S.host) && S.host?.kind !== 'rdp' && !S.h
 // diagnostic must keep the framebuffer, monitor windows and input session intact.
 function refreshHpMode(h, rfb, attempt) {
   if (S.rfb !== rfb || S.host?.id !== h.id) return;
+  S.hpModeContext?.stopWatching?.();
   const context = { h, rfb, attempt };
   S.hpModeContext = context;
   S.hpMode = 'checking';
@@ -1065,23 +1068,50 @@ function refreshHpMode(h, rfb, attempt) {
 // few seconds past the switch, so the Mac doesn't lock again before the new connection is in.
 // Each check opens an SSH connection. Check often after a lock to make unlocking feel immediate,
 // but use 30 seconds from the start while another user's session has the screen.
-function watchUnlock(context, tries = 0) {
+// A browser keeps Screen Sharing open and checks while the owner or a monitor is visible.
+function watchUnlock(context) {
   const live = () => S.hpModeContext === context && S.rfb === context.rfb && S.host?.id === context.h.id && hpExpected(S.host) && S.hpMode === 'fallback';
   if (!live()) return;
-  const delay = !context.otherUser && tries < 225 ? 4000 : 30000;
-  setTimeout(() => {
-    if (!live()) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    fetch(`/api/hp-ready/${encodeURIComponent(context.h.id)}`, { signal: controller.signal }).then((r) => r.json()).then((m) => {
-      if (!live()) return;
-      if (!m?.ready) return watchUnlock(context, tries + 1);
+  let timer, request, due, tries = 0, stopped = false;
+  const hidden = () => !APP && document.hidden && !monitors.anyVisible();
+  const delay = () => !context.otherUser && tries < 225 ? 4000 : 30000;
+  function schedule() {
+    clearTimeout(timer);
+    if (!stopped && live() && !hidden() && !request) {
+      timer = setTimeout(check, Math.max(0, due - performance.now()));
+    }
+  }
+  async function check() {
+    if (stopped || !live() || hidden()) return;
+    const ctl = request = new AbortController();
+    const timeout = setTimeout(() => ctl.abort(), 12000);
+    let ready = false;
+    try {
+      const response = await fetch(`/api/hp-ready/${encodeURIComponent(context.h.id)}`, { signal: ctl.signal });
+      ready = response.ok && (await response.json())?.ready === true;
+    } catch { /* Keep Screen Sharing open and check again. */ }
+    finally { clearTimeout(timeout); request = null; }
+    if (stopped || !live()) return;
+    if (ready && !hidden()) {
       S.hpFallback = null; S.hpFallbackSetup = false;
       toast(T(context.otherUser ? 'viewer.hp.screenBack' : 'viewer.hp.unlocked'));
       S.unlockSwitchAt = Date.now();
       reconnectWithHpInfo();
-    }).catch(() => watchUnlock(context, tries + 1)).finally(() => clearTimeout(timeout));
-  }, delay);
+      return;
+    }
+    tries++;
+    // A ready reply received in the background must be confirmed on return.
+    due = performance.now() + (ready ? 0 : delay());
+    schedule();
+  }
+  context.stopWatching = () => {
+    stopped = true;
+    clearTimeout(timer);
+    request?.abort();
+  };
+  context.syncUnlockVisibility = schedule;
+  due = performance.now() + delay();
+  schedule();
 }
 function unavailableText(context) {
   if (context.otherUser && context.otherUserName) return T('viewer.hp.otherUserNamed', { user: context.otherUserName });
@@ -1592,6 +1622,7 @@ document.addEventListener('fullscreenchange', () => {
 // Nobody looking (this window and every monitor window hidden: another tab, minimized, a
 // locked phone): the server drops to a few frames a second until someone looks again.
 function syncBackground() {
+  if (!APP) S.hpModeContext?.syncUnlockVisibility?.();
   if (MIRROR !== null || !S.rfb || !('itdaBackground' in S.rfb)) return;
   S.rfb.itdaBackground = document.hidden && !monitors.anyVisible();
   syncViewScale();
