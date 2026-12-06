@@ -47,6 +47,21 @@ try{
   const packets=()=>p.evaluate(()=>testPackets),mod=platform==='mac'?'Meta':'Control';
   const count=async(id,op)=>(await packets()).filter(x=>x.id===id&&x.op===op).length;
   await row('Alpha-A.txt').waitFor();
+  // A background refresh must not replace an explicit, still-loading folder visit.
+  await p.evaluate(()=>window.holdListReplies=true);
+  await row('Docs').dblclick();
+  await p.evaluate(()=>{
+   if(!heldListReplies.some(reply=>reply.path==='/Users/alex/Docs'))throw Error('The new folder must be waiting on a listing');
+   const token=ItdaFiles.windowToken;
+   itda.recv({type:'files_job',window:token,id:'studio',job:'navigation-copy',state:'completed'});
+   itda.recv({type:'files_result',window:token,id:'studio',op:'rename',side:'remote',ok:true});
+   if(heldListReplies.some(reply=>reply.side==='remote'&&reply.path==='/Users/alex'))throw Error('A background refresh replaced the pending folder visit');
+   window.holdListReplies=false;
+   for(const reply of heldListReplies.splice(0))itda.recv(reply);
+  });
+  await row('Inside-A.txt').waitFor();
+  await layer.locator('[data-action="back"]').click();
+  await row('Alpha-A.txt').waitFor();
   // Native file-manager actions follow the displayed side, including connected hosts.
   await layer.locator('[data-action="more"]').click();
   await p.getByRole('menuitem',{name:platform==='mac'?'Finder에서 열기':'탐색기에서 열기',exact:true}).click();
@@ -347,6 +362,11 @@ try{
    layer.querySelector('[data-device="slow"]').click();
   },platform);
   assert(await p.locator('.files-setup').isVisible(),'Target connection is no longer pending');
+  await p.evaluate(()=>{
+   const before=testPackets.length;
+   itda.recv({type:'files_job',window:ItdaFiles.windowToken,id:'slow',job:'switch-copy',state:'completed'});
+   if(testPackets.slice(before).some(packet=>packet.op==='list'))throw Error('A transfer refresh listed the old folder through the connecting device');
+  });
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A pending preview was sent after the device changed');
   await p.evaluate(()=>{

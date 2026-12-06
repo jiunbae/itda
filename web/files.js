@@ -1295,6 +1295,12 @@
     renderPanes();
     call("list", { side, path, seq: p.seq });
   }
+  function refreshAfterFileChange(side) {
+    const p = panes[side];
+    // The visible folder belongs to the previous device during a switch. A pending
+    // folder visit also owns its listing; refreshing the old folder would cancel it.
+    if (!tabSwitch && !p.busy) nav(side, p.path, false);
+  }
   function parent(path) {
     if (/^[A-Za-z]:[\\/]?$/.test(path)) return path.slice(0,2) + "\\";
     if (/^\\\\[^\\]+\\[^\\]+[\\]?$/.test(path)) return path.replace(/[\\]+$/, "");
@@ -2424,8 +2430,7 @@
         layer &&
         m.id === host.id
       ) {
-        for (const side of ["local", "remote"])
-          nav(side, panes[side].path, false);
+        for (const side of ["local", "remote"]) refreshAfterFileChange(side);
       }
       return true;
     }
@@ -2586,7 +2591,7 @@
       if (undo.length > 50) undo.shift();
     }
     if (["mkdir", "rename", "trash", "undo"].includes(m.op) && layer)
-      nav(m.side, panes[m.side].path, false);
+      refreshAfterFileChange(m.side);
     return true;
   }
   function nativeEdit(action) {
