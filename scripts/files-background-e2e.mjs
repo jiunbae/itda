@@ -127,16 +127,17 @@ try{
   await confirm.getByRole('button',{name:'취소',exact:true}).click();
   await layer.locator('[data-retry-job="bg-3"]').waitFor();
   assert(!(await winPackets()).some(x=>x.op==='transfer'||(x.op==='dismiss_background'&&x.job==='bg-3')),'Cancelling confirmation changed the transfer history');
-  // Explicitly confirming retries only the remaining item and dismisses the old record.
+  // The restored record stays until the backend returns a replacement job.
   await layer.locator('[data-retry-job="bg-3"]').click();
   await confirm.getByRole('button',{name:'다시 이동',exact:true}).click();
   const confirmed=await winPackets();
   const retried=confirmed.filter(x=>x.op==='transfer').at(-1);
   assert(retried&&JSON.stringify(retried.names)==='["report.txt"]'&&retried.move&&retried.from==='local'&&retried.to==='local'&&retried.destination==='D:\\Backup'&&!retried.from_window,'Retry request: '+JSON.stringify(retried));
-  assert(confirmed.filter(x=>x.op==='dismiss_background').at(-1)?.job==='bg-3','Retried transfer stays in the app list');
+  assert(await layer.locator('[data-retry-job="bg-3"]').isDisabled()&&!confirmed.some(x=>x.op==='dismiss_background'&&x.job==='bg-3'),'Confirmation discarded restored history before admission');
   // An open-window failure retains its own delivery and can clear its persisted outcome.
   const own={type:'files_job',id:'__network',job:'own-1',window:retried.window,req:retried.req,moving:true};
   await recv(win,{...own,state:'queued'});
+  assert((await winPackets()).some(x=>x.op==='dismiss_background'&&x.job==='bg-3')&&!await layer.locator('[data-retry-job="bg-3"]').count(),'Accepted retry did not replace restored history');
   await recv(win,{...own,state:'failed',persistent:true,completed_names:[]});
   await layer.locator('[data-retry-job="own-1"]').click();
   await confirm.getByRole('button',{name:'취소',exact:true}).click();
