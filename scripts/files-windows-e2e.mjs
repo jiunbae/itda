@@ -33,7 +33,7 @@ try{
    window.heldFileLists=[];
    window.ipc={postMessage:raw=>{const m=JSON.parse(raw);testPackets.push(m);if(m.cmd!=='files')return;
     const result={...m,type:'files_result',ok:true};
-    if(m.op==='connect')result.data={path:home,entries:tree[home],local_path:home,local_entries:tree[home],rsync:true};
+    if(m.op==='connect')result.data={path:home,entries:tree[home],local_path:home,local_entries:tree[home],rsync:window.fixtureRsync!==false};
     else if(m.op==='list'){
       if(m.path===home+'/Denied'||m.path===window.deniedColumnPath){result.ok=false;result.error='Fixture folder unavailable';}
       else result.data={path:m.path,entries:tree[m.path]||[]};
@@ -109,12 +109,16 @@ try{
    assert(await engine.locator('[value="rsync"]').isDisabled(),'Same-side copy offered forced rsync');
    await dialog.getByRole('button',{name:'취소',exact:true}).click();
    assert(await layer.locator('[data-action="paste"]').evaluate(e=>document.activeElement===e),'Dialog lost initiating focus');
-   await layer.locator('[data-network-sidebar] [data-bookmark="Documents"]').click();
-   await p.evaluate(()=>ItdaFiles.message({...testPackets.find(m=>m.op==='connect'),type:'files_result',ok:true,data:{rsync:false}}));
+   const browseLocalWithRsync=async available=>{
+    await p.evaluate(available=>{window.fixtureRsync=available;ItdaFiles.open(S.hosts[0],true);},available);
+    await p.locator('.files-prompt').waitFor({state:'hidden'});
+    await layer.locator('[data-network-sidebar] [data-bookmark="Documents"]').click();
+   };
+   await browseLocalWithRsync(false);
    await layer.locator('[data-action="paste"]').click();await dialog.waitFor();await dialog.locator('summary').click();
    await policy.selectOption('replace');assert(await engine.locator('[value="rsync"]').isDisabled(),'Missing local rsync offered forced delta');
    await dialog.getByRole('button',{name:'취소',exact:true}).click();
-   await p.evaluate(()=>ItdaFiles.message({...testPackets.find(m=>m.op==='connect'),type:'files_result',ok:true,data:{rsync:true}}));
+   await browseLocalWithRsync(true);
    await layer.locator('[data-action="paste"]').click();await dialog.waitFor();await dialog.locator('summary').click();
    await policy.selectOption({label:'내용을 비교해 바꾸기 · 폴더는 합치기'});
    assert(!await engine.locator('[value="rsync"]').isDisabled(),'Content comparison cannot choose rsync');

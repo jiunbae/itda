@@ -1071,7 +1071,7 @@ fn on_ipc(v: Value) {
                 if host.files.method == "smb" || (host.files.method == "auto" && !host.files.share.is_empty()) {
                     std::thread::spawn(move || {
                         let result = crate::files::native_target(&host).and_then(|target| crate::files::open_native(&target));
-                        post(Event::Page(json!({"type":"files_result","op":"native","id":id,"window":v["window"],"ok":result.is_ok(),"error":result.err().map(|e|e.to_string())})));
+                        post(Event::Page(json!({"type":"files_result","op":"native","id":id,"window":v["window"],"seq":v["seq"],"ok":result.is_ok(),"error":result.err().map(|e|e.to_string())})));
                     });
                     return;
                 }

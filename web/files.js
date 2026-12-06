@@ -2581,8 +2581,8 @@
       if (view === "columns") renderPanes({ keepColumnScroll: true });
       return true;
     }
-    if (m.op === "connect" && m.seq != null && setup?.connectSeq != null) {
-      if (m.seq !== setup.connectSeq) return true;
+    if (m.op === "connect" || m.op === "native") {
+      if (setup?.connectSeq == null || m.seq !== setup.connectSeq) return true;
       delete setup.connectSeq;
       setup.sshPrompt?.abort();
       delete setup.sshPrompt;
@@ -2599,7 +2599,7 @@
     }
     if (m.op === "connect") {
       localRsyncAvailable = m.data.rsync === true;
-      if (setup) (layer ? adopt : workspace)(m.data);
+      (layer ? adopt : workspace)(m.data);
       return true;
     }
     if (m.op === "native") {

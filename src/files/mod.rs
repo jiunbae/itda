@@ -1239,7 +1239,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
                 };
                 let native = open_native(&target);
                 emit(
-                    json!({"type":"files_result","id":id,"op":"native","ok":native.is_ok(),"error":native.err().map(|e|e.to_string())}),
+                    json!({"type":"files_result","id":id,"op":"native","seq":v["seq"],"ok":native.is_ok(),"error":native.err().map(|e|e.to_string())}),
                 );
                 return;
             }

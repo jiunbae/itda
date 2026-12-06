@@ -1216,7 +1216,15 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
     const largeRender = await page.evaluate(
       ({ remote, local }) => {
         const h = hostById("files-fixture");
-        ItdaFiles.open(h);
+        const originalSend = window.send;
+        let request;
+        window.send = (cmd, data) => {
+          if (cmd === "files" && data.op === "connect") request = data;
+          else originalSend(cmd, data);
+        };
+        try { ItdaFiles.open(h, true); }
+        finally { window.send = originalSend; }
+        if (!request) throw new Error("Renderer fixture did not start a file connection");
         const entries = Array.from({ length: 20000 }, (_, i) => ({
           name: `item-${String(i).padStart(5, "0")}.txt`,
           dir: false,
@@ -1226,9 +1234,8 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
         }));
         const start = performance.now();
         ItdaFiles.message({
+          ...request,
           type: "files_result",
-          id: h.id,
-          op: "connect",
           ok: true,
           data: { path: remote, entries, local_path: local, local_entries: [] },
         });
