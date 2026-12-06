@@ -31,6 +31,7 @@ try{
     window.ipc={postMessage:raw=>{const m=JSON.parse(raw);sent.push(m);if(m.cmd!=='files'||m.op!=='connect')return;
       const result=window.failConnect?{...m,type:'files_result',ok:false,error:'Permission denied'}
         :{...m,type:'files_result',ok:true,data:{path:'/home/pi',entries:[{name:'Backup.tar',dir:false,size:100,modified:1780000000}],local_path:'/local',local_entries:[],rsync:true}};
+      if(window.holdConnect){window.heldConnect=result;return;}
       setTimeout(()=>itda.recv(result),10);}};
   });
   const page=async(hosts,fail=false)=>{
@@ -166,6 +167,39 @@ try{
     await setup.locator('.files-dialog-error').filter({hasText:'Permission denied'}).waitFor();
     await p.keyboard.press('Escape');
     assert(!await setup.isVisible()&&(await connects(p)).length===1,'Escape did not cancel without another request');
+    assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
+  }
+
+  // A terminal connection reply dismisses the SSH confirmation for that attempt.
+  {
+    const p=await page([nas],true);
+    await p.evaluate(()=>{window.holdConnect=true;ItdaFiles.launch(hostById('nas'));});
+    const confirmation=p.getByRole('dialog',{name:'SSH 서버 키 확인'});
+    const setup=p.locator('.files-prompt .files-setup').filter({has:p.locator('[data-connect]')});
+    const challenge=token=>p.evaluate(token=>{
+      const {id,window,seq}=heldConnect;
+      itda.recv({type:'files_ssh_challenge',id,window,seq,challenge:{token,key:{address:'nas.local:2222',host:'nas.local',user:'pi',fingerprint:'SHA256:fixture'}}});
+    },token);
+    const answers=()=>p.evaluate(()=>sent.filter(m=>m.op==='ssh_answer').map(({token,approved})=>({token,approved})));
+    await challenge('expired');
+    assert(await confirmation.isVisible(),'SSH confirmation was not shown');
+    await p.evaluate(()=>{
+      window.expiredConnect={...heldConnect,error:'SSH confirmation expired'};
+      itda.recv(expiredConnect);
+    });
+    assert(!await confirmation.isVisible(),'Terminal SSH error left its confirmation over the retry form');
+    assert(await setup.locator('.files-dialog-error').textContent()==='SSH confirmation expired','Retry form lost the terminal SSH error');
+    assert(!await setup.locator('[data-connect]').isDisabled(),'Terminal SSH error did not enable retry');
+    assert(await setup.locator('[data-close]').evaluate(el=>el===document.activeElement),'Closing the expired confirmation lost focus');
+    const expired={token:'expired',approved:false};
+    assert(JSON.stringify(await answers())===JSON.stringify([expired]),'Closing an expired prompt did not decline its own challenge');
+
+    await setup.locator('[data-connect]').click();
+    await challenge('retry');
+    await p.evaluate(()=>itda.recv(expiredConnect));
+    assert(await confirmation.isVisible(),'An older terminal reply closed the retry confirmation');
+    await confirmation.locator('[data-choice="trust-ssh"]').click();
+    assert(JSON.stringify(await answers())===JSON.stringify([expired,{token:'retry',approved:true}]),'Retry did not approve exactly its own SSH challenge');
     assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
   }
 
