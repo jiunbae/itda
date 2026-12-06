@@ -2407,7 +2407,7 @@
       if(m.id===host?.id){clearDrag();if(m.error)fail(m.error);}return true;
     }
     if (m.type === "files_native_paste") {
-      if (!layer || m.id !== host?.id) return true;
+      if (m.id !== host?.id || (!layer && !setup)) return true;
       if (setup || networkMode) {
         toast(T(setup ? "files.transfer.finishConnection" : "files.drop.openFirst"), "E8B7");
         return true;
@@ -2487,15 +2487,13 @@
       return true;
     }
     if (m.type === "files_drop") {
-      if (
-        !layer ||
-        ("window" in m ? m.window !== (fileWindow() || null) : ((m.id && m.id !== host.id) || (window.ITDA_FILE_HOST && !m.id)))
-      )
-        return true;
+      const addressedHere = "window" in m ? m.window === (fileWindow() || null)
+        : layer && (m.id ? m.id === host?.id : !window.ITDA_FILE_HOST);
+      if (!addressedHere) return true;
       // Native drop notifications bypass the connection overlay's pointer handling.
-      if (setup || networkMode) {
+      if (!layer || setup || networkMode) {
         if (m.origin?.drag) send("files_drag_release", { drag: m.origin.drag });
-        toast(T(setup ? "files.transfer.finishConnection" : "files.drop.openFirst"), "E8B7");
+        if (setup || layer) toast(T(setup ? "files.transfer.finishConnection" : "files.drop.openFirst"), "E8B7");
         return true;
       }
       let side=active,destination=panes[active].path;

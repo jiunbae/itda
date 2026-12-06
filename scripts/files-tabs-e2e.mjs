@@ -555,6 +555,24 @@ try{
   assert((await copy.textContent()).includes('Build Server: /home/dev/received'),'Paste did not return to the restored destination');
   await copy.locator('[data-choice="cancel"]').click();
   assert((await packets()).filter(m=>m.op==='transfer').length===copiesBefore,'OS input started an unconfirmed transfer');
+
+  // The first connection has no file layer yet. Only its addressed drop is released.
+  await p.reload();
+  await p.evaluate(()=>{
+   window.ITDA_FILE_WINDOW='first-file-window';
+   S.hosts=[{id:'slow',name:'Slow Box',host:'slow.local',login_user:'dev',files:{method:'sftp'}}];
+   ItdaFiles.launch(S.hosts[0]);
+   const origin={id:'studio',window:'source-window',side:'remote',path:'/Users/alex',names:['Alpha-A.txt'],drag:'first-window-drop'};
+   const paths=['/local/Native-input.txt'];
+   itda.recv({type:'files_drop',window:'other-window',origin:{...origin,drag:'foreign-drop'},paths});
+   itda.recv({type:'files_drop',window:'first-file-window',origin,paths});
+   itda.recv({type:'files_native_paste',window:ItdaFiles.windowToken,id:'slow',side:'remote',path:'/home/dev',paths});
+  });
+  assert(!await layer.count(),'First connection fixture already had a file layer');
+  const firstWindowReleases=(await packets()).filter(m=>m.cmd==='files_drag_release').map(m=>m.drag);
+  assert(JSON.stringify(firstWindowReleases)===JSON.stringify(['first-window-drop']),'First connection did not release only its own rejected drag');
+  assert(await p.locator('#toasts .toast').filter({hasText:'파일 연결을 마치거나 취소한 뒤 다시 시도해 주세요'}).count()===2,'First connection did not explain both rejected actions');
+  assert(!await p.locator('.files-prompt [data-choice="ok"]').count(),'First connection accepted a native transfer');
   assert(!errors.length,errors.join('\n'));
   await c.close();
  }
