@@ -237,7 +237,7 @@ try{
   assert(moved.id==='build'&&moved.move&&moved.req&&moved.from_clip==='move-clip','Move request: '+JSON.stringify(moved));
   await job({id:'build',job:'job-M',req:moved.req,state:'queued',moving:true});
   await layer.locator('[data-tab]').nth(0).click();await row('Inside-A.txt').waitFor();
-  const failed={id:'build',job:'job-M',req:moved.req,state:'failed',error:'SFTP 연결이 끊겼습니다',completed_names:['Alpha-A.txt'],partial:{name:'Docs',dir:true},source_closed:false};
+  const failed={id:'build',job:'job-M',req:moved.req,state:'failed',error:'SFTP 연결이 끊겼습니다',completed_names:['Alpha-A.txt'],partial:{name:'Docs',dir:true},source_closed:false,persistent:true};
   await job(failed);await job(failed);
   assert((await activeTab()).startsWith('Studio Mac'),'A background failure moved the tab');
   assert(await toasts('Build Server · 파일 이동 실패 — SFTP 연결이 끊겼습니다')===1,'Background failure not announced exactly once');
@@ -257,12 +257,22 @@ try{
   assert(note.includes('남은 파일만 새 이름의 폴더로 옮깁니다'),'Move retry keep-both text is not move-aware');
   assert((await packets()).filter(x=>x.op==='transfer').length===sentBefore,'Retry ran before it was confirmed');
   await retryDialog.getByRole('button',{name:'다시 이동',exact:true}).click();
+  const rejected=(await packets()).filter(x=>x.op==='transfer').at(-1);
+  const originalRetry=layer.locator('[data-retry-job="job-M"]');
+  const dismissedOriginal=async()=> (await packets()).some(x=>x.op==='dismiss_background'&&x.job==='job-M');
+  assert(await originalRetry.isVisible()&&await originalRetry.isDisabled(),'Retry discarded its history before the backend answered');
+  assert(!await dismissedOriginal(),'Pending retry discarded persistent history');
+  await p.evaluate(m=>itda.recv({type:'files_result',window:ItdaFiles.windowToken,id:m.id,op:'transfer',req:m.req,ok:false,error:'Retry admission denied'}),rejected);
+  await layer.locator('.files-error').filter({hasText:'Retry admission denied'}).waitFor();
+  assert(await originalRetry.isEnabled()&&!await dismissedOriginal(),'Rejected retry lost the original history');
+  await originalRetry.click();
+  await retryDialog.getByRole('button',{name:'다시 이동',exact:true}).click();
   {const t=(await packets()).filter(x=>x.op==='transfer').at(-1);
    const token=await p.evaluate(()=>ItdaFiles.windowToken);
-   assert(t.id==='build'&&t.move&&JSON.stringify(t.names)==='["Docs","Gamma.txt"]'&&t.from_id==='studio'&&t.from_window===token&&!t.from_clip&&!t.from_drag&&t.source==='/Users/alex'&&t.policy==='keep'&&t.req!==moved.req,'Retry request: '+JSON.stringify(t));
-   assert(!(await layer.locator('[data-retry-job="job-M"]').count()),'The retried job stays in the list');
+   assert(t.id==='build'&&t.move&&JSON.stringify(t.names)==='["Docs","Gamma.txt"]'&&t.from_id==='studio'&&t.from_window===token&&!t.from_clip&&!t.from_drag&&t.source==='/Users/alex'&&t.policy==='keep'&&t.req!==rejected.req,'Retry request: '+JSON.stringify(t));
    // The retry, cancelled in the background: announced as cancelled, retry offered again.
    await job({id:'build',job:'job-R',req:t.req,state:'queued',moving:true});
+   assert(!(await originalRetry.count())&&await dismissedOriginal(),'Accepted job did not replace its original history');
    await job({id:'build',job:'job-R',req:t.req,state:'cancelled',error:'전송을 취소했습니다',completed_names:[],partial:null,source_closed:false});
    assert(await toasts('Build Server · 파일 이동 취소됨')===1,'Background cancel not announced');
    assert(await layer.locator('[data-retry-job="job-R"]').count()===1,'Cancelled retry has no retry');
