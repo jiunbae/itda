@@ -755,16 +755,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // A browser has no mode button, but its keys still depend on what this connection got.
     // Screen Sharing standing in for a locked Mac switches to high-performance once it's
     // unlocked, as in the app.
-    else if (hpExpected(S.host) && macHost(S.host)) fetch(`/api/mode/${encodeURIComponent(h.id)}?attempt=${attempt}`).then((r) => r.json()).then((m) => {
-      if (S.rfb !== rfb || typeof m?.hp !== 'boolean') return;
-      S.hpMode = m.hp ? 'active' : 'fallback';
-      if (!m.hp && m.locked) {
-        const context = { h, rfb, attempt, otherUser: !!m.other_user, otherUserName: m.other_user_name || '' };
-        S.hpModeContext = context;
-        toast(unavailableText(context));
-        watchUnlock(context);
-      }
-    }).catch(() => {});
+    else if (hpExpected(S.host) && macHost(S.host)) refreshBrowserHpMode(h, rfb, attempt);
     endRecovery(); // a working connection: the next drop starts from a 2 s wait
     if (!APP) return toast(T('viewer.toast.connected', { name: h.label }));
     post(S.tries ? { ev: 'reconnected' } : { ev: 'connected', name, w: rfb._fbWidth || 0, h: rfb._fbHeight || 0 });
@@ -1025,6 +1016,47 @@ function leave() {
 // answers macOS's permission prompts on that Mac through this very connection, and then this
 // window reconnects to it. If it can't be reached, the app falls back to Screen Sharing.
 const hpCapable = () => APP && macHost(S.host) && S.host?.kind !== 'rdp' && !S.host?.hp_via;
+async function fetchHpMode(h, attempt, controller = new AbortController()) {
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(`/api/mode/${encodeURIComponent(h.id)}?attempt=${attempt}`, { signal: controller.signal });
+    if (!response.ok) throw Error('mode unavailable');
+    const mode = await response.json();
+    if (typeof mode?.hp !== 'boolean') throw Error('mode unknown');
+    return mode;
+  } finally { clearTimeout(timeout); }
+}
+
+function refreshBrowserHpMode(h, rfb, attempt) {
+  const context = { h, rfb, attempt };
+  S.hpModeContext = context;
+  let timer, request, stopped = false;
+  const live = () => !stopped && S.hpModeContext === context && S.rfb === rfb && S.host?.id === h.id;
+  context.stopWatching = () => {
+    stopped = true;
+    clearTimeout(timer);
+    request?.abort();
+  };
+  async function check(retry) {
+    if (!live()) return;
+    request = new AbortController();
+    try {
+      const m = await fetchHpMode(h, attempt, request);
+      if (!live()) return;
+      S.hpMode = m.hp ? 'active' : 'fallback';
+      if (!m.hp && m.locked) {
+        context.otherUser = !!m.other_user;
+        context.otherUserName = m.other_user_name || '';
+        toast(unavailableText(context));
+        watchUnlock(context);
+      }
+    } catch {
+      // A brief gateway failure must not leave a live Screen Sharing session without unlock detection.
+      if (retry && live()) timer = setTimeout(() => check(false), 1000);
+    } finally { request = null; }
+  }
+  check(true);
+}
 // A saved preference is not evidence of this connection's transport. Retrying this
 // diagnostic must keep the framebuffer, monitor windows and input session intact.
 function refreshHpMode(h, rfb, attempt) {
@@ -1034,14 +1066,8 @@ function refreshHpMode(h, rfb, attempt) {
   S.hpModeContext = context;
   S.hpMode = 'checking';
   renderTools();
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  fetch(`/api/mode/${encodeURIComponent(h.id)}?attempt=${attempt}`, { signal: controller.signal }).then(r => {
-    if (!r.ok) throw Error('mode unavailable');
-    return r.json();
-  }).then(m => {
+  fetchHpMode(h, attempt).then(m => {
     if (S.hpModeContext !== context || S.rfb !== rfb || S.host?.id !== h.id) return;
-    if (typeof m?.hp !== 'boolean') throw Error('mode unknown');
     S.hpMode = m.hp ? 'active' : 'fallback';
     S.hpActual = m.hp;
     S.hpFallback = m.hp ? null : srvText(m.reason, m.code) || T('viewer.hp.connectFailed');
@@ -1068,7 +1094,7 @@ function refreshHpMode(h, rfb, attempt) {
     S.hpActual = false;
     renderTools();
     toast(T('viewer.hp.modeUnknown'));
-  }).finally(() => clearTimeout(timeout));
+  });
 }
 // Screen Sharing stood in because that Mac was locked: once it's unlocked there (often through
 // this very window), switch to high-performance. The app keeps this Screen Sharing session a
