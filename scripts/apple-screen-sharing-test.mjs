@@ -16,7 +16,8 @@ const server=http.createServer((req,res)=>{
     res.setHeader('Content-Type','application/json');
     return res.end(JSON.stringify(url.pathname==='/api/me'?{local:true}:url.pathname==='/api/hosts'?[fixture(referer.searchParams.get('target')||'mac')]:[]));
   }
-  const name=url.pathname==='/'?'web/index.html':url.pathname==='/viewer/'?'web/viewer/index.html':`web${url.pathname}`;
+  const asset = /^\/viewer\/(?:i18n\.js$|locales\/)/.test(url.pathname) ? url.pathname.slice('/viewer'.length) : url.pathname;
+  const name=asset==='/'?'web/index.html':asset==='/viewer/'?'web/viewer/index.html':`web${asset}`;
   const file=path.resolve(root,name);
   if(!file.startsWith(`${root}/web/`)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end();}
   res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');

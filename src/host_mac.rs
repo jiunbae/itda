@@ -872,7 +872,7 @@ fn probe_stream(stream: &SCStream, w: usize, h: usize, health: &Health) -> Resul
     });
     let config = stream_configuration(w, h);
     unsafe { stream.updateConfiguration_completionHandler(&config, Some(&done)); }
-    let result = wait_capture(&rx).and_then(|error| start_result(Ok(error)));
+    let result = wait_capture(&rx, "updateConfiguration").and_then(|error| start_result(Ok(error)));
     // A real image arriving during a delayed command is stronger evidence than its timeout.
     let health = health.lock().unwrap();
     if health.user_stopped { Err(capture_stopped().into()) }
@@ -1055,7 +1055,7 @@ mod watchdog_tests {
         let mut tries = 0;
         let result = retry_start::<()>(|| {
             tries += 1;
-            start_result(Ok(wait_capture(&rx)?))
+            start_result(Ok(wait_capture(&rx, "startCapture")?))
         });
         assert_eq!(result, Err(capture_stopped().into()));
         assert_eq!(tries, 1);
@@ -1196,7 +1196,7 @@ fn start_stream_once(w: usize, h: usize, latest: Latest, health: Health) -> Resu
         let _ = tx.send(r);
     });
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
-    let content = wait_capture(&rx)??;
+    let content = wait_capture(&rx, "getShareableContent")??;
     check_intent(&USER_STOPPED)?;
     let main = CGMainDisplayID();
     let displays = unsafe { content.displays() };
@@ -1220,7 +1220,7 @@ fn start_stream_once(w: usize, h: usize, latest: Latest, health: Health) -> Resu
             }
         });
         stream.startCaptureWithCompletionHandler(Some(&done));
-        match wait_capture(&rx).and_then(|error| start_result(Ok(error))) {
+        match wait_capture(&rx, "startCapture").and_then(|error| start_result(Ok(error))) {
             Ok(()) => {}
             Err(e) => {
                 // Close before requesting stop: callbacks after this point must take
@@ -1410,12 +1410,12 @@ mod lock_watch_tests {
 }
 
 /// Poll intent as well as the bounded framework deadline; a user stop cancels pending startup.
-fn wait_capture<T>(rx: &std::sync::mpsc::Receiver<T>) -> Result<T, String> {
+fn wait_capture<T>(rx: &std::sync::mpsc::Receiver<T>, operation: &str) -> Result<T, String> {
     let until = Instant::now() + START_WAIT;
     loop {
         check_intent(&USER_STOPPED)?;
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err("ScreenCaptureKit didn't answer".into()); }
+        if left.is_zero() { return Err(format!("ScreenCaptureKit {operation} timed out")); }
         match rx.recv_timeout(left.min(Duration::from_millis(50))) {
             Ok(value) => { check_intent(&USER_STOPPED)?; return Ok(value); }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),

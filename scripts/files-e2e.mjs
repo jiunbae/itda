@@ -215,9 +215,6 @@ try {
     const recv = itda.recv;
     itda.recv = msg => {
       if (msg.type === "files_ssh_challenge") window.fileTrustToken = msg.challenge.token;
-      if (msg.type === "remote_setup" || msg.type === "ssh_screen_challenge") {
-        (window.setupEvents ??= []).push(msg);
-      }
       recv(msg);
     };
     const sendIpc = ipc.postMessage;
@@ -240,35 +237,24 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
   const setup = page.locator(".remote-setup");
   const setupKey = page.locator('[data-key="ssh-setup-key"]');
   const setupCheck = async () => {
-    // Open via the production Settings action without requesting the unrelated OS login-item state.
-    await page.evaluate(() => act("remote-setup", document.createElement("button")));
-    await setup.waitFor();
+    await page.evaluate(() => go("settings"));
+    await page.locator('[data-act="remote-setup"]').click();
+    // The modal focuses its first field asynchronously. Wait before editing so
+    // WebKit cannot move focus while Playwright is entering the SSH endpoint.
+    await page.waitForFunction(() =>
+      document.activeElement?.matches(".remote-setup [data-target]"));
     await setup.locator("[data-address]").fill("127.0.0.1");
     await setup.locator("[data-port]").fill(String(sshPort));
     await setup.locator("[data-account]").selectOption("files-fixture");
-    assert(await setup.locator("[data-port]").inputValue() === String(sshPort), "Remote-setup port was not committed");
-    return submitSetup();
+    const sent = await page.evaluate(() => window.trustPackets?.length ?? 0);
+    await setup.locator("[data-probe]").press("Space");
+    await page.waitForFunction(({ sent, sshPort }) =>
+      window.trustPackets?.slice(sent).some(packet =>
+        packet.cmd === "remote_setup_probe" &&
+        packet.address === "127.0.0.1" && packet.port === sshPort),
+      { sent, sshPort });
   };
-  async function submitSetup() {
-    const seen = await page.evaluate(() => window.setupEvents?.length || 0);
-    const pending = page.waitForResponse(r => {
-      const request = r.request();
-      return request.method() === "POST" && new URL(r.url()).pathname === "/ipc"
-        && request.postDataJSON()?.cmd === "remote_setup_probe";
-    });
-    await setup.locator("[data-probe]").click();
-    const ipc = await pending;
-    assert(ipc.status() === 204, "Remote setup was not accepted by the test bridge");
-    const request = ipc.request().postDataJSON().request;
-    const reply = await page.waitForFunction(
-      ({ seen, request }) => window.setupEvents?.slice(seen).find(m =>
-        m.request === request && (m.type === "ssh_screen_challenge" || m.error)),
-      { seen, request },
-    );
-    return reply.jsonValue();
-  }
-  const firstSetup = await setupCheck();
-  assert(firstSetup.type === "ssh_screen_challenge", firstSetup.error || "Remote setup did not request first-key confirmation");
+  await setupCheck();
   await setupKey.waitFor();
   assert(await setupKey.locator(".ssh-fingerprint").textContent() === fingerprint("server"), "Remote setup displayed the wrong fingerprint");
   await setupKey.locator('[data-x="cancel"]').click();
@@ -276,8 +262,7 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
   assert(!fs.existsSync(keyFile) && !fs.existsSync(probeLog) && !serverLog().includes("Accepted publickey"), "Declining remote setup wrote trust or authenticated");
   assert(await setup.locator("[data-apply]").isHidden(), "Declining remote setup created an install plan");
 
-  const retrySetup = await submitSetup();
-  assert(retrySetup.type === "ssh_screen_challenge", retrySetup.error || "Retry did not request first-key confirmation");
+  await setup.locator("[data-probe]").click();
   await setupKey.locator('[data-x="trust-ssh"]').click();
   await setup.locator("[data-apply]").waitFor();
   assert(fs.existsSync(keyFile) && fs.readFileSync(probeLog, "utf8").trim() === "checked", "Approving remote setup did not trust and check the target");
@@ -286,8 +271,7 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
   await setup.locator("[data-close]").click();
 
   serverLog = await startServer("replacement");
-  const changedSetup = await setupCheck();
-  assert(changedSetup.error, "Changed remote key produced a confirmation");
+  await setupCheck();
   await setup.locator("[data-error]").filter({ hasText: "호스트 키가 바뀌었습니다" }).waitFor();
   assert(await setupKey.count() === 0 && await setup.locator("[data-apply]").isHidden(), "Changed setup host key was offered or reached install");
   assert(fs.readFileSync(keyFile, "utf8") === setupKnown && !serverLog().includes("Accepted publickey"), "Changed setup host key wrote trust or authenticated");

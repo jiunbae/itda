@@ -177,6 +177,8 @@ jobs:
           SCREENSHOT_DIR: test-artifacts/permissions
       - name: Connection editor (groups, suggestions, OS badges, HP block)
         run: node scripts/editor-e2e.mjs
+      - name: Mac screen onboarding and Nearby device actions
+        run: node scripts/nearby-onboarding-e2e.mjs
       - name: Files-only first connection (unsaved password, address port, IPv6)
         run: node scripts/files-only-connect-e2e.mjs
       - name: Monitors and pointer batching

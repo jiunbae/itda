@@ -177,8 +177,8 @@ try{
   assert(dropped.reconnecting===again.reconnecting+1&&dropped.sessions===again.sessions,'a repeated lock close looped instead of the usual drop handling: '+JSON.stringify(dropped));
   await p.clock.runFor(2100);
  }
- // Another user takes the screen (fast user switching): the same at-once reconnect, saying so,
- // and the watch for it to be back keeps going past 15 minutes (every 30 s after that).
+ // Another user's session can last much longer than a lock. Keep the fallback connected
+ // and check every 30 seconds from the start.
  hpReady=false;mode={hp:true};
  await p.clock.runFor(16000);
  await p.goto(before);await quality.waitFor();
@@ -194,11 +194,13 @@ try{
   const said=await toasts();
   assert(said.includes('다른 사용자가')&&said.includes('화면이 돌아오면')&&!said.includes('자동으로 고성능 모드로 전환'),'another user taking the screen was explained as a lock: '+said);
   const taken=await p.evaluate(()=>fixtureSessions);
-  for(let i=0;i<230;i++){await p.clock.runFor(4100);await p.waitForTimeout(2);}
-  const asked=readyRequests;
-  assert(asked>=200,'did not keep asking for the first 15 minutes: '+asked);
-  await p.clock.runFor(4100);await p.waitForTimeout(20);await p.clock.runFor(4100);await p.waitForTimeout(20);
-  assert(readyRequests<=asked+1,'kept asking every 4 s after 15 minutes: '+(readyRequests-asked));
+  await p.clock.runFor(24000);await p.waitForTimeout(30);
+  assert(readyRequests===0,'started SSH readiness checks while the other user was still active: '+readyRequests);
+  await p.clock.runFor(7000);await p.waitForTimeout(80);
+  assert(readyRequests===1,'did not check readiness around 30 seconds: '+readyRequests);
+  for(let i=0;i<30;i++){await p.clock.runFor(31000);await p.waitForTimeout(10);}
+  assert(readyRequests>=25&&readyRequests<=32,'readiness checks drifted from the 30-second interval: '+readyRequests);
+  assert(await p.evaluate(()=>fixtureSessions)===taken,'readiness checks reopened the fallback session');
   hpReady=true;mode={hp:true};
   for(let i=0;i<3;i++){await p.clock.runFor(15000);await p.waitForTimeout(20);}
   assert(await p.evaluate(()=>fixtureSessions)===taken+1,'did not switch back once the screen came back after 15 minutes');
@@ -253,6 +255,31 @@ try{
  assert((await values())[0].includes('빠르게') && (await values())[1].includes('Retina'),'pending Retina conflated selected and active capture');
  await sendStatus(qualityReq,{quality:'native',quality_selected:'native',capture_width:2880,capture_height:1800});
  assert(!(await panel.innerText()).includes('모두 연결을 끊고'),'applied Retina still shows pending');
+ // Across reconnects "current vs next" comes only from the new connection's status: a reply
+ // to the old one can't fill it in, and a drop that reconnects starts from "checking".
+ const oldReq = qualityReq;
+ await panel.locator('[data-a=hp-quality]').click();
+ const viaChange = await p.evaluate(() => fixtureSessions);
+ await p.evaluate(()=>itdaHp({id:'studio',quality:false,ok:true}));
+ await p.waitForFunction(n => fixtureSessions === n + 1, viaChange);
+ await panel.locator('.hp-mode-name').filter({hasText:'고성능'}).waitFor();
+ await sendStatus(oldReq,{quality:'points',quality_selected:'native'});
+ assert(await panel.locator('dd').count() === 0,'a reply to the previous connection filled in current/next');
+ qualityReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
+ assert(qualityReq !== oldReq,'the reconnect reused the old status request');
+ await sendStatus(qualityReq,{quality:'native',quality_selected:'points',capture_width:2880,capture_height:1800});
+ assert((await values())[0].includes('Retina') && (await values())[1].includes('빠르게') && (await panel.innerText()).includes('모두 연결을 끊고'),'pending Fast after a reconnect');
+ const beforeDrop = await p.evaluate(() => fixtureSessions);
+ await p.evaluate(() => fixtureRfb.disconnect());
+ for (let i = 0; i < 4 && await p.evaluate(n => fixtureSessions === n, beforeDrop); i++) { await p.clock.runFor(2100); await p.waitForTimeout(20); }
+ assert(await p.evaluate(n => fixtureSessions === n + 1, beforeDrop),'the dropped connection did not reconnect');
+ await sendStatus(qualityReq,{quality:'points',quality_selected:'points'});
+ await info.click();
+ await panel.waitFor();
+ assert(await panel.locator('dd').count() === 0,'a dropped connection kept its old current/next');
+ const afterDrop = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
+ await sendStatus(afterDrop,{quality:'points',quality_selected:'points'});
+ assert((await values())[0].includes('빠르게') && (await values())[1].includes('빠르게') && !(await panel.innerText()).includes('모두 연결을 끊고'),'applied Fast after a drop still shows pending');
  await p.evaluate(() => I18N.setPref('en'));
  assert((await panel.innerText()).includes('Current capture') && (await panel.innerText()).includes('Selected for next capture'), 'English quality detail lost the two values');
  assert(errors.length===0,errors.join('\n'));

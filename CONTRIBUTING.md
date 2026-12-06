@@ -1,6 +1,6 @@
 # Contributing
 
-Itda is a Rust app for Windows and macOS, with a shared HTML/CSS/JavaScript interface. Remote screens, file browsing and the mobile web viewer use platform-specific native bridges where needed. UI text is Korean; public guides are available in Korean and English.
+Itda is a Rust app for Windows and macOS, with a shared HTML/CSS/JavaScript interface. Remote screens, file browsing and the mobile web viewer use platform-specific native bridges where needed. The app, in-app help and public guides support Korean and English.
 
 ## Build
 
@@ -42,7 +42,7 @@ node scripts/files-windows-e2e.mjs
 
 Other focused suites include `files-tabs-e2e.mjs`, `files-network-local-e2e.mjs`, `editor-e2e.mjs`, `permissions-e2e.mjs`, `remote-setup-e2e.mjs`, `update-e2e.mjs`, and `monitors-e2e.mjs`. See `.github/workflows/ci.yml` for current CI coverage. Browser IPC fixtures verify the frontend, not real SSH, native OS drag acceptance, macOS permission grants or physical monitor behavior. Record those runtime checks separately when relevant.
 
-Run `node scripts/site-check.mjs` to check the landing page and guide from the local checkout, as CI does. Set `SITE_URL` to run the same checks on the deployed site.
+Run `node scripts/site-check.mjs` to check the landing page and guide from the local checkout, as CI does. Set `SITE_URL` to check the corresponding deployed revision. For changes to discovery or manual address entry, run `node scripts/nearby-onboarding-e2e.mjs` and `node scripts/device-actions-a11y-e2e.mjs`. For the WebKit path, install it with `npx playwright install webkit` and rerun the Nearby check with `ENGINE=webkit`.
 
 ### Dependency audit
 
@@ -62,6 +62,8 @@ CI can't watch a real screen, so these runs on real machines gate every release:
 - **Mac sharing memory:** install the CI build on a Mac that shares at high performance (jiun-mini), then run `scripts/hp-soak-gate.sh <ssh-host> 120 250 40`. A view-only viewer watches for two minutes with scaled H.264 (as Itda's browser and Windows viewers ask: a 4K screen goes out at 2/3 through the encoder's scaler), then for 30 s each with H.264 at the screen's size (viewers that can't scale) and with ZRLE (viewers without H.264). Footprints are read while the viewer still watches (halfway and 3 s before it leaves) and 3 s after it left. The gate fails if Itda holds more than 250 MB over where a watch began, grows more than 40 MB over a watch's second half, or 3 s after the viewer left is still more than 40 MB above where it started. A 4K screen's working set is about 160 MB scaled and 200 MB at full size; an earlier version of the gate read it only after the viewer had left, by which time it was often already returned. 1.0.25 grew 918 MB a minute; 1.0.26 settled at about +40 MB; 1.0.29 kept about 130 MB of a departed 4K viewer's frames for minutes, sometimes hours.
 - **Windows:** use the Windows 11 test VM only (Proxmox VM 220), never a personal PC. The release exe must start and open its window in the signed-in session. CI's `windows-deps-check.mjs` already refuses an exe that needs the Visual C++ runtime. For a change to sharing, also watch the VM's share with `hp_soak_viewer` and check that memory and handle counts return to where they started after each viewer.
 - In use, Itda logs its own memory to `itda.log`: a `memory:` line at each new 256 MB step and every hour, and a warning past 1 GiB with the number of viewers.
+
+For macOS native test procedures, see [local file-browser checks](docs/native-macos-local-browser-checks.md) and [transfer and quit checks](docs/native-macos-quit-checks.md). The [native iOS QA scaffold](docs/native-ios-browser-checks.md) documents its build and runtime status.
 
 For public screenshots and site checks, follow [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md). Performance methodology and reproducible quality probes are in [scripts/hp-quality.md](scripts/hp-quality.md) and [scripts/hp-performance.md](scripts/hp-performance.md).
 
@@ -87,4 +89,4 @@ It creates and removes its own temporary directories, checks Korean filename com
 
 ## Pull requests
 
-Describe the concrete behavior changed, how it was checked, and any remaining limitations. Include screenshots for visual changes. For major work, discuss scope before starting; security reports belong in the [private advisory form](SECURITY.md), not a public issue.
+Describe the concrete behavior changed, how it was checked, and any remaining limitations. Include screenshots for visual changes. For major work, discuss scope before starting; security reports belong in the [private advisory form](https://github.com/jiunbae/itda/security/advisories/new), not a public issue.

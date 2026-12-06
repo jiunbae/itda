@@ -10,6 +10,7 @@ const S = {
   online: {},
   found: [],
   scanStatus: null,
+  nearbyMacScreens: false,
   version: '',
   sysDark: false,
   page: 'all',
@@ -485,7 +486,7 @@ function card(h) {
   const live = S.sessions[h.id] ? ' live' : '';
   const lu = h.login_user || h.user;
   const who = (h.ssh && h.ssh.on ? `<span class="i lock" title="${T('card.sshLock')}">&#xE72E;</span>` : '') + (lu ? `${esc(lu)}@${esc(h.host)}` : esc(h.host));
-  const extra = [h.kind === 'rdp' ? T('card.rdp') : '', ago(h.last_used), h.remote_size, hostGroups(h).join(', ')].filter(Boolean).map(esc).join(' · ');
+  const extra = [h.kind === 'rdp' ? T(MAC ? 'card.rdp.oneScreen' : 'card.rdp') : '', ago(h.last_used), h.remote_size, hostGroups(h).join(', ')].filter(Boolean).map(esc).join(' · ');
   return `<div class="card${live}" tabindex="0" data-id="${esc(h.id)}" role="group" aria-label="${esc(label(h))}">
     ${thumb(h)}
       ${badge(h)}
@@ -555,7 +556,7 @@ function addTailnetFiles(p) {
     <div class="field"><label>${T('editor.ssh.port')}</label>
       <input class="input" type="number" required min="1" max="65535" step="1" inputmode="numeric" autofocus></div></div>
     <div class="foot"><button type="button" class="btn" data-x="cancel">${T('common.cancel')}</button>
-      <button class="btn primary">${T('nearby.add')}</button></div></form></div>`);
+      <button class="btn primary" aria-label="${nearbyAddName(p.name || host)}">${T('nearby.add')}</button></div></form></div>`);
   modal.querySelector('[data-x="cancel"]').onclick = () => closeModal(key);
   modal.querySelector('form').onsubmit = (event) => {
     event.preventDefault();
@@ -679,7 +680,7 @@ function showOnboarding(step = 'welcome') {
     const a = b.dataset.ob;
     if (steps[a]) return showOnboarding(a);
     finishOnboarding();
-    if (a === 'mac-nearby') { go('nearby'); scan(); }
+    if (a === 'mac-nearby') go('nearby', { macScreens: true });
     else if (a === 'mac-manual') openEdit({ os: 'mac' });
     else if (a === 'win-itda') openEdit({ os: 'windows' });
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
@@ -698,7 +699,7 @@ function emptyBook() {
     <div class="actions"><button class="btn primary" data-act="new">${I('E710')}${T('common.newConnection')}</button><button class="btn" data-act="onboard">${I('E768')}${T('common.startGuide')}</button><button class="btn" data-help="start">${I('E897')}${T('nav.help')}</button></div>
   </div>`;
   if (found.length) {
-    html += `<div class="page" style="margin:36px auto 0"><div class="section-head">${I('E701')}${T('home.emptyBook.found')}<span class="line"></span></div><div class="found-list">${found.map(foundRow).join('')}</div></div>`;
+    html += `<div class="page" data-id="empty-book-nearby" style="margin:36px auto 0"><div class="section-head">${I('E701')}${T('home.emptyBook.found')}<span class="line"></span></div><div class="found-list">${found.map(foundRow).join('')}</div></div>`;
   }
   return html;
 }
@@ -706,59 +707,75 @@ function emptyBook() {
 // A device found on this Wi-Fi: what it is, how it would open, and what is missing.
 // Windows PCs announce themselves while Itda runs, even with sharing off.
 function foundRow(f) {
+  const rowId = (f.hostname || f.ip || f.host).replace(/\.$/, '').toLowerCase();
+  const row = `<div class="found" data-id="nearby-lan-${esc(rowId)}">`;
+  const addName = nearbyAddName(label(f));
   // Only SSH answered: a NAS or server, added as a files-only device on its advertised port.
   // (The first connection still asks to confirm its key.)
   if (f.files_only) {
     const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
-    const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="linux" data-files="1">${I('E710')}${T('nearby.add')}</button>`;
-    return `<div class="found"><div class="ico">${osIcon({ os: 'linux' })}</div><div class="txt"><b>${esc(f.name)} <span class="pill mute">${T('kind.files.label')}</span></b><span>${esc(addr)} · SSH ${esc(String(f.ssh_port || 22))}</span></div>${act}</div>`;
+    const act = `<button class="btn sm primary" aria-label="${addName}" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="linux" data-files="1">${I('E710')}${T('nearby.add')}</button>`;
+    return `${row}<div class="ico">${osIcon({ os: 'linux' })}</div><div class="txt"><b>${esc(f.name)} <span class="pill mute">${T('kind.files.label')}</span></b><span>${esc(addr)} · SSH ${esc(String(f.ssh_port || 22))}</span></div>${act}</div>`;
   }
   const win = f.os === 'windows';
   const rdp = win && !f.share && f.rdp;
   const addr = [f.hostname, f.ip].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
-  const act = `<button class="btn sm primary" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="${esc(f.os || '')}" data-itda="${win && !rdp ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
+  const act = `<button class="btn sm primary" aria-label="${addName}" data-act="add-found" data-host="${esc(f.host)}" data-name="${esc(f.name)}" data-os="${esc(f.os || '')}" data-itda="${win && !rdp ? '1' : ''}">${I('E710')}${T('nearby.add')}</button>`;
   const pill = win
     ? ` <span class="pill ${f.share || rdp ? 'ok' : 'mute'}">${f.share ? T('nearby.pill.sharing') : rdp ? T('nearby.pill.rdp') : 'Windows · Itda'}</span>`
     : f.itda ? ` <span class="pill ${f.share ? 'ok' : 'mute'}">Mac · Itda</span>` : '';
   const off = !f.itda || f.share || rdp ? ''
     : win ? `<span class="off">${T('nearby.off.pc')}</span>`
       : `<span class="off">${T('nearby.off.mac')}</span>`;
-  return `<div class="found"><div class="ico">${osIcon({ os: win ? 'windows' : 'mac' })}</div><div class="txt"><b>${esc(f.name)}${pill}</b><span>${esc(addr)}</span>${off}</div>${act}</div>`;
+  return `${row}<div class="ico">${osIcon({ os: win ? 'windows' : 'mac' })}</div><div class="txt"><b>${esc(f.name)}${pill}</b><span>${esc(addr)}</span>${off}</div>${act}</div>`;
+}
+
+function nearbyAddName(name, action = T('nearby.add')) {
+  return esc(T('nearby.addDevice', { action, name }));
 }
 
 function peerRow(p) {
+  const rowId = `nearby-peer-${p.ip || p.dns}`;
   const os = { macOS: 'Mac', windows: 'Windows', linux: 'Linux' }[p.os] || p.os;
   const files = p.files_only;
   const label = T(files && !p.ssh_port ? 'nearby.sshPort.add' : 'nearby.add');
-  const act = `<button class="btn sm primary" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
+  const act = `<button class="btn sm primary" aria-label="${nearbyAddName(p.name || p.dns || p.ip, label)}" data-act="${files ? 'add-tailnet-files' : 'add-found'}" data-host="${esc(p.dns || p.ip)}" data-name="${esc(p.name)}" data-os="${esc(p.os)}" data-port="${esc(String(p.ssh_port || ''))}">${I('E710')}${label}</button>`;
   const hint = files ? p.ssh_port ? ` · SSH ${esc(String(p.ssh_port))}` : ` · ${T('nearby.sshPort.unknown')}` : '';
-  return `<div class="found"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
+  return `<div class="found" data-id="${esc(rowId)}"><div class="ico">${osIcon(p)}</div><div class="txt"><b>${p.online ? '<span class="dot on"></span> ' : '<span class="dot off"></span> '}${esc(p.name)} <span class="pill mute">${esc(os)}</span>${files ? ` <span class="pill mute">${T('kind.files.label')}</span>` : ''}</b><span>${esc(p.dns)} · ${esc(p.ip)}${hint}</span></div>${act}</div>`;
 }
 
 function renderNearby() {
-  const head = `<div class="banner">${I('E946')}<div class="txt"><b>${T('nearby.head.title')}</b><span>${T('nearby.head.text')}</span></div>
+  const macScreens = S.nearbyMacScreens;
+  const head = `<div class="banner">${I('E946')}<div class="txt"><b id="nearby-title" role="heading" aria-level="2" tabindex="-1">${T(macScreens ? 'nearby.mac.title' : 'nearby.head.title')}</b><span>${T(macScreens ? 'nearby.mac.text' : 'nearby.head.text')}</span></div>
     <button class="btn" data-act="scan" ${S.scanning ? 'disabled' : ''}>${S.scanning ? `<span class="spin"></span>${T('nearby.scanning')}` : `${I('E72C')}${T('nearby.rescan')}`}</button></div>`;
+  // A plain Bonjour Screen Sharing advertisement has no OS value.
+  const found = macScreens ? S.found.filter((f) => !f.files_only && f.share && (!f.os || osOf(f) === 'mac')) : S.found;
   // Devices already in the address book are left out: they're on the home page.
-  const fresh = S.found.filter((f) => !inBook(f));
+  const fresh = found.filter((f) => !inBook(f));
   const emptyMessage = {
-    finished: T('nearby.lan.none'),
+    finished: T(macScreens ? 'nearby.mac.none' : 'nearby.lan.none'),
     permission_denied: T(MAC ? 'nearby.lan.denied.mac' : 'nearby.lan.denied.pc'),
     local_network_maybe: T('nearby.lan.localNetworkMaybe'),
     socket_error: T('nearby.lan.failed'),
   }[S.scanStatus] || T('nearby.lan.pending');
   const showLocalNetwork = MAC && !S.scanning
-    && ['permission_denied', 'local_network_maybe', 'finished'].includes(S.scanStatus);
+    && (['permission_denied', 'local_network_maybe'].includes(S.scanStatus)
+      || (S.scanStatus === 'finished' && !S.found.length));
+  const actions = `<div class="nearby-actions">
+    ${!found.length && showLocalNetwork ? `<button id="nearby-local-network" class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
+    <button class="btn sm" ${macScreens ? 'data-act="new-os" data-os="mac"' : 'data-act="new"'}>${T('nearby.address')}</button>
+    ${macScreens || !found.length ? `<button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>` : ''}
+    ${macScreens ? `<button class="btn sm" data-act="page" data-page="nearby">${T('nearby.mac.showAll')}</button>` : ''}
+  </div>`;
   const lan = fresh.length
-    ? `<div class="found-list">${fresh.map(foundRow).join('')}</div>`
-    : S.found.length
-      ? `<p class="note-line">${T('nearby.lan.allInBook')}</p>`
+    ? `<div class="found-list" data-id="nearby-lan-list">${fresh.map(foundRow).join('')}</div>`
+    : found.length
+      ? `<p class="note-line">${T(macScreens ? 'nearby.mac.allInBook' : 'nearby.lan.allInBook')}</p>`
       : `<div class="nearby-diagnosis"><p class="note-line" role="status">${S.scanning ? T('nearby.lan.searching') : emptyMessage}</p>
         ${showLocalNetwork && S.scanStatus === 'finished' ? `<p class="note-line">${T('nearby.lan.localNetwork')}</p>` : ''}
-        <div class="nearby-actions">
-          ${showLocalNetwork ? `<button class="btn sm" data-act="sys-local-network">${T('nearby.lan.openSettings')}</button>` : ''}
-          <button class="btn sm" data-act="new">${T('nearby.address')}</button>
-          <button class="btn sm" data-act="mac-setup-guide">${T('nearby.macGuide.title')}</button>
-        </div></div>`;
+      </div>`;
+  const wifi = `<div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}`;
+  if (macScreens) return `<div class="page">${head}${actions}${wifi}</div>`;
   const all = tailPeers();
   const peers = all.filter((p) => !peerInBook(p));
   const t = S.tailnet;
@@ -768,14 +785,12 @@ function renderNearby() {
     : !t.running
       ? `<p class="note-line">${T({ login: 'away.here.login', approval: 'away.here.approval', starting: 'away.here.starting', checking: 'away.here.checking' }[tailscaleState()] || 'nearby.ts.off')}</p>`
       : peers.length
-        ? `<div class="found-list">${peers.map(peerRow).join('')}</div>`
+        ? `<div class="found-list" data-id="nearby-peer-list">${peers.map(peerRow).join('')}</div>`
         : all.length
           ? `<p class="note-line">${T('nearby.ts.allInBook')}</p>`
           : `<p class="note-line">${T('nearby.ts.none')}</p>`) + away;
-  return `<div class="page">${head}
-    <div class="section-head">${I('E701')}${T('common.sameWifi')}<span class="line"></span></div>${lan}
-    <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}
-    ${S.found.length ? `<p class="note-line" style="margin-top:18px">${T('nearby.addManually')}</p>` : ''}</div>`;
+  return `<div class="page">${head}${actions}${wifi}
+    <div class="section-head">${I('E774')}${T('nearby.ts.head')}${t && t.running ? ` · ${esc(t.me.name)}` : ''}<span class="line"></span></div>${ts}</div>`;
 }
 function toggle(key, on, path = 'settings') {
   return `<label class="switch"><input type="checkbox" data-set="${esc(key)}" data-path="${path}" ${on ? 'checked' : ''}><span></span></label>`;
@@ -931,7 +946,9 @@ function renderShareMac() {
         <span>${T('share.hero.mac.text')}</span></div>
         <button class="btn primary" data-act="web-on">${I('E768')}${T('share.web.turnOn')}</button></div>`
     : '';
-  const addr = info.local_name || 'mac.local';
+  const lan = info.local_name
+    ? `<div class="url-row"><code class="url">${esc(info.local_name)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>`
+    : `<span>${T('share.mac.howto.localHostname')}</span>`;
   const ts = info.tailscale ? `<div class="url-row"><code class="url">${esc(info.tailscale)}</code><span class="pill mute">${T('share.pill.tsAnywhere')}</span></div>` : '';
   return `<div class="page share-page">
     ${hero}
@@ -946,7 +963,7 @@ function renderShareMac() {
       <button class="btn" data-act="sys-sharing">${I('E8A7')}${T('share.mac.ss.open')}</button></div>
     <div class="setting last">${I('E946')}<div class="txt"><b>${T('share.mac.howto.title')}</b>
         <span>${info.user ? T('share.mac.howto.user', { user: esc(info.user) }) : T('share.mac.howto.noUser')}</span>
-        <div class="urls"><div class="url-row"><code class="url">${esc(addr)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>${ts}</div>
+        <div class="urls">${lan}${ts}</div>
         <span>${T('share.mac.howto.ssh')}</span></div></div>
   </div>`;
 }
@@ -1102,28 +1119,45 @@ function render() {
   if (nu) { nu.hidden = !S.update; nu.title = S.update ? T('nav.update.title', { version: S.update.version }) : ''; }
   renderTop();
   const c = $('#content');
-  const focusId = document.activeElement && document.activeElement.closest && document.activeElement.closest('[data-id]') && c.contains(document.activeElement) ? document.activeElement.closest('[data-id]').dataset.id : null;
-  const scroll = c.scrollTop;
   const p = S.page;
+  const focused = document.activeElement;
+  const nearbyFocusId = c.contains(focused) && focused.matches('.found[data-id] > button')
+    ? focused.parentElement.dataset.id : null;
+  const device = focused?.closest('.card[data-id], .list-row[data-id]');
+  const focusId = c.contains(device) ? device.dataset.id : null;
+  const focusAction = focused?.closest('button[data-act]')?.dataset.act;
+  const scroll = c.scrollTop;
   morph(c, p === 'files' ? (window.ItdaFiles?.renderBrowser() || '') : p === 'accounts' ? renderAccounts() : p === 'settings' ? renderSettings() : p === 'share' ? renderShare() : p === 'help' ? renderHelp() : p === 'nearby' ? renderNearby() : renderHosts());
   READY.clear();
   c.scrollTop = scroll;
-  if (focusId) {
+  // Moving a keyed row with insertBefore can blur its Add button.
+  if (nearbyFocusId && document.activeElement !== focused) {
+    const action = c.querySelector(`.found[data-id="${CSS.escape(nearbyFocusId)}"] > button`);
+    if (action) action.focus({ preventScroll: true });
+    else (c.querySelector('#nearby-title') || $('#newBtn')).focus();
+  }
+  if (focusId && document.activeElement !== focused) {
     const el = c.querySelector(`.card[data-id="${CSS.escape(focusId)}"], .list-row[data-id="${CSS.escape(focusId)}"]`);
-    if (el) el.focus({ preventScroll: true });
+    const action = focusAction && el?.querySelector(`button[data-act="${CSS.escape(focusAction)}"]`);
+    action?.focus({ preventScroll: true });
+    if (el && document.activeElement !== action) el.focus({ preventScroll: true });
   }
 }
 
-function go(page) {
+function go(page, { macScreens = false } = {}) {
   if (page === 'files' && !window.ITDA_FILE_HOST) return send('files_window', { id: '__network' });
+  const entering = S.page !== page;
+  const focusNearby = page === 'nearby' && S.nearbyMacScreens !== macScreens;
   S.page = page;
+  S.nearbyMacScreens = macScreens;
   S.query = '';
   $('#search').value = '';
   $('#content').scrollTop = 0;
-  if (page === 'nearby' && !S.found.length) scan();
+  if (page === 'nearby' && entering) scan();
   if (page === 'share') { send('web_info'); send('share_info'); }
   if (page === 'settings') send('login_item');
   render();
+  if (focusNearby) $('#nearby-title').focus();
 }
 
 // ---------------------------------------------------------------- background transfers
@@ -1287,7 +1321,7 @@ function openModal(key, html, opts = {}) {
   });
   $('#modals').appendChild(scrim);
   syncModalState();
-  setTimeout(() => {
+  scrim.initialFocusTimer = setTimeout(() => {
     if (topModal() !== scrim) return;
     const first = scrim.querySelector('[autofocus]');
     (first && modalFocusable(scrim).includes(first) ? first : modalFocusable(scrim)[0] || dialog).focus();
@@ -1443,9 +1477,9 @@ function askDeleteAccount(id) {
 const KINDS = {
   mac: { kind: '', os: 'mac', label: 'Mac', get hint() { return T('kind.mac.hint'); }, hostPh: '192.168.0.10, mac-mini.local',
     get user() { return T('kind.mac.user'); }, get userPh() { return T('editor.user.ph.alex'); }, get userHint() { return T('kind.mac.userHint'); }, get pass() { return T('kind.mac.pass'); }, ssh: true },
-  windows: { kind: '', os: 'windows', label: 'Windows · Itda', get hint() { return T('kind.windows.hint'); }, hostPh: 'STUDY-PC.local, 192.168.0.40',
+  windows: { kind: '', os: 'windows', label: 'Windows · Itda', get hint() { return `${T('kind.windows.hint')} ${T('kind.windows.monitors')}`; }, hostPh: 'STUDY-PC.local, 192.168.0.40',
     user: null, get pass() { return T('kind.windows.pass'); }, get passHint() { return T('kind.windows.passHint'); }, ssh: false },
-  rdp: { kind: 'rdp', os: 'windows', get label() { return T('kind.rdp.label'); }, get hint() { return MAC ? T('kind.rdp.hint.mac') : T('kind.rdp.hint.pc'); }, hostPh: 'OFFICE-PC, 192.168.0.40',
+  rdp: { kind: 'rdp', os: 'windows', get label() { return T('kind.rdp.label'); }, get hint() { return MAC ? `${T('kind.rdp.hint.mac')} ${T('kind.rdp.monitors.mac')}` : `${T('kind.rdp.hint.pc')} ${T('kind.rdp.monitors.pc')}`; }, hostPh: 'OFFICE-PC, 192.168.0.40',
     get user() { return T('kind.rdp.user'); }, get userPh() { return T('kind.rdp.userPh'); }, get userHint() { return T('kind.rdp.userHint'); },
     get pass() { return T('kind.rdp.pass'); }, get passHint() { return T('kind.rdp.passHint'); }, ssh: false },
   linux: { kind: '', os: 'linux', get label() { return T('onboard.choice.linux'); }, get hint() { return T('kind.linux.hint'); }, hostPh: 'raspberrypi.local, 192.168.0.30:5901',
@@ -1489,7 +1523,7 @@ function openEdit(init = {}, mode = {}) {
           <label class="switch"><input type="checkbox" id="f-ssh" aria-label="${esc(T('editor.ssh'))}" ${ssh.on ? 'checked' : ''}><span></span></label></div>
         <div class="row" id="ssh-fields" ${ssh.on ? '' : 'hidden'}>
           <div class="field"><label>${T('editor.ssh.user')}</label><input class="input" id="f-ssh-user" value="${esc(ssh.user)}" placeholder="${T('editor.ssh.user.ph')}"></div>
-          <div class="field"><label>${T('editor.ssh.port')}</label><input class="input" id="f-ssh-port" value="${ssh.port || ''}" placeholder="22" inputmode="numeric"><span class="err" id="e-ssh"></span></div>
+          <div class="field"><label>${T('editor.ssh.port')}</label><input class="input" id="f-ssh-port" value="${ssh.port || ''}" placeholder="22" inputmode="numeric"><span class="err" id="e-ssh" role="alert"></span></div>
         </div>
         ${S.sshOk === false ? `<p class="warn-note" id="ssh-missing" ${ssh.on ? '' : 'hidden'}>${I('E7BA')} ${T('editor.ssh.missing')}</p>` : ''}
       </div>`;
@@ -1499,11 +1533,11 @@ function openEdit(init = {}, mode = {}) {
         ${hp.on ? '<label class="switch"><input type="checkbox" id="f-hp" checked><span></span></label>' : (existing ? `<button type="button" class="btn sm" id="hp-enable">${T('editor.hp.enable')}</button>` : '')}</div>
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
   const general = `<div data-pane="general">
-      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="group" aria-labelledby="f-kind-title">
-          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" data-kind="${k}" class="${k === K0 ? 'on' : ''}">${d.label}</button>`).join('')}</div>
+      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
+          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" role="radio" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
-      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host"></span></div>`}
+      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
       ${groupField}
       <div class="field"><label>${T('editor.login')}</label>
         <select class="input" id="f-account">
@@ -1655,6 +1689,41 @@ ${quick ? sshBox : ''}
   };
   const pass = m.querySelector('#f-pass');
   m.querySelector('.reveal').onclick = () => { pass.type = pass.type === 'password' ? 'text' : 'password'; pass.focus(); };
+  const address = m.querySelector('#f-host');
+  const addressError = m.querySelector('#e-host');
+  const sshPort = m.querySelector('#f-ssh-port');
+  const sshPortError = m.querySelector('#e-ssh');
+  const hostMessage = (host) => {
+    if (!host) return T('editor.err.hostRequired');
+    if (/\s/.test(host)) return T('editor.err.hostSpace');
+    // Like split_host, only brackets or a single colon delimit an explicit port.
+    const port = (host.match(/^\[[^\]]+\]:(.*)$/) || host.match(/^[^:\[\]]+:([^:]*)$/))?.[1];
+    return port !== undefined && !(/^\d+$/.test(port) && +port > 0 && +port < 65536) ? T('editor.err.port') : '';
+  };
+  const sshPortMessage = () => {
+    const raw = sshPort.value.trim();
+    return raw !== '' && !(+raw > 0 && +raw < 65536 && /^\d+$/.test(raw)) ? T('editor.err.sshPort') : '';
+  };
+  const setFieldError = (field, error, message) => {
+    field.classList.toggle('bad', !!message);
+    if (message) {
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', error.id);
+    } else {
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-describedby');
+    }
+    error.textContent = message;
+  };
+  // Wait until submission to flag a field, then keep its message in sync as the value changes.
+  address?.addEventListener('input', () => {
+    if (!address.hasAttribute('aria-invalid')) return;
+    const message = hostMessage(address.value.trim());
+    if (message !== addressError.textContent) setFieldError(address, addressError, message);
+  });
+  sshPort.addEventListener('input', () => {
+    if (sshPort.hasAttribute('aria-invalid') && !sshPortMessage()) setFieldError(sshPort, sshPortError, '');
+  });
   // A files-only device has no screen: no display or keyboard settings, and saving opens files.
   const screenParts = (d) => {
     m.querySelectorAll('[data-tab="display"], [data-tab="input"]').forEach((t) => (t.hidden = !!d.files));
@@ -1663,10 +1732,17 @@ ${quick ? sshBox : ''}
     if (go && !quick) go.innerHTML = d.files ? `${I('E8B7')}${T('editor.saveOpenFiles')}` : `${I('E768')}${T('editor.saveConnect')}`;
   };
   screenParts(KD);
-  m.querySelectorAll('.kind-seg button').forEach((b) => (b.onclick = () => {
-    m.querySelectorAll('.kind-seg button').forEach((x) => x.classList.toggle('on', x === b));
+  const kindButtons = [...m.querySelectorAll('.kind-seg button')];
+  kindButtons.forEach((b) => (b.onclick = () => {
+    kindButtons.forEach((x) => {
+      const selected = x === b;
+      x.classList.toggle('on', selected);
+      x.setAttribute('aria-checked', String(selected));
+      x.tabIndex = selected ? 0 : -1;
+    });
     const d = KINDS[b.dataset.kind];
     m.querySelector('.ssh-box').hidden = !d.ssh;
+    if (!d.ssh) setFieldError(sshPort, sshPortError, '');
     m.querySelector('#user-field').hidden = !d.user;
     m.querySelector('#user-label').textContent = d.user || '';
     m.querySelector('#f-user').placeholder = d.userPh || '';
@@ -1682,6 +1758,16 @@ ${quick ? sshBox : ''}
     if (hpb) hpb.hidden = d.kind === 'rdp' || d.os !== 'mac';
     screenParts(d);
   }));
+  m.querySelector('.kind-seg')?.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const index = kindButtons.indexOf(e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const next = kindButtons[(index + step + kindButtons.length) % kindButtons.length];
+    next.click();
+    next.focus();
+  });
   m.querySelector('#f-account').onchange = (e) => {
     if (e.target.value === '__new') {
       e.target.value = '';
@@ -1692,6 +1778,7 @@ ${quick ? sshBox : ''}
   };
   m.querySelector('#f-ssh').onchange = (e) => {
     m.querySelector('#ssh-fields').hidden = !e.target.checked;
+    if (!e.target.checked) setFieldError(sshPort, sshPortError, '');
     const w = m.querySelector('#ssh-missing');
     if (w) w.hidden = !e.target.checked;
   };
@@ -1724,26 +1811,20 @@ ${quick ? sshBox : ''}
     m.querySelectorAll('[data-opt-number]').forEach(c => host.opts[c.dataset.optNumber] = Number(c.value));
     return host;
   };
-  const validate = (host) => {
-    const e = m.querySelector('#e-host');
-    let msg = '';
-    if (!host.host) msg = T('editor.err.hostRequired');
-    else if (/\s/.test(host.host)) msg = T('editor.err.hostSpace');
-    else {
-      // Like split_host, only brackets or a single colon delimit an explicit port.
-      const port = (host.host.match(/^\[[^\]]+\]:(.*)$/)
-        || host.host.match(/^[^:\[\]]+:([^:]*)$/))?.[1];
-      if (port !== undefined && !(/^\d+$/.test(port) && +port > 0 && +port < 65536)) msg = T('editor.err.port');
-    }
-    if (e) { e.textContent = msg; m.querySelector('#f-host').classList.toggle('bad', !!msg); }
-    const raw = m.querySelector('#f-ssh-port').value.trim();
-    const sshBad = host.ssh.on && raw !== '' && !(+raw > 0 && +raw < 65536 && /^\d+$/.test(raw));
-    m.querySelector('#e-ssh').textContent = sshBad ? T('editor.err.sshPort') : '';
-    return !msg && !sshBad;
-  };
   const submit = (then) => {
     const host = collect();
-    if (!validate(host)) { (m.querySelector('#f-host.bad') || m.querySelector('#f-ssh-port') || pass).focus(); return; }
+    const hostError = hostMessage(host.host);
+    const portError = host.ssh.on ? sshPortMessage() : '';
+    const invalid = (hostError && address) || (portError && sshPort);
+    const pane = invalid && invalid.closest('[data-pane]');
+    if (pane?.hidden) m.querySelector(`[data-tab="${pane.dataset.pane}"]`).click();
+    if (address) setFieldError(address, addressError, hostError);
+    setFieldError(sshPort, sshPortError, portError);
+    if (hostError || portError) {
+      clearTimeout(m.initialFocusTimer);
+      (invalid || pass).focus();
+      return;
+    }
     const pw = pass.value;
     const save = host.account ? null : m.querySelector('#f-save').checked;
     saveEditor(m, 'save_host', { host, password: pw || null, save_password: save, then }, ({ id }) => {
@@ -1824,7 +1905,8 @@ function stepsHtml(stage, ssh) {
 
 function showConnecting(id) {
   const h = hostById(id);
-  if (!h) return;
+  // On Windows, mstsc owns the RDP session and Itda reports its launch with a toast.
+  if (!h || (!MAC && h.kind === 'rdp')) return;
   const s = S.sessions[id];
   const img = h.thumb ? `<img class="big-thumb" src="thumb/${esc(h.id)}.png?v=${h.thumb}" alt="" onerror="this.remove()">` : `<div class="logo" style="width:56px;height:56px;border-radius:16px;margin-bottom:18px"></div>`;
   const m = openModal('connecting', `<div class="dialog small" data-for="${esc(id)}"><div class="connecting">${img}

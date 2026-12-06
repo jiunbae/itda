@@ -7,11 +7,10 @@ const pw=await import(process.env.PLAYWRIGHT?pathToFileURL(process.env.PLAYWRIGH
 const local=!process.env.SITE_URL;
 const base=(process.env.SITE_URL||'http://itda.test/docs/').replace(/\/?$/,'/');
 const docs=fileURLToPath(new URL('../docs/',import.meta.url));
-const fontAssets=new Map();
 const out=process.env.SCREENSHOT_DIR||path.join(os.tmpdir(),'itda-landing-qa');fs.mkdirSync(out,{recursive:true});
 const browser=await pw.chromium.launch({headless:true,...(process.env.CHROMIUM?{executablePath:process.env.CHROMIUM}:{})});
 const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
-async function checkoutAssets(context,errors){
+async function checkoutAssets(context){
   // Serve the actual checkout bytes directly. The CI browser no longer has to race a
   // separate static server for the stylesheet, startup script or lazy images.
   await context.route('http://itda.test/docs/**',async route=>{
@@ -23,32 +22,86 @@ async function checkoutAssets(context,errors){
     }
     return route.fulfill({path:file});
   });
-  // Each viewport gets a fresh browser context, but uses the same pinned CSS and font bytes.
-  // A failed download reports the asset immediately instead of measuring fallback metrics.
-  await context.route('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@**',async route=>{
-    const url=route.request().url();
-    if(!fontAssets.has(url)){
-      fontAssets.set(url,(async()=>{
-        const response=await route.fetch({maxRetries:2,timeout:15000});
-        try{
-          if(!response.ok())throw Error(`HTTP ${response.status()}`);
-          const headers=response.headers();
-          delete headers['content-encoding'];
-          delete headers['content-length'];
-          return {headers,body:await response.body()};
-        }finally{await response.dispose();}
-      })());
+}
+async function checkLanguageRouting(){
+  const context=await browser.newContext({locale:'ko-KR',viewport:{width:390,height:1100},deviceScaleFactor:2,colorScheme:'light',reducedMotion:'reduce'});
+  try{
+    if(local)await checkoutAssets(context);
+    const page=await context.newPage();
+    const language=()=>page.locator('html').getAttribute('lang');
+    const download=page.locator('.nav .btn.primary.small');
+    const click=async(link,destination,lang)=>{
+      await link.click();
+      await page.waitForLoadState();
+      const actual=await language();
+      assert(actual===lang,`Language after following a link to ${page.url()}: expected ${lang}, got ${actual}`);
+      assert(page.url()===base+destination,`Expected ${base+destination}, got ${page.url()}`);
+    };
+
+    const imageFile=async selector=>page.locator(selector).evaluate(async img=>{
+      img.loading='eager';
+      await img.decode();
+      return new URL(img.currentSrc).pathname.split('/').pop();
+    });
+    await page.goto(base+'?lang=en');
+    assert(await imageFile('.device-scene .device-laptop img')==='home-light-720.webp','Mobile landing used the wrong address-book image');
+    assert(await imageFile('.device-scene .device-phone img')==='phone-list-260.webp','Mobile landing used the wrong phone image');
+    assert(await page.evaluate(()=>navigator.language==='ko-KR'&&localStorage.getItem('itda.lang')===null),'Language routing must start with a fresh Korean-locale context');
+    assert(await language()==='en'&&await download.and(page.getByRole('link',{name:'Download',exact:true})).isVisible(),'Explicit English landing page should have a named Download link');
+    assert(await download.getAttribute('href')==='https://github.com/jiunbae/itda/releases/latest','External download URL changed');
+    await click(page.getByRole('link',{name:/Quick[- ]start guide/i}),'start.html?lang=en','en');
+    assert(await imageFile('[data-full-light="img/home-light.png"] img')==='home-light-720.webp','Mobile guide used the wrong address-book image');
+    assert(await imageFile('a[href^="img/editor.png"] img')==='editor-770.webp','Mobile guide used the wrong editor image');
+    await click(page.locator('header .brand'),'?lang=en','en');
+    await click(page.getByRole('link',{name:/Use it on a phone/}),'start.html?lang=en#browser','en');
+    assert(await page.locator('#browser:target').count()===1,'Cross-page guide fragment missed its target');
+
+    const mac=page.locator('.paths a').first();
+    assert(await mac.getAttribute('href')==='#mac','In-page guide anchor was rewritten');
+    await click(mac,'start.html?lang=en#mac','en');
+    assert(await page.locator('#mac:target').count()===1,'In-page guide fragment missed its target');
+    const paths=page.locator('.paths');
+    for(const [name,id] of [[/^File browser/,'files'],[/^Troubleshooting/,'trouble']]){
+      const link=paths.getByRole('link',{name});
+      assert(await link.isVisible(),`Mobile guide is missing a quick link to #${id}`);
+      await link.press('Enter');
+      assert(await page.locator(`#${id}:target`).evaluate(section=>document.activeElement===section),`Keyboard navigation missed #${id}`);
     }
-    try{await route.fulfill(await fontAssets.get(url));}
-    catch(error){errors.push(`Font asset ${url}: ${error.message}`);await route.abort();}
-  });
+    const faq=page.locator('footer').getByRole('link',{name:'FAQ',exact:true});
+    await click(faq,'?lang=en#faq','en');
+    assert(await page.locator('#faq:target').count()===1,'Cross-page landing fragment missed its target');
+
+    await click(page.getByRole('link',{name:/Use it on a phone/}),'start.html?lang=en#browser','en');
+    await page.locator('.lang [data-set="ko"]').click();
+    assert(page.url()===base+'start.html?lang=ko#browser','Language control left a stale shareable URL or lost the fragment');
+    assert(await paths.getByRole('link',{name:/^파일 브라우저/}).isVisible(),'Korean guide is missing a file browser quick link');
+    assert(await paths.getByRole('link',{name:/^문제 해결/}).isVisible(),'Korean guide is missing a troubleshooting quick link');
+    await click(faq,'?lang=ko#faq','ko');
+
+    if(local){
+      // Exercise explicit target overrides and query parameters absent from the production links.
+      await page.route(base+'index.html?lang=en',route=>route.fulfill({contentType:'text/html',body:`
+        <!doctype html><html lang="ko"><body>
+          <a id="override" href="./start.html?from=landing&amp;lang=ko#files">Korean guide</a>
+          <a id="relative" href="./start.html?from=landing#files">File guide</a>
+          <script src="site.js"></script>
+        </body></html>`}));
+      await page.goto(base+'index.html?lang=en');
+      assert(await language()==='en','Explicit URL did not take precedence over the saved Korean choice');
+      assert(await page.locator('#relative').evaluate(a=>a.href)===base+'start.html?from=landing&lang=en#files','Relative link lost its query or fragment');
+      await click(page.locator('#override'),'start.html?from=landing&lang=ko#files','ko');
+    }
+    console.log('PASS: explicit language routing at 390px in a fresh Korean-locale context');
+  }finally{await context.close();}
 }
 try{
+  await checkLanguageRouting();
   for(const width of [360,390,768,1024,1440]) for(const colorScheme of ['light','dark']) for(const lang of ['ko','en']){
     const context=await browser.newContext({locale:'ko-KR',viewport:{width,height:1100},colorScheme,reducedMotion:'reduce'});
-    const errors=[];
-    if(local)await checkoutAssets(context,errors);
+    const errors=[], webFonts=[];
+    if(local)await checkoutAssets(context);
     const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+    page.on('request',r=>{if(r.resourceType()==='font')webFonts.push(r.url());});
     page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
     // A browser aborts in-flight film range requests when the page moves on: not a failure.
     page.on('requestfailed',r=>{if(/\/media\/itda-film\.(webm|mp4)$/.test(r.url())&&r.failure()?.errorText==='net::ERR_ABORTED')return;errors.push(r.url()+': '+r.failure()?.errorText);});
@@ -71,6 +124,9 @@ try{
       }));
       assert(ready.script&&ready.style&&ready.galleries,`Site assets did not initialize at ${where}: ${JSON.stringify(ready)}`);
       assert(await page.evaluate(()=>document.documentElement.lang)===lang,'Language switch failed');
+      const download=page.locator('.nav .btn.primary.small');
+      const namedDownload=l=>download.and(page.getByRole('link',{name:l==='ko'?'다운로드':'Download',exact:true}));
+      assert(await namedDownload(lang).isVisible(),`Header download link missing its ${lang} accessible name at ${where}`);
       assert((await page.locator('meta[name="description"]').getAttribute('content')).includes(lang==='ko'?'파일 브라우저':'file browser'),'Description language stale');
       const broken=await page.evaluate(()=>[...document.images].filter(i=>!i.complete||!i.naturalWidth).map(i=>i.currentSrc));
       assert(!broken.length,`Broken images: ${broken}`);
@@ -133,11 +189,15 @@ try{
           await page.locator('.browser-devices').screenshot({path:path.join(out,`phone-feature-${colorScheme}.png`)});
         }
       }
+      const nextLang=lang==='ko'?'en':'ko';
+      await page.locator('.lang button[data-set="'+nextLang+'"]').click();
+      assert(await page.evaluate(()=>document.documentElement.lang)===nextLang,'Language control not interactive');
+      assert(await namedDownload(nextLang).isVisible(),`Header download link missing its ${nextLang} accessible name after switching at ${where}`);
+      await page.evaluate(()=>document.fonts.ready.then(()=>{}));
     }
     assert(!errors.length,`Runtime errors: ${errors}`);
-    await page.locator('.lang button[data-set="'+(lang==='ko'?'en':'ko')+'"]').click();
-    assert(await page.evaluate(()=>document.documentElement.lang)!==lang,'Language control not interactive');
+    assert(!webFonts.length,`Unexpected web-font requests at ${width}/${colorScheme}/${lang}: ${webFonts}`);
     await context.close();
   }
-  console.log('PASS: 40 landing/guide layouts, 5 widths, KO/EN, light/dark, images, anchors, device ratios, readable file details, full-window overviews, platform tabs, image viewer and language controls');
+  console.log('PASS: 40 landing/guide layouts, 5 widths, KO/EN, light/dark, images, anchors, device ratios, readable file details, full-window overviews, platform tabs, image viewer, language controls, localized header download link names and zero web-font requests');
 }finally{await browser.close();}

@@ -1,5 +1,5 @@
-// The connection editor against the real web/ frontend (no app): group chips, the
-// high-performance block and its events, and Enter while composing Korean.
+// The connection editor against the real web/ frontend (no app): accessible type selection and validation,
+// group chips, the high-performance block and its events, and Enter while composing Korean.
 //   PLAYWRIGHT=/path/to/playwright/index.mjs CHROMIUM=/path/to/chrome node scripts/editor-e2e.mjs
 import http from "node:http";
 import fs from "node:fs";
@@ -8,6 +8,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
 const pw = await import(process.env.PLAYWRIGHT ? pathToFileURL(process.env.PLAYWRIGHT).href : "playwright");
 const assert = (c, m) => { if (!c) throw new Error(m); };
+const assertFieldError = async (field, error, message) => {
+  assert(await error.isVisible() && await error.innerText() === message, `missing inline error: ${message}`);
+  assert(await field.getAttribute("aria-invalid") === "true", `field is not marked invalid: ${message}`);
+  assert(await field.getAttribute("aria-describedby") === await error.getAttribute("id"), `field does not describe its error: ${message}`);
+  assert(await error.getAttribute("role") === "alert", `inline error is not a live alert: ${message}`);
+  assert(await field.evaluate(el => document.activeElement === el), `invalid field did not receive focus: ${message}`);
+};
+const assertFieldErrorCleared = async (field, error) => {
+  assert(await error.textContent() === "", "inline error remains after correction");
+  assert(await field.getAttribute("aria-invalid") === null, "invalid state remains after correction");
+  assert(await field.getAttribute("aria-describedby") === null, "error relationship remains after correction");
+};
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, "http://localhost").pathname;
   try {
@@ -65,6 +77,16 @@ try {
   ];
   const windowsSaved = () => windows.evaluate(() => (window.sent || []).filter(x => x.cmd === "save_host"));
   const address = windowsEditor.getByRole("textbox", { name: "Address", exact: true });
+  const addressError = windowsEditor.locator("#e-host");
+  await connectionTab.click();
+  await windowsEditor.locator('[data-x="save"]').click();
+  await assertFieldError(address, addressError, "Enter an address");
+  await address.fill("invalid address");
+  await windowsEditor.locator('[data-x="save"]').click();
+  await assertFieldError(address, addressError, "An address can’t contain spaces");
+  assert((await windowsSaved()).length === 0, "invalid address was saved");
+  await address.fill("nas.local");
+  await assertFieldErrorCleared(address, addressError);
   for (const [value, valid] of addressCases) {
     const before = (await windowsSaved()).length;
     await address.fill(value);
@@ -72,7 +94,7 @@ try {
     const saves = await windowsSaved();
     assert(saves.length === before + Number(valid), `unexpected validation result for ${value}`);
     if (!valid) {
-      assert(await windowsEditor.locator("#e-host").innerText(), `no validation message for ${value}`);
+      await assertFieldError(address, addressError, "The port number isn’t valid");
       continue;
     }
     const { host, request } = saves.at(-1);
@@ -101,6 +123,23 @@ try {
   const pc = { id: "pc", name: "PC", host: "pc.local", user: "a", os: "windows", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } };
   const saved = () => page.evaluate(() => (window.sent || []).filter((x) => x.cmd === "save_host"));
   await page.evaluate(([a, b]) => { itda.recv({ type: "state", hosts: [a, b], settings: { onboarded: true, theme: "light", defaults: {} } }); }, [mac, pc]);
+  await page.getByRole('button', { name: '공유', exact: true }).click();
+  const shareAddresses = page.locator('.share-page .urls code');
+  assert(await shareAddresses.count() === 0, 'Share displayed an address before receiving the Mac hostname');
+  const reportShare = local_name => page.evaluate(local_name => itda.recv({
+    type: 'share', builtin: true, local_name, user: 'alex', tailscale: 'studio.example.ts.net',
+  }), local_name);
+  await reportShare('');
+  const hostnameHint = page.locator('.share-page').getByText(/로컬 호스트 이름/);
+  assert(await hostnameHint.isVisible(), 'missing Mac hostname has no recovery instructions');
+  assert(await shareAddresses.count() === 1 && await shareAddresses.first().innerText() === 'studio.example.ts.net', 'missing LAN hostname hid or replaced the reported Tailscale address');
+  await page.getByRole('button', { name: '공유 설정 열기' }).click();
+  assert(await page.evaluate(() => sent.at(-1)?.url === 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'), 'hostname recovery did not request Sharing settings');
+  await reportShare('studio.local');
+  assert(await shareAddresses.count() === 2 && await shareAddresses.first().innerText() === 'studio.local', 'reported LAN hostname did not appear');
+  assert(await hostnameHint.count() === 0, 'hostname recovery hint remained after the hostname arrived');
+  await page.getByRole('button', { name: '모든 연결', exact: true }).click();
+  console.log('PASS: Share uses the reported Mac hostname and provides recovery when unavailable');
   await page.setViewportSize({ width: 720, height: 450 });
   assert(await page.getByRole('button', { name: '파일 브라우저', exact: true }).count() === 1, 'collapsed navigation lost its name');
   assert(await page.getByRole('button', { name: '설정', exact: true }).count() === 1, 'collapsed settings lost its name');
@@ -118,6 +157,13 @@ try {
   // nested confirmations; closing restores the actual trigger rather than <body>.
   assert(await page.getByRole('dialog', { name: '연결 편집' }).count() === 1, 'editor has no named dialog');
   const namedEditor = page.getByRole('dialog', { name: '연결 편집' });
+  const typeGroup = editor => editor.getByRole('radiogroup', { name: '종류', exact: true });
+  const assertType = async (types, name) => {
+    assert(await types.getByRole('radio', { checked: true }).count() === 1, `expected one checked type for ${name}`);
+    assert(await types.getByRole('radio', { checked: false }).count() === 4, `expected four unchecked types for ${name}`);
+    assert(await types.getByRole('radio', { name, exact: true, checked: true }).count() === 1, `${name} is not checked`);
+  };
+  await assertType(typeGroup(namedEditor), 'Mac');
   for (const name of ['이름', '주소', 'Mac 계정 이름']) {
     assert(await namedEditor.getByRole('textbox', { name, exact: true }).isVisible(), `missing textbox label: ${name}`);
   }
@@ -143,6 +189,39 @@ try {
   await page.locator('#newBtn').focus();
   await page.keyboard.press('Enter');
   await settled();
+  const newEditor = page.getByRole('dialog', { name: '새 연결', exact: true });
+  const newTypes = typeGroup(newEditor);
+  await assertType(newTypes, 'Mac');
+  await newEditor.locator('[data-tab=general]').focus();
+  await page.keyboard.press('Tab');
+  const macType = newTypes.getByRole('radio', { name: 'Mac', exact: true });
+  assert(await macType.evaluate(radio => document.activeElement === radio), 'Tab did not enter the Type group on its selected option');
+  await page.keyboard.press('ArrowRight');
+  await assertType(newTypes, 'Windows · Itda');
+  await page.keyboard.press('ArrowDown');
+  await assertType(newTypes, 'Windows 원격 데스크톱');
+  await page.keyboard.press('ArrowRight');
+  await assertType(newTypes, 'Linux · 기타 VNC');
+  await newEditor.locator('[data-tab=conn]').click();
+  assert(await newEditor.getByRole('checkbox', { name: 'SSH로 암호화해서 연결' }).isVisible(), 'Linux SSH toggle is hidden');
+  await newEditor.locator('[data-tab=general]').click();
+  const linuxType = newTypes.getByRole('radio', { checked: true });
+  await linuxType.focus();
+  await page.keyboard.press('ArrowRight');
+  await assertType(newTypes, '파일만 (SSH)');
+  await page.keyboard.press('ArrowDown');
+  await assertType(newTypes, 'Mac');
+  await page.keyboard.press('ArrowUp');
+  const filesType = newTypes.getByRole('radio', { checked: true });
+  assert(await filesType.evaluate(radio => radio.dataset.kind === 'files' && document.activeElement === radio), 'arrow did not wrap to and focus Files only');
+  await page.keyboard.press('Space');
+  await assertType(newTypes, '파일만 (SSH)');
+  await page.keyboard.press('Tab');
+  assert(await newEditor.locator('#f-name').evaluate(input => document.activeElement === input), 'Tab did not leave the Type group');
+  assert(await newEditor.getByLabel('SSH 암호', { exact: true }).isVisible(), 'files-only SSH password is hidden');
+  await newEditor.locator('[data-tab=conn]').click();
+  assert(await newEditor.getByLabel('SSH로 암호화해서 연결', { exact: true }).isHidden(), 'files-only SSH tunnel toggle is visible');
+  assert((await saved()).length === 0, 'keyboard activation of a type saved the dialog');
   await page.keyboard.press('Escape');
   assert(await page.locator('#newBtn').evaluate(e => document.activeElement === e), 'editor did not restore trigger focus');
   await page.evaluate(h => openEdit(h), mac);
@@ -165,8 +244,23 @@ try {
   const sshToggle = namedEditor.getByRole('checkbox', { name: 'SSH로 암호화해서 연결', exact: true });
   await sshToggle.check();
   assert(await namedEditor.getByLabel('SSH 사용자', { exact: true }).isVisible(), 'SSH user field is unnamed');
-  assert(await namedEditor.getByLabel('SSH 포트', { exact: true }).isVisible(), 'SSH port field is unnamed');
+  const sshPort = namedEditor.getByLabel('SSH 포트', { exact: true });
+  const sshPortError = namedEditor.locator('#e-ssh');
+  assert(await sshPort.isVisible(), 'SSH port field is unnamed');
+  await sshPort.fill('65536');
+  await namedEditor.locator('[data-tab=general]').click();
+  await namedEditor.locator('[data-x=save]').click();
+  await assertFieldError(sshPort, sshPortError, '1–65535 사이의 숫자');
+  await sshPort.press('Enter');
+  await assertFieldError(sshPort, sshPortError, '1–65535 사이의 숫자');
+  assert((await saved()).length === 0, 'invalid SSH port was saved');
+  await sshPort.fill('2222');
+  await assertFieldErrorCleared(sshPort, sshPortError);
+  await sshPort.fill('abc');
+  await sshPort.press('Enter');
+  await assertFieldError(sshPort, sshPortError, '1–65535 사이의 숫자');
   await sshToggle.uncheck();
+  await assertFieldErrorCleared(sshPort, sshPortError);
   await page.locator("#hp-enable").click();
   assert((await page.evaluate(() => sent.at(-1))).cmd === "hp_upgrade", "켜기 did not ask for the upgrade");
   assert(await page.locator('[data-key=edit] .hp-setup').count() === 1, 'HP guide is outside editor keyboard scope');
@@ -174,7 +268,10 @@ try {
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => !!document.activeElement.closest('[data-key=edit]')), 'Tab escaped via HP guide');
 
-  await page.evaluate((h) => { itda.recv({ type: "hosts", hosts: [{ ...h, hp: { on: true, port: 5910 } }] }); itda.recv({ type: "hp", id: h.id, ready: true, screen: true, access: true }); }, mac);
+  await page.evaluate(([h, other]) => {
+    itda.recv({ type: "hosts", hosts: [{ ...h, hp: { on: true, port: 5910 } }, other] });
+    itda.recv({ type: "hp", id: h.id, ready: true, screen: true, access: true });
+  }, [mac, pc]);
   await page.locator("#f-lan").fill(" 192.168.32.32 ");
   await page.locator("[data-x=save]").click();
   const s1 = (await saved()).at(-1).host;
@@ -198,13 +295,16 @@ try {
   // Another connection's HP result leaves this editor alone.
   await page.evaluate((h) => openEdit(h), pc);
   await settled();
+  const savedTypes = typeGroup(namedEditor);
+  await assertType(savedTypes, 'Windows · Itda');
   await page.locator("[data-tab=conn]").click();
   assert(await page.locator(".hp-box").isHidden(), "HP block shown for a Windows connection");
   await page.evaluate(() => itda.recv({ type: "hp", id: "mac", ready: true, screen: true, access: true }));
   assert(await page.locator(".hp-box").isHidden(), "another connection's HP event changed this editor");
   // Switching the kind to Mac shows it.
   await page.locator("[data-tab=general]").click();
-  await page.locator('.kind-seg [data-kind="mac"]').click();
+  await savedTypes.getByRole('radio', { name: 'Mac', exact: true }).click();
+  await assertType(savedTypes, 'Mac');
   await page.locator("[data-tab=conn]").click();
   assert(await page.locator(".hp-box").isVisible(), "HP block missing after switching to Mac");
   // A late remote-guide failure remains visible after the guide panel closes.
@@ -307,6 +407,7 @@ try {
   assert(await nasRow.count() === 1 && (await nasRow.innerText()).includes("파일만 (SSH)") && (await nasRow.innerText()).includes("SSH 2222"), "SSH-only NAS not offered as files-only with its port");
   assert(await page.locator('[data-act="add-found"][data-host="pi.local"]').count() === 0, "a saved SSH device was offered again");
   const savedNasFound = { ...nasFound, name: "NAS again", host: "nas.local:2222", hostname: "nas.local", ip: "192.168.0.69" };
+  assert(await page.evaluate(() => sent.at(-1)?.cmd === 'scan'), 'Entering Nearby with cached devices did not refresh discovery');
   await page.evaluate(([a, b, c]) => itda.recv({ type: "found", found: [a, b, c], scan_status: "finished" }), [nasFound, savedPi, savedNasFound]);
   assert(await page.locator('[data-act="add-found"][data-host="nas.local:2222"]').count() === 0, "the saved files-only NAS was offered again");
   // That files-only entry doesn't hide the same machine's screen turned on later.
@@ -319,6 +420,17 @@ try {
   assert(await page.locator('.kind-seg [data-kind="files"]').getAttribute("class") === "on", "SSH-only NAS not added as files-only");
   assert(await page.locator("#f-host").inputValue() === "backup.local:2222", `port not prefilled: ${await page.locator("#f-host").inputValue()}`);
   await page.evaluate(() => { closeModal(); S.hosts = S.hosts.filter(h => h.id !== "pi"); itda.recv({ type: "found", found: [], scan_status: "finished" }); });
+  // Choosing how to open a Windows PC says what each way does with several monitors, and a
+  // Remote Desktop card says it opens one screen.
+  await page.evaluate(() => openEdit({ os: "windows", kind: "rdp", host: "office.local" }));
+  await settled();
+  assert((await page.locator("#kind-hint").innerText()).includes("가상 화면 하나"), `RDP kind hint: ${await page.locator("#kind-hint").innerText()}`);
+  await page.locator('.kind-seg [data-kind="windows"]').click();
+  assert((await page.locator("#kind-hint").innerText()).includes("모니터마다"), "Itda sharing hint lacks the monitors note");
+  await page.evaluate(() => closeModal());
+  await page.evaluate((h) => { itda.recv({ type: "hosts", hosts: [...S.hosts, h] }); go("all"); }, { id: "office", name: "Office", host: "office.local", user: "a", kind: "rdp", os: "windows", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } });
+  assert((await page.locator('.card[data-id="office"]').innerText()).includes("화면 1개"), "RDP card doesn't say it opens one screen");
+  await page.evaluate(() => itda.recv({ type: "hosts", hosts: S.hosts.filter((h) => h.id !== "office") }));
   // Helping a Mac away from home: this computer's next Tailscale step for each state, the
   // other side's steps to send, and the other Mac offered once it shows up.
   const awayStep = () => page.locator('[data-away-step="here"]');
@@ -468,7 +580,7 @@ try {
   console.log('PASS: Bonjour diagnoses, settings, retry, address, advertised Mac errors and bilingual setup guide');
 
   assert(!errors.length, `page errors: ${errors}`);
-  console.log("PASS: address validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
+  console.log("PASS: accessible type selection, address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
   await browser.close();
   server.close();

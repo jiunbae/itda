@@ -1,6 +1,6 @@
 # Winscard
 
-[![](https://docs.rs/winscard/badge.svg)](https://docs.rs/winscard/) [![](https://img.shields.io/crates/v/winscard)](https://crates.io/crates/winscard)
+[![](https://docs.rs/winscard/badge.svg)](https://docs.rs/winscard/) [![](https://img.shields.io/crates/v/winscard)](https://docs.rs/crate/winscard)
 
 Provides a Rust implementation of emulated smart cards and exports useful traits to help working with the [WinSCard] API.
 

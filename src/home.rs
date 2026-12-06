@@ -1840,12 +1840,17 @@ fn hp_request(id: &str, action: HpAction) {
         return hp_error(id, &action, tr!("ssh.hostKeyPending").into());
     }
     let pass = crate::gateway::typed(id).or_else(|| login.pass.clone()).unwrap_or_default();
-    let cfg = crate::hp_upgrade::ssh_cfg_with(&host, &login, pass);
-    let address = crate::tunnel::host_key_name(&cfg.host, cfg.port);
-    let targets = VecDeque::from([SshTarget { cfg: cfg.clone(), fallback: false }]);
-    let start = SshStart { id: id.to_string(), address, targets, operation: SshOperation::HighPerformance { cfg, action } };
-    let (token, cancelled) = begin_ssh_check(id);
-    std::thread::spawn(move || check_ssh_keys(Box::new(start), token, &cancelled, None));
+    let id = id.to_string();
+    let (token, cancelled) = begin_ssh_check(&id);
+    std::thread::spawn(move || {
+        // A live high-performance session may have used the authenticated LAN fallback.
+        let route = if host.hp.on { host.reachable() } else { host };
+        let cfg = crate::hp_upgrade::ssh_cfg_with(&route, &login, pass);
+        let address = crate::tunnel::host_key_name(&cfg.host, cfg.port);
+        let targets = VecDeque::from([SshTarget { cfg: cfg.clone(), fallback: false }]);
+        let start = SshStart { id, address, targets, operation: SshOperation::HighPerformance { cfg, action } };
+        check_ssh_keys(Box::new(start), token, &cancelled, None);
+    });
 }
 
 fn hp_error(id: &str, action: &HpAction, error: String) {
@@ -2150,7 +2155,7 @@ fn drain() {
                     SERVING_PORT.store(0, Relaxed);
                 }
                 *TS_ERR.lock().unwrap() = r.err().unwrap_or_default();
-                scan_tailnet();
+                scan_tailnet(false);
                 send(web_info());
             }
             Event::WebEdit(mut v, done) => {
@@ -2397,7 +2402,8 @@ fn start_discovery() {
         // that is still there, so it only counts as gone after a few misses.
         let mut seen = std::collections::BTreeMap::<String, u32>::new();
         loop {
-            scan_tailnet();
+            let refresh_ssh = std::mem::take(&mut *SCAN_WAKE.lock().unwrap());
+            scan_tailnet(refresh_ssh);
             let mut scan = crate::mdns::browse(Duration::from_millis(1500));
             let found = &mut scan.found;
             found.retain(|f| f.name.to_ascii_lowercase() != me && !f.hostname.to_ascii_lowercase().starts_with(&format!("{me}.")));
@@ -2409,8 +2415,7 @@ fn start_discovery() {
             // Always answer: a scan the page asked for waits for this.
             post(Event::Found(scan));
             let g = SCAN_WAKE.lock().unwrap();
-            let (mut g, _) = SCAN_CV.wait_timeout_while(g, probe_interval(), |w| !*w).unwrap();
-            *g = false;
+            drop(SCAN_CV.wait_timeout_while(g, probe_interval(), |w| !*w).unwrap());
         }
     });
 }
@@ -2435,9 +2440,9 @@ fn bonjour_changes<'a>(seen: &mut std::collections::BTreeMap<String, u32>, found
 }
 
 /// Devices on the user's tailnet: reachable from anywhere, not just this Wi-Fi.
-fn scan_tailnet() {
-    std::thread::spawn(|| {
-        let st = crate::tailscale::status(Some(&store::load_hosts()));
+fn scan_tailnet(refresh_ssh: bool) {
+    std::thread::spawn(move || {
+        let st = crate::tailscale::status(Some(&store::load_hosts()), refresh_ssh);
         if !st.installed {
             return;
         }

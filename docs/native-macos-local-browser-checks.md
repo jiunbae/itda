@@ -83,7 +83,7 @@ Unregister only the unique bundle, remove its exact UUID caches/preferences/save
 state and both generated workspaces. Preserve failure receipts if cleanup or any
 controller command fails; normal cleanup must not rewrite them into a PASS.
 
-The current [receipt](../assessments/evidence/native-macos-local-browser.json) records
+The retained [receipt](../assessments/evidence/native-macos-local-browser.json) records
 the component observations separately from a rejected unsupported supervisor
 command. Its supervisor status remains `failed-cleaned`. It is a private ad-hoc
 candidate with package version 1.0.3 at the later PR #121 source, not the published
