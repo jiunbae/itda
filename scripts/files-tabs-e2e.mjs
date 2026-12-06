@@ -27,10 +27,11 @@ try{
    const entry=(name,dir=false)=>({name,dir,size:100,modified:1780000000});
    // studio and build answer; slow never finishes connecting (used for cancel).
    const homes={studio:'/Users/alex',build:'/home/dev',fresh:'/fresh'};
-   const tree={'/Users/alex':[entry('Docs',true),entry('Alpha-A.txt')],'/Users/alex/Docs':[entry('Inside-A.txt')],'/Users/alex/uncached':[entry('nested',true)],'/Users/alex/uncached/nested':[entry('Nested.txt')],'/home/dev':[entry('Beta-B.txt')],'/fresh':[entry('Fresh.txt')],'/local':[entry('Local.txt')]};
+   const tree={'/Users/alex':[entry('Docs',true),entry('Alpha-A.txt')],'/Users/alex/Docs':[entry('Inside-A.txt')],'/Users/alex/uncached':[entry('nested',true)],'/Users/alex/uncached/nested':[entry('Nested.txt')],'/Users/alex/pending':[entry('Arrived.txt')],'/home/dev':[entry('Beta-B.txt')],'/fresh':[entry('Fresh.txt')],'/local':[entry('Local.txt')]};
    window.testPackets=[];
    window.ipc={postMessage:raw=>{const m=JSON.parse(raw);if(['files_clipboard','files_sort','files_drag_release'].includes(m.cmd)){testPackets.push(m);return;}if(m.cmd!=='files')return;testPackets.push(m);
     const result={...m,type:'files_result',ok:true};
+    if(m.op==='connect'&&m.options?.method==='smb'){window.heldNativeReply={...result,op:'native',data:{}};return;}
     if(m.op==='connect'){if(!homes[m.id])return;result.data={path:homes[m.id],entries:tree[homes[m.id]],local_path:'/local',local_entries:tree['/local'],rsync:true};}
     else if(m.op==='list')result.data={path:m.path,entries:window.sortTesting&&m.path==='/Users/alex' ? [entry('Folder2',true),{...entry('file10.txt'),size:20,modified:300},{...entry('Zebra.pdf'),size:5,modified:100},entry('Docs',true),{...entry('file2.txt'),size:20,modified:200}] : tree[m.path]||[]};
     else return;
@@ -473,6 +474,34 @@ try{
    await p.evaluate(()=>{window.holdListReplies=false;for(const reply of heldListReplies.splice(0))itda.recv(reply);});
    const restored=(await packets()).slice(beforeRestore).filter(m=>m.op==='list'&&m.path===ancestor);
    assert(restored.length===1&&restored[0].id==='studio','Cancelling did not resume the previous device’s ancestor listing');
+   await mode('list');
+  }
+  // An already returned visit should be applied on restore without another remote listing.
+  await p.evaluate(()=>S.hosts.push({id:'share',name:'SMB Share',host:'share.local',files:{method:'smb',share:'smb://share.local/test'}}));
+  for(const native of [false,true]){
+   const path=native?'/Users/alex/unavailable':'/Users/alex/pending';
+   const device=native?'share':'slow';
+   await p.evaluate(path=>{
+    window.holdListReplies=true;
+    ItdaFiles.launch(S.hosts.find(h=>h.id==='studio'),false,path);
+   },path);
+   await layer.locator(`[data-device="${device}"]`).first().click();
+   await p.locator('.files-setup').waitFor();
+   await p.evaluate(({path,native})=>{
+    const reply=heldListReplies.splice(0).find(m=>m.path===path);
+    if(reply?.id!=='studio')throw Error('Expected the previous device’s pending folder reply');
+    window.holdListReplies=false;
+    itda.recv(native?{...reply,ok:false,error:'Pending folder unavailable'}:reply);
+    itda.recv({...reply,seq:reply.seq-1,ok:false,error:'Older folder reply'});
+   },{path,native});
+   assert(!await row('Arrived.txt').isVisible()&&!await layer.locator('.files-error').isVisible(),'A previous device reply appeared during connection');
+   if(native)await p.evaluate(()=>itda.recv(heldNativeReply));
+   else await p.locator('.files-setup [data-close]').click();
+   if(native){
+    assert(await layer.locator('.files-error').textContent()==='Pending folder unavailable','Native handoff lost the pending folder error');
+    assert(await row('Arrived.txt').isVisible(),'Failed folder visit discarded the last good listing');
+   }else assert(await row('Arrived.txt').isVisible(),'Cancelling left the previous device’s folder loading');
+   assert((await packets()).filter(m=>m.op==='list'&&m.path===path).length===1,'The already finished folder had to be requested again');
   }
   assert(!errors.length,errors.join('\n'));
   await c.close();

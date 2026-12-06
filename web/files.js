@@ -807,15 +807,10 @@
     setup.querySelector("[data-close]").onclick = () => {
       pendingDeviceDrop = null;
       if (tabSwitch) {
-        // Cancelled: the tab returns to its previous device untouched.
         if (setupStarted && !fileTabs.some(t => t.host?.id === host.id)) call("disconnect");
-        const { previous } = tabSwitch;
-        tabSwitch = null;
         setup.remove();
         setup = null;
-        useHost(previous);
-        renderPanes();
-        layer.querySelector(".files-list")?.focus({ preventScroll: true });
+        restorePreviousDevice();
         return;
       }
       if (setupStarted) {
@@ -894,6 +889,14 @@
     }
     pendingFolder = path;
     open(h, true, password);
+  }
+  function restorePreviousDevice() {
+    const { previous, remoteListing } = tabSwitch;
+    tabSwitch = null;
+    useHost(previous);
+    if (remoteListing?.seq === panes.remote.seq) message(remoteListing);
+    else renderPanes();
+    layer.querySelector(networkMode ? "[data-search]" : ".files-list")?.focus({ preventScroll: true });
   }
   // A connection opened inside an existing window fills the current tab only.
   function adopt(data) {
@@ -2517,8 +2520,14 @@
     // remote context at dispatch, which can change while the local folder loads.
     const localListing = layer && m.op === "list" && m.side === "local";
     if (!host || (m.id !== host.id && !localListing)) {
-      // The tab moved to another device; let its folder be asked for again on return.
-      if (m.op === "list") columnRequests.delete(m.seq);
+      if (m.op === "list") {
+        columnRequests.delete(m.seq);
+        // If the switch is cancelled or handed off to Finder/Explorer, the old tab
+        // still owns its pending visit. Apply the reply only after restoring that tab.
+        if (m.side === "remote" && tabSwitch?.previous.id === m.id && panes.remote.busy && m.seq === panes.remote.seq) {
+          tabSwitch.remoteListing = m;
+        }
+      }
       if (m.op === "preview" && m.data?.url) send("files_preview_release", {page:pageToken,url:m.data.url});
       return true;
     }
@@ -2559,11 +2568,7 @@
       if (tabSwitch) {
         // A native SMB handoff opens Explorer/Finder; it must not close this
         // workspace or replace the tab with an unconnected device's context.
-        const { previous } = tabSwitch;
-        tabSwitch = null;
-        useHost(previous);
-        renderPanes();
-        layer.querySelector(networkMode ? "[data-search]" : ".files-list")?.focus({ preventScroll: true });
+        restorePreviousDevice();
       } else if (window.ITDA_FILE_HOST && fileTabs.length === 1) {
         send("files_window", { id: host.id, window: fileWindow(), close: true });
       }
