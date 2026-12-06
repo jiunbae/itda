@@ -9,7 +9,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const pw=await import(process.env.PLAYWRIGHT?pathToFileURL(process.env.PLAYWRIGHT).href:'playwright');
 const host={id:'imac',label:'iMac',host:'imac.local',os:'mac',kind:'vnc',hp:{on:true,native:false},has_pw:true};
 let mode={hp:false,setup:false,locked:true,reason:'화면이 잠겨 있어 고성능 모드로 보여 줄 수 없습니다'},ready=false,readyAsked=0,modeAsked=0;
-let holdReady=false,heldResponse;
+let holdReady=false,heldResponse,holdMode=false,failMode=false,modeAborted=0;
 const server=http.createServer((req,res)=>{
  const url=new URL(req.url,'http://localhost');
  if(url.pathname.startsWith('/api/')){
@@ -19,7 +19,12 @@ const server=http.createServer((req,res)=>{
    if(holdReady){heldResponse=res;return;}
    return res.end(JSON.stringify({ready}));
   }
-  if(url.pathname.startsWith('/api/mode/')){modeAsked++;return res.end(JSON.stringify(mode));}
+  if(url.pathname.startsWith('/api/mode/')){
+   modeAsked++;
+   if(modeAsked===1||failMode){res.writeHead(503);return res.end('{}');}
+   if(holdMode){res.on('close',()=>{if(!res.writableEnded)modeAborted++;});return;}
+   return res.end(JSON.stringify(mode));
+  }
   return res.end(JSON.stringify(url.pathname==='/api/hosts'?[host]:url.pathname==='/api/accounts'?[]:{ok:true}));
  }
  if(url.pathname==='/novnc.min.js'){
@@ -49,10 +54,12 @@ try{
  await p.clock.install();
  await p.goto(`http://127.0.0.1:${server.address().port}/`);
  assert(!(await p.evaluate(()=>!!window.ipc)),'fixture is not a browser viewer');
- await p.locator('.host[data-id=imac] .open').click();
+ const openHost=p.locator('.host[data-id=imac] .open');
+ await openHost.click();
  await p.waitForFunction(()=>wsUrls.length===1);
- for(let i=0;i<50&&!modeAsked;i++)await p.clock.runFor(100);
- assert(modeAsked===1,'never asked what this connection got');
+ for(let i=0;i<50&&modeAsked<2;i++)await p.clock.runFor(100);
+ assert(modeAsked===2,'a transient error prevented the browser from reading this connection mode');
+ assert(await p.evaluate(()=>wsUrls.length)===1,'retrying the mode lookup reconnected the viewer');
  // Still locked: it keeps asking, without reconnecting.
  for(let i=0;i<50&&readyAsked<1;i++)await p.clock.runFor(100);
  assert(readyAsked>=1,'never asked whether the Mac was unlocked');
@@ -86,6 +93,33 @@ try{
  assert(!(await p.evaluate(()=>wsUrls[1])).includes('nohp'),'switched back without high-performance');
  await p.clock.runFor(35000);
  assert(readyAsked===beforeHidden+2,'still checked SSH readiness after the switch');
+
+ // The mode lookup has a deadline, and leaving aborts it without a late retry.
+ const back=p.locator('#tools [data-t="back"]');
+ for(const timeout of [true,false]){
+  await back.click();
+  await openHost.waitFor();
+  const asked=modeAsked,aborted=modeAborted;
+  holdMode=true;
+  await openHost.click();
+  for(let i=0;i<40&&modeAsked===asked;i++)await p.clock.runFor(50);
+  assert(modeAsked===asked+1,'the new viewer did not start its mode lookup');
+  if(timeout)await p.clock.runFor(8100);
+  else await back.click();
+  for(let i=0;i<40&&modeAborted===aborted;i++)await p.clock.runFor(10);
+  assert(modeAborted===aborted+1,timeout?'mode lookup ignored its deadline':'leaving did not abort the mode lookup');
+  holdMode=false;
+  await p.clock.runFor(2000);
+  for(let i=0;i<40&&timeout&&modeAsked<asked+2;i++)await p.clock.runFor(20);
+  assert(modeAsked===asked+(timeout?2:1),timeout?'timed-out lookup did not retry once':'closed viewer retried a mode lookup');
+ }
+ const beforeFailure=modeAsked,previousConnections=await p.evaluate(()=>wsUrls.length);
+ failMode=true;
+ await openHost.click();
+ for(let i=0;i<50&&modeAsked<beforeFailure+2;i++)await p.clock.runFor(100);
+ await p.clock.runFor(35000);
+ assert(modeAsked===beforeFailure+2,'persistent mode failure did not stop after one retry');
+ assert(await p.evaluate(()=>wsUrls.length)===previousConnections+1,'persistent mode failure reopened the screen');
  assert(!errors.length,'page errors: '+errors.join('; '));
  console.log('viewer-browser-unlock e2e: ok');
 }finally{await browser.close();server.close();}
