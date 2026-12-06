@@ -164,7 +164,7 @@ const viewerTrace = (() => {
     },
   };
 })();
-const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,visibility:()=>syncBackground()});
+const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,visibility:()=>syncBackground(),beforeViewOnly:releaseRelativePointer});
 const opt = (k, dflt) => (S.host && S.host.opts && k in S.host.opts ? S.host.opts[k] : dflt);
 const hpExpected = (h) => !!(h?.hp?.on || h?.hp_via);
 // What to call the remote device in messages: the key for a Mac, a PC or another device.
@@ -1688,6 +1688,14 @@ function mouseLock(on) {
   // Raw movement where the browser offers it (no pointer acceleration applied twice).
   try { const p = c.requestPointerLock({ unadjustedMovement: true }); p?.catch?.(() => c.requestPointerLock()); } catch { c.requestPointerLock(); }
 }
+function releaseRelativePointer() {
+  if (!relLocked()) return;
+  // Once the RFB viewer is read-only, it will refuse even a button-release message.
+  if (rel.mask) S.rfb.itdaRelative(0, 0, 0);
+  cancelAnimationFrame(rel.raf);
+  rel.raf = rel.mask = rel.dx = rel.dy = 0;
+  mouseLock(false);
+}
 function relSend() {
   rel.raf = 0;
   if (!relLocked()) return;
@@ -1698,6 +1706,11 @@ document.addEventListener('pointerlockchange', () => {
   const r = S.rfb;
   if (!r) return;
   r._itdaLocked = relLocked();
+  if (r._itdaLocked && S.viewOnly) {
+    // The browser can finish a lock request after input has been disabled.
+    mouseLock(false);
+    return;
+  }
   // The click that locked it pressed a button through noVNC, whose release now comes here; noVNC
   // sends its stored mask with every absolute move, so it must forget the press.
   if (r._itdaLocked) { r._mouseButtonMask = 0; clearTimeout(r._mouseMoveTimer); r._mouseMoveTimer = null; }

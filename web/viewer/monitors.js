@@ -73,7 +73,14 @@ export class MonitorController {
         this.pointers.delete(id);
     }
     option(key,value) {
-        if (key==='view_only') { if(value) for(const id of new Set([...this.held.keys(),...this.pointers.keys()]))this.release(id); this.e.S.viewOnly=!!value; if (this.e.S.rfb) this.e.S.rfb.viewOnly=!!value; }
+        if (key==='view_only') {
+            if(value) {
+                this.e.beforeViewOnly?.();
+                for(const id of new Set([...this.held.keys(),...this.pointers.keys()]))this.release(id);
+            }
+            this.e.S.viewOnly=!!value;
+            if (this.e.S.rfb) this.e.S.rfb.viewOnly=!!value;
+        }
         this.persist({[key]:value}); this.e.render();
     }
     persist(values) {
