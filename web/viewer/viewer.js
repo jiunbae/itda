@@ -271,10 +271,10 @@ $('#loginForm').addEventListener('submit', async (e) => {
   }
   if (r.status === 429) { $('#pin').value = ''; return lockedOut(r.data.retry_after); }
   tx($('#loginError'), r.status === 401 ? () => T('viewer.login.wrongPin') : r.data.error ? () => srvText(r.data.error, r.data.code) : () => T('viewer.login.failed'));
-  // Empty, not selected: on a phone the submit tap closed the keyboard, so a selection isn't
-  // kept, and the six old digits would fill the 6-digit field and swallow the new PIN.
-  $('#pin').value = '';
-  $('#pin').focus();
+  // A wrong PIN is emptied, not selected: on a phone the submit tap closed the keyboard, so a
+  // selection isn't kept and the six old digits would fill the field and swallow the next PIN.
+  // Other failures (network, server) keep it selected to send again.
+  if (r.status === 401) { $('#pin').value = ''; $('#pin').focus(); } else $('#pin').select();
 });
 
 $('#logout').addEventListener('click', async () => {

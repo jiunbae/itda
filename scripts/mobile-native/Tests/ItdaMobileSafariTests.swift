@@ -43,7 +43,10 @@ final class ItdaMobileSafariTests: XCTestCase {
     }
 
     private static func isPrivateLanIPv4(_ host: String) -> Bool {
-        let parts = host.split(separator: ".").compactMap { Int($0) }
+        // Exactly four plain decimal parts (fixture.mjs isPrivateLanIPv4), not a hostname.
+        let raw = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard raw.count == 4, raw.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy({ ("0"..."9").contains($0) }) && ($0 == "0" || $0.first != "0") }) else { return false }
+        let parts = raw.compactMap { Int($0) }
         guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
         return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
     }
@@ -232,8 +235,8 @@ final class ItdaMobileSafariTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
     }
 
-    /// The Korean 2-set keyboard composes 한글 from six jamo. check-receiver.mjs expects each
-    /// finished syllable once, and no loose jamo or half-composed syllables.
+    /// The Korean 2-set keyboard composes 한글 from six jamo. check-receiver.mjs replays the
+    /// Backspaces iOS sends while composing and expects the remote to end with exactly "한글 ".
     func testKoreanKeyboard() throws {
         let safari = try browser()
         try connect(safari)

@@ -21,7 +21,8 @@ const assets = new Map([
 ]);
 // 10/8, 172.16/12 and 192.168/16 only: a phone on the same Wi-Fi can reach it, nothing public.
 export const isPrivateLanIPv4 = host => {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host || '');
+  // Plain decimal only: no leading zeros, which some resolvers read as octal.
+  const m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(host || '');
   if (!m || m.slice(1).some(n => Number(n) > 255)) return false;
   const [a, b] = [Number(m[1]), Number(m[2])];
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);

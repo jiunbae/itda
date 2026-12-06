@@ -25,14 +25,20 @@ for t in "${tests[@]}"; do
   rm -f "$out/fixture.json"
   node "$src/device-fixture.mjs" "$lan" "$out/fixture.json" & fixture=$!
   for _ in $(seq 50); do [ -s "$out/fixture.json" ] && break; sleep 0.1; done
-  url=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).url)' "$out/fixture.json")
-  token=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).token)' "$out/fixture.json")
+  if ! url=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).url)' "$out/fixture.json" 2>/dev/null) ||
+     ! token=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).token)' "$out/fixture.json" 2>/dev/null); then
+    echo "RESULT $t FAIL (the fixture did not start on $lan)"; failed=1
+    kill $fixture 2>/dev/null || true; fixture=; continue
+  fi
   # The phone has no passcode and sleeps with its screen off: opening Safari wakes it.
   xcrun devicectl device process launch --device "$udid" com.apple.mobilesafari >/dev/null 2>&1 || true
   status=0
   TEST_RUNNER_ITDA_QA_FIXTURE_URL="$url" TEST_RUNNER_ITDA_QA_CONTROL_TOKEN="$token" \
   xcrun xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
-    -resultBundlePath "$out/$t.xcresult" -only-testing:"ItdaMobileSafariQA/ItdaMobileSafariTests/$t" || status=$?
+    -resultBundlePath "$out/$t.xcresult" -only-testing:"ItdaMobileSafariQA/ItdaMobileSafariTests/$t" > "$out/$t.log" 2>&1 || status=$?
+  cat "$out/$t.log"
+  # xcodebuild exits 0 for an XCTSkip: a skipped test checked nothing, so it is not a pass.
+  if grep -q "Test Case .* skipped" "$out/$t.log"; then echo "BLOCKED $t: $(grep -o "Test skipped.*" "$out/$t.log" | head -1)"; status=1; fi
   curl -s -H "X-Itda-QA: $token" "${url}__qa/stats" > "$out/$t-stats.json" || true
   kill $fixture 2>/dev/null || true; wait $fixture 2>/dev/null || true; fixture=
   if [ "$status" = 0 ]; then node "$src/check-receiver.mjs" "$t" "$out/$t-stats.json" || status=1; fi
