@@ -882,6 +882,8 @@ async function recoverStep() {
   }
   if (rec.h !== h || S.gen !== gen || S.rfb) return;
   if (state === 401) { endRecovery(); return expired(); }
+  // The browser may have been backgrounded while the gateway check was in flight.
+  if (document.hidden) { rec.paused = true; return; }
   // The computer answers again after it was away: reopen the screen now.
   if (state === 200 && rec.away) { rec.away = false; return open(h, { recovering: true }); }
   rec.away = state !== 200;

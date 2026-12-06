@@ -24,7 +24,11 @@ const server = http.createServer(async (req, res) => {
   const p = new URL(req.url, "http://x").pathname;
   if (p === "/api/me") st.me = (st.me || 0) + 1;
   if (st.offline) return res.destroy(); // the computer running Itda is asleep or gone
-  if (p === "/api/me" && st.holdMe) return st.held.push(res); // a network that doesn't answer
+  if (p === "/api/me" && st.holdMe) {
+    st.held.push(res);
+    st.onHold?.();
+    return;
+  }
   if (p === "/api/me") return json(res, st.authed ? 200 : 401, {
     ok: st.authed, local: false, secure: req.headers["x-forwarded-proto"] === "https",
   });
@@ -360,7 +364,39 @@ try {
   const away = await text("#status");
   assert(/잠자기/.test(away) && /Itda가 종료/.test(away) && /다른 네트워크/.test(away) && /초 뒤 다시 시도/.test(away), `host-away message: ${away}`);
   const opened = await page.evaluate(() => wsUrls.length);
+  const visibility = (hidden) => page.evaluate(value => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  // Hold the healthy response until the browser has been backgrounded.
   st.offline = false;
+  st.holdMe = true;
+  const arrival = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Recovery check did not reach the fixture")), 5000);
+    st.onHold = () => {
+      clearTimeout(timeout);
+      st.onHold = null;
+      resolve();
+    };
+  });
+  await Promise.all([arrival, page.evaluate(() => {
+    const fetchGateway = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetchGateway(...args);
+      if (args[0] === "/api/me") {
+        window.recoveryReplyReceived = true;
+        window.fetch = fetchGateway;
+      }
+      return response;
+    };
+    dispatchEvent(new Event("online"));
+  })]);
+  await visibility(true);
+  st.holdMe = false;
+  for (const res of st.held.splice(0)) json(res, 200, { ok: true });
+  await page.waitForFunction(() => window.recoveryReplyReceived);
+  assert(await page.evaluate(() => wsUrls.length) === opened, "a pending recovery response reopened a hidden viewer");
+  await visibility(false);
   await page.waitForFunction((n) => wsUrls.length > n, opened, { timeout: 20000 });
   assert(await page.locator("#login").isHidden(), "coming back lost the signed-in session");
   // It reopened; the fixture's socket drops again with the computer answering: a device drop.
@@ -384,7 +420,7 @@ try {
   for (const res of st.held.splice(0)) if (!res.destroyed) json(res, 200, { ok: true });
   await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""));
   // Hidden: nothing more happens. Visible again: exactly one check.
-  await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); document.dispatchEvent(new Event("visibilitychange")); });
+  await visibility(true);
   const [hiddenMe, hiddenWs] = [st.me, await page.evaluate(() => wsUrls.length)];
   await page.waitForTimeout(5000);
   assert(st.me === hiddenMe && await page.evaluate(() => wsUrls.length) === hiddenWs, "a hidden page kept checking or reconnecting");
