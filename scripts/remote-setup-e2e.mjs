@@ -12,7 +12,7 @@ const server=http.createServer((req,res)=>{
  res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(file));
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=await pw.chromium.launch({headless:true,...(process.env.CHROMIUM?{executablePath:process.env.CHROMIUM}:{})});
+const browser=await pw[process.env.BROWSER || 'chromium'].launch({headless:true,...(process.env.CHROMIUM?{executablePath:process.env.CHROMIUM}:{})});
 const assert=(v,m)=>{if(!v)throw Error(m);};
 try {
  for(const platform of ['mac','windows']) {
@@ -46,6 +46,12 @@ try {
   await q('[data-host=private]').uncheck();
   await q('[data-account]').selectOption('other');assert(await q('[data-user]').inputValue()==='sam','account change did not update username');
   await q('[data-password]').fill('fixture-only-password');await q('[data-probe]').click();
+  assert(await q('[data-form] :is(input, select):enabled').count()===0,'target or sharing scope can change during SSH verification');
+  assert(await q('[data-close]').isEnabled(),'verification removed the cancel action');
+  for(const key of ['Tab','Shift+Tab']){
+   await p.keyboard.press(key);
+   assert(await q('[data-close]').evaluate(e=>document.activeElement===e),`${key} left the cancel action during verification`);
+  }
   assert(await q('[data-password]').inputValue()==='','password input was retained');
   const probe=await p.evaluate(()=>packets.find(m=>m.cmd==='remote_setup_probe'));
   assert(probe.password==='fixture-only-password'&&probe.login_account==='other','probe authentication options lost');
@@ -81,7 +87,13 @@ try {
   const next=await p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').at(-1));
   await p.evaluate(request=>sendPrepared({type:'remote_setup',request,prepared:true,token:'discard-me',platform:'mac',address:'host',port:22,hosts:1,accounts:1}),next.request);
   assert(await q('[data-apply]').isDisabled()&&(await q('[data-error]').innerText()).includes('목록이 변경'),'native/client identity mismatch must block ambiguous confirmation');
-  await q('[data-close]').click();assert((await p.evaluate(()=>packets)).some(m=>m.cmd==='remote_setup_discard'&&m.token==='discard-me'),'closing preview did not discard credentials');
+  await q('[data-back]').click();
+  assert(await q('[data-address]').isEnabled()&&await q('[data-host=private]').isEnabled(),'returning from review did not unlock the form');
+  assert((await p.evaluate(()=>packets)).some(m=>m.cmd==='remote_setup_discard'&&m.token==='discard-me'),'returning from review did not discard the old plan');
+  await q('[data-probe]').click();
+  await p.evaluate(request=>sendPrepared({type:'remote_setup',request,prepared:true,token:'discard-on-close',platform:'mac',address:'host',port:22,hosts:1,accounts:1}),next.request);
+  await q('[data-close]').click();
+  assert((await p.evaluate(()=>packets)).some(m=>m.cmd==='remote_setup_discard'&&m.token==='discard-on-close'),'closing review did not discard the plan');
   await p.evaluate(()=>openSetup());await q('[data-probe]').click();
   const failed=await p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').at(-1));
   await p.evaluate(request=>sendPrepared({type:'remote_setup',request,prepared:true,token:'background-failure',platform:'mac',address:'studio.local',port:2222,hosts:2,accounts:2}),failed.request);
@@ -151,6 +163,10 @@ try {
   const nasProbe=await p.evaluate(()=>packets.filter(m=>m.cmd==='remote_setup_probe').at(-1));
   assert(await probeCount()===before+1&&nasProbe.id==='nas'&&nasProbe.address==='nas.local'&&nasProbe.port===2222,'the corrected endpoint was not passed to native setup');
   await p.evaluate(request=>ItdaRemoteSetup.message({type:'remote_setup',request,error:'fixture done'}),nasProbe.request);
+  assert(await q('[data-address]').isEnabled()&&await q('[data-passwords]').isEnabled(),'a failed check did not unlock the form');
+  await q('[data-probe]').click();
+  assert(await q('[data-back]').isHidden()&&await q('[data-form] :is(input, select):enabled').count()===0,'retry allowed changing the confirmed scope during verification');
+  await p.evaluate(request=>ItdaRemoteSetup.message({type:'remote_setup',request,error:'fixture retry done'}),nasProbe.request);
   await q('[data-back]').click();
   await q('[data-target]').selectOption('');
   await q('[data-address]').fill('another.local');await q('[data-port]').fill('2022');await q('[data-probe]').click();

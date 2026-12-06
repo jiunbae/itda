@@ -8,7 +8,7 @@
   if(current)close('remote-setup');
   const request=Date.now().toString(36)+Math.random().toString(36).slice(2);
   const panel=modal('remote-setup',`<div class="dialog remote-setup"><div class="body"><h2>${T('remoteSetup.title')}</h2><p class="lead">${T('remoteSetup.lead')}</p>
-   <div data-form>
+   <fieldset data-form>
     <label class="rs-label">${T('remoteSetup.target')}<select class="input" data-target><option value="">${T('remoteSetup.target.manual')}</option>${hosts.filter(h=>h.os!=='linux').map(h=>`<option value="${esc(h.id)}">${esc(h.name||h.host)}</option>`).join('')}</select></label>
     <div class="rs-address"><label class="rs-label">${T('remoteSetup.address')}<input class="input" data-address placeholder="${T('remoteSetup.address.ph')}" autocomplete="off"></label><label class="rs-label">${T('share.port')}<input class="input" data-port type="number" min="1" max="65535" value="22"></label></div>
     <label class="rs-label">${T('remoteSetup.account')}<select class="input" data-account><option value="">${T('remoteSetup.account.saved')}</option><option value="-">${T('remoteSetup.account.manual')}</option>${accounts.map(a=>`<option value="${esc(a.id)}">${esc(a.name||a.user)}</option>`).join('')}</select></label>
@@ -21,7 +21,7 @@
     <label class="rs-check"><input type="checkbox" data-launch checked><span>${T('remoteSetup.launch')}</span></label>
     <label class="rs-check"><input type="checkbox" data-stop><span>${T('remoteSetup.stop')}<small>${T('remoteSetup.stop.desc')}</small></span></label>
     <p class="note-line">${T('remoteSetup.mergeNote')}</p>
-   </div>
+   </fieldset>
    <section class="rs-review" data-review hidden></section><p class="rs-stage" data-stage role="status" aria-live="polite"></p><p class="rs-error" data-error role="alert" hidden></p>
   </div><div class="foot"><button class="btn" data-close>${T('common.cancel')}</button><button class="btn" data-new hidden>${T('remoteSetup.new')}</button><button class="btn" data-back hidden>${T('remoteSetup.back')}</button><button class="btn primary" data-probe>${T('remoteSetup.probe')}</button><button class="btn primary" data-apply hidden>${T('remoteSetup.apply')}</button></div></div>`,{sticky:true});
   const q=s=>panel.querySelector(s),c=current={panel,request,send,toast,close,esc,phase:'form',token:null,options};
@@ -46,13 +46,15 @@
   const stage=t=>q('[data-stage]').textContent=t;
   const failure=t=>{q('[data-error]').textContent=t;q('[data-error]').hidden=!t;};
   c.ui={q,stage,failure};
-  q('[data-back]').onclick=()=>{if(c.token)send('remote_setup_discard',{token:c.token});c.token=null;c.applied=false;c.target=null;c.phase='form';q('[data-close]').textContent=T('common.cancel');q('[data-new]').hidden=true;q('[data-form]').hidden=false;q('[data-review]').hidden=true;q('[data-apply]').hidden=true;q('[data-back]').hidden=true;q('[data-probe]').hidden=false;q('[data-probe]').disabled=false;stage('');failure('');};
+  q('[data-back]').onclick=()=>{if(c.token)send('remote_setup_discard',{token:c.token});c.token=null;c.applied=false;c.target=null;c.phase='form';q('[data-close]').textContent=T('common.cancel');q('[data-new]').hidden=true;q('[data-form]').hidden=false;q('[data-form]').disabled=false;q('[data-review]').hidden=true;q('[data-apply]').hidden=true;q('[data-back]').hidden=true;q('[data-probe]').hidden=false;q('[data-probe]').disabled=false;stage('');failure('');};
   q('[data-probe]').onclick=()=>{
    if(!q('[data-address]').value.trim()){failure(T('remoteSetup.needAddress'));return;}
    const port=Number(q('[data-port]').value);if(!Number.isInteger(port)||port<1||port>65535){failure(T('remoteSetup.badPort'));return;}
    const h=selectedTarget();
    if(h&&endpointDiffers(h,q('[data-address]').value.trim(),port)){failure(T('remoteSetup.endpointMismatch'));return;}
-   c.phase='checking';failure('');stage(T('remoteSetup.checking'));q('[data-probe]').disabled=true;q('[data-new]').hidden=true;
+   c.phase='checking';failure('');stage(T('remoteSetup.checking'));
+   q('[data-close]').textContent=T('common.cancel');q('[data-close]').focus();
+   q('[data-form]').disabled=true;q('[data-probe]').disabled=true;q('[data-back]').hidden=true;q('[data-new]').hidden=true;
    send('remote_setup_probe',{request,id:q('[data-target]').value,address:q('[data-address]').value.trim(),port,user:q('[data-user]').value.trim(),login_account:q('[data-account]').value,password:q('[data-password]').value,selection:{host_ids:selected(),settings:q('[data-settings]').checked,passwords:q('[data-passwords]').checked,private_keys:q('[data-keys]').checked,close_running:q('[data-stop]').checked,launch:q('[data-launch]').checked}});
    q('[data-password]').value='';
   };
@@ -65,7 +67,7 @@
   if(!c||m.request!==c.request){if(m.prepared&&m.token)window.ipc?.postMessage(JSON.stringify({cmd:'remote_setup_discard',token:m.token}));return true;}
   const {q,stage,failure}=c.ui;
   if(m.stage)stage(m.stage);
-  if(m.error){if(c.phase==='checking')c.close('ssh-setup-key');if(c.target){q('[data-review]').hidden=false;q('[data-review]').innerHTML=`<h3>${T('remoteSetup.targetIs',{target:c.esc(c.target)})}</h3>`;}const applying=c.phase==='applying';c.phase='error';failure(m.error);stage('');q('[data-probe]').disabled=false;q('[data-apply]').hidden=true;q('[data-back]').hidden=false;q('[data-back]').disabled=false;q('[data-close]').textContent=T('common.close');q('[data-new]').hidden=false;if(applying&&!c.panel.isConnected){c.toast(T('remoteSetup.failedToast',{error:m.error}),'E7BA',true);}return true;}
+  if(m.error){if(c.phase==='checking')c.close('ssh-setup-key');if(c.target){q('[data-review]').hidden=false;q('[data-review]').innerHTML=`<h3>${T('remoteSetup.targetIs',{target:c.esc(c.target)})}</h3>`;}const applying=c.phase==='applying';c.phase='error';failure(m.error);stage('');q('[data-form]').disabled=false;q('[data-probe]').disabled=false;q('[data-apply]').hidden=true;q('[data-back]').hidden=false;q('[data-back]').disabled=false;q('[data-close]').textContent=T('common.close');q('[data-new]').hidden=false;if(applying&&!c.panel.isConnected){c.toast(T('remoteSetup.failedToast',{error:m.error}),'E7BA',true);}return true;}
   if(m.prepared){c.target=`${m.user?m.user+'@':''}${m.address} · SSH ${m.port}`;c.token=m.token;c.phase='prepared';q('[data-form]').hidden=true;q('[data-review]').hidden=false;stage(T('remoteSetup.review'));
    const identities=m.identities||{hosts:[],accounts:[]};
    const scope=`<h3>${T('remoteSetup.scope.title')}</h3><ul>${identities.hosts.map(h=>`<li>${c.esc(h.name)} · ${c.esc(h.address)}${h.user?` · ${T('remoteSetup.scope.user',{name:c.esc(h.user)})}`:''}${h.account?` · ${T('remoteSetup.scope.account',{name:c.esc(h.account)})}`:''}${h.filesAddress?` · ${T('remoteSetup.scope.filesAddress',{address:c.esc(h.filesAddress)})}`:''}${h.filesAccount?` · ${T('remoteSetup.scope.filesAccount',{name:c.esc(h.filesAccount)})}`:''}${h.filesUser?` · ${T('remoteSetup.scope.filesUser',{name:c.esc(h.filesUser)})}`:''}</li>`).join('')||`<li>${T('remoteSetup.scope.noHosts')}</li>`}</ul><ul>${identities.accounts.map(a=>`<li>${c.esc(a.name)} · ${c.esc(a.user)} · ${m.passwords?(a.password?T('remoteSetup.scope.pw.shared'):T('remoteSetup.scope.pw.none')):T('remoteSetup.scope.pw.notSent')} · ${m.private_keys&&a.key?T('remoteSetup.scope.key.shared'):T('remoteSetup.scope.key.notSent')}</li>`).join('')||`<li>${T('remoteSetup.scope.noAccounts')}</li>`}</ul><p>${T('remoteSetup.scope.note')}</p>`;
