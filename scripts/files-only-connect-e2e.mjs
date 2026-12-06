@@ -132,6 +132,43 @@ try{
     assert(!q.errors.length,`page errors: ${q.errors}`);await q.close();
   }
 
+  // Keyboard activation belongs to the focused control, and Tab stays inside the form.
+  {
+    const p=await page([nas],true);
+    const show=()=>p.evaluate(()=>ItdaFiles.open(hostById('nas')));
+    await show();
+    const setup=p.locator('.files-prompt .files-setup');
+    await setup.locator('[data-close]').focus();
+    await p.keyboard.press('Enter');
+    assert((await connects(p)).length===0,'Enter on Cancel sent a connection request');
+    assert(!await setup.isVisible(),'Enter did not close the file connection form');
+
+    await show();
+    const focused=selector=>p.evaluate(value=>document.activeElement.matches(value),selector);
+    assert(await p.getByRole('dialog',{name:/NAS/}).isVisible(),'Connection form lacks a named dialog');
+    assert(await setup.locator('label[for]').first().evaluate(label=>label.control?.name==='account'),'Account field lacks its visible label');
+    assert(await focused('[name="account"]'),'Connection form did not focus its account field');
+    await p.keyboard.press('Shift+Tab');
+    assert(await focused('[data-connect]'),'Shift+Tab left the file connection form');
+    await p.keyboard.press('Tab');
+    assert(await focused('[name="account"]'),'Tab did not wrap to the account field');
+    await p.keyboard.press('Tab');
+    assert(await focused('.files-password summary'),'Tab skipped the password disclosure');
+    await p.keyboard.press('Enter');
+    assert(await setup.locator('.files-password').evaluate(details=>details.open),'Enter did not open the password disclosure');
+    assert((await connects(p)).length===0,'Opening the password disclosure started a connection');
+    await p.keyboard.press('Tab');
+    assert(await focused('[name="password"]'),'Tab did not reach the newly revealed password');
+    await p.keyboard.type('keyboard-retry');
+    await p.keyboard.press('Enter');
+    const requests=await connects(p);
+    assert(requests.length===1&&requests[0].password==='keyboard-retry','Enter in the password field did not submit exactly once');
+    await setup.locator('.files-dialog-error').filter({hasText:'Permission denied'}).waitFor();
+    await p.keyboard.press('Escape');
+    assert(!await setup.isVisible()&&(await connects(p)).length===1,'Escape did not cancel without another request');
+    assert(!p.errors.length,`page errors: ${p.errors}`);await p.close();
+  }
+
   // 2. Port: after a failed first connection the form shows the address's port, and keeps it.
   {
     const p=await page([nas],true);

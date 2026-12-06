@@ -772,6 +772,7 @@
     }
   }
   function showSetup(error = "") {
+    const returnFocus = document.activeElement;
     setup?.remove();
     setupStarted = false;
     const f = host.files || {};
@@ -784,13 +785,20 @@
     const [deviceAddress] = splitAddress(host.host);
     const address = f.host || deviceAddress;
     const shownPort = f.port || defaultFilesPort(host);
-    setup.innerHTML = `<div class="dialog files-setup"><div class="body"><h2>${icon(true)} ${T("files.setup.title", { name: esc(label(host)) })}</h2><p class="lead">${T("files.setup.lead")}</p>
+    setup.innerHTML = `<form class="dialog files-setup" role="dialog" aria-modal="true" aria-labelledby="files-setup-title" tabindex="-1" novalidate><div class="body"><h2 id="files-setup-title">${icon(true)} ${T("files.setup.title", { name: esc(label(host)) })}</h2><p class="lead">${T("files.setup.lead")}</p>
       <div class="field"><label>${T("files.setup.account")}</label><select class="input" name="account"><option value="">${T("files.setup.deviceAccount")}${host.login_user ? ` · ${esc(host.login_user)}` : ""}</option>${S.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.user)} · ${esc(a.user)}</option>`).join("")}<option value="custom">${T("files.setup.custom")}</option></select></div>
       <div class="field files-custom" style="margin-top:12px"><label>${T("files.setup.user")}</label><input class="input" name="user" value="${esc(f.user || "")}" autocomplete="username"></div>
       <details class="files-password"><summary>${T("files.setup.password")}</summary><div class="field"><label>${T("files.setup.passwordLabel")}</label><input class="input" name="password" type="password" autocomplete="current-password" placeholder="${T("files.setup.passwordPh")}"></div><label class="check"><input name="save_password" type="checkbox" checked>${MAC ? T("files.setup.savePassword.mac") : T("files.setup.savePassword.win")}</label></details>
       <details class="files-advanced"><summary>${T("files.connectionSettings")}</summary><div class="field"><label>${T("files.setup.method")}</label><select class="input" name="method"><option value="auto">${T("files.setup.auto")}</option><option value="sftp">SSH / SFTP</option><option value="smb">${T("files.setup.smb", { app: nativeName() })}</option></select></div><div class="row"><div class="field" style="flex:1"><label>${T("files.setup.host")}</label><input class="input" name="host" value="${esc(address)}"></div><div class="field" style="width:90px"><label>${T("share.port")}</label><input class="input" name="port" type="number" min="1" max="65535" value="${shownPort}"></div></div><div class="field"><label>${T("files.setup.path")}</label><input class="input" name="path" value="${esc(f.path || "")}" placeholder="${T("files.setup.pathPh")}"></div><div class="field"><label>${T("files.setup.share")}</label><input class="input" name="share" value="${esc(f.share || "")}" placeholder="${T("files.setup.sharePh")}"></div><p class="hint">${T("files.setup.autoHint", { app: nativeName() })}</p><p class="hint">${T("files.setup.smbRetry", { app: nativeName() })}</p></details>
-      <p class="hint">${T("files.setup.hint")}</p><div class="files-dialog-error" role="alert">${esc(error)}</div></div><div class="foot"><button class="btn" data-close>${T("common.cancel")}</button><button class="btn primary" data-connect>${T("files.openFiles")}</button></div></div>`;
+      <p class="hint">${T("files.setup.hint")}</p><div class="files-dialog-error" role="alert">${esc(error)}</div></div><div class="foot"><button type="button" class="btn" data-close>${T("common.cancel")}</button><button type="submit" class="btn primary" data-connect>${T("files.openFiles")}</button></div></form>`;
     document.body.append(setup);
+    const form = setup.querySelector("form");
+    form.querySelectorAll("summary").forEach(el => { el.tabIndex = 0; });
+    form.querySelectorAll(".field").forEach(field => {
+      const control = field.querySelector("input,select");
+      control.id = `files-setup-${control.name}`;
+      field.querySelector("label").htmlFor = control.id;
+    });
     const progress = document.createElement("div");
     progress.className = "files-connect-progress";
     progress.setAttribute("role", "status");
@@ -821,8 +829,11 @@
       setup.remove();
       setup = null;
       if (!layer && window.ITDA_FILE_HOST) network();
+      if (returnFocus?.isConnected && returnFocus !== document.body) returnFocus.focus({ preventScroll: true });
     };
-    setup.querySelector("[data-connect]").onclick = () => {
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (form.querySelector("[data-connect]").disabled) return;
       const value = (n) => setup.querySelector(`[name="${n}"]`).value.trim();
       const port = Number(value("port"));
       if (
@@ -860,8 +871,20 @@
     };
     setup.addEventListener("keydown", (e) => {
       e.stopPropagation();
-      if (e.key === "Escape") setup.querySelector("[data-close]").click();
-      if (e.key === "Enter") setup.querySelector("[data-connect]").click();
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        form.querySelector("[data-close]").click();
+      }
+      if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const controls = modalFocusable(form).filter(control => {
+        const collapsed = control.closest("details:not([open])");
+        return !collapsed || control === collapsed.querySelector("summary");
+      });
+      e.preventDefault();
+      const current = controls.indexOf(document.activeElement);
+      const next = current < 0 ? (e.shiftKey ? controls.length - 1 : 0)
+        : (current + (e.shiftKey ? -1 : 1) + controls.length) % controls.length;
+      (controls[next] || form).focus();
     });
     setup.querySelector('[name="account"]').focus();
   }
