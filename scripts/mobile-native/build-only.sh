@@ -2,7 +2,7 @@
 # Compile only. Never creates/boots a device or runs a test, server, or Simulator UI.
 set -euo pipefail
 if [ "$#" -ne 0 ]; then
-  echo "This scaffold supports build-only with no arguments. Runtime is blocked." >&2
+  echo "Simulator build-only check; takes no arguments. Device runs: device-run.sh." >&2
   exit 64
 fi
 task_source="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -15,6 +15,8 @@ cmp "$task_source/Tests/ItdaMobileSafariTests.swift" "$task_output/Tests/ItdaMob
 /usr/bin/shasum -a 256 "$task_output/project.yml" "$task_output/Tests/ItdaMobileSafariTests.swift" > "$task_output/copied-source.sha256"
 node --check "$task_source/fixture.mjs"
 node --check "$task_source/rfb-fixture.mjs"
+node --check "$task_source/device-fixture.mjs"
+node --check "$task_source/check-receiver.mjs"
 xcodegen generate --spec "$task_output/project.yml" --project "$task_output"
 xcrun xcodebuild build-for-testing \
   -project "$task_output/ItdaMobileSafariQA.xcodeproj" \

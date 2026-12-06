@@ -1,6 +1,7 @@
-// Unstarted, loopback-only fictional gateway. Adapted from viewer-phone-e2e.mjs.
+// Unstarted fictional gateway. Adapted from viewer-phone-e2e.mjs.
 // Importing this module does not listen, launch a browser, or access any device.
-// There is intentionally no runnable server CLI while pasteboard isolation is unresolved.
+// It binds loopback, or one explicit private-LAN IPv4 for the physical test phone
+// (device-fixture.mjs). It never binds a wildcard address.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +17,16 @@ const assets = new Map([
   ...['viewer.js', 'viewer.css', 'novnc.min.js', 'monitors.js', 'interaction.js', 'manifest.webmanifest', 'sw.js'].map(n => ['/' + n, 'web/viewer/' + n]),
   ['/icon.svg', 'assets/itda.svg'], ['/icon-192.png', 'assets/itda-192.png'], ['/icon-512.png', 'assets/itda-512.png'],
   ['/hp-setup.js', 'web/hp-setup.js'], ['/hp-setup.css', 'web/hp-setup.css'],
+  ['/i18n.js', 'web/i18n.js'], ['/locales/ko.js', 'web/locales/ko.js'], ['/locales/en.js', 'web/locales/en.js'],
 ]);
+// 10/8, 172.16/12 and 192.168/16 only: a phone on the same Wi-Fi can reach it, nothing public.
+export const isPrivateLanIPv4 = host => {
+  // Plain decimal only: no leading zeros, which some resolvers read as octal.
+  const m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(host || '');
+  if (!m || m.slice(1).some(n => Number(n) > 255)) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+};
 const json = (res, status, body, headers = {}) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(JSON.stringify(body));
@@ -40,8 +50,10 @@ export function createUnstartedFixture() {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       if (url.pathname.startsWith('/__qa/')) {
-        if (req.headers['x-itda-qa'] !== controlToken) return json(res, 403, { error: 'QA control token required' });
+        // The header (Mac side), or ?t= when the test opens a control link in Safari.
+        if (req.headers['x-itda-qa'] !== controlToken && url.searchParams.get('t') !== controlToken) return json(res, 403, { error: 'QA control token required' });
         if (req.method === 'GET' && url.pathname === '/__qa/stats') return json(res, 200, snapshot());
+        if (req.method === 'GET' && url.pathname === '/__qa/expire') { state.session = ''; return json(res, 200, { ok: true }); }
         if (req.method === 'POST' && ['/__qa/reset', '/__qa/expire'].includes(url.pathname)) {
           state.session = '';
           for (const s of sockets) if (s !== req.socket) s.destroy();
@@ -50,7 +62,7 @@ export function createUnstartedFixture() {
         }
         return json(res, 404, { error: 'No such QA control' });
       }
-      if (url.pathname === '/api/me') return json(res, authed(req) ? 200 : 401, { local: false });
+      if (url.pathname === '/api/me') return json(res, authed(req) ? 200 : 401, { ok: !!authed(req), local: false, secure: false });
       if (req.method === 'POST' && url.pathname === '/api/login') {
         if (Date.now() < state.lockedUntil) return json(res, record(429), { error: '잠시 후 다시 시도하세요 (PIN을 여러 번 틀렸습니다)' });
         if (state.lockedUntil) { state.wrong = 0; state.lockedUntil = 0; }
@@ -87,16 +99,16 @@ export function createUnstartedFixture() {
     if (new URL(req.url, 'http://127.0.0.1').pathname !== '/ws/' + HOST.id || !authed(req)) return socket.destroy();
     acceptRfb(req, socket, head, state);
   });
-  // Even a future caller cannot accidentally expose this fixture on the LAN.
+  // Loopback, or one explicit private-LAN address for the physical test phone. Never a wildcard.
   const listen = server.listen.bind(server);
   server.listen = (port, host, callback) => {
-    if (host !== '127.0.0.1') throw Error('Fixture may only bind explicit 127.0.0.1');
+    if (host !== '127.0.0.1' && !isPrivateLanIPv4(host)) throw Error('Fixture may only bind 127.0.0.1 or one private-LAN IPv4');
     return listen(port, host, callback);
   };
   return { server, controlToken, snapshot };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  console.error('BLOCKED: no runtime launcher. Pasteboard isolation and native QA prerequisites are unresolved. Use build-only.sh for compilation only.');
+  console.error('Start the fixture with device-fixture.mjs (physical test phone) or import createUnstartedFixture.');
   process.exitCode = 64;
 }
