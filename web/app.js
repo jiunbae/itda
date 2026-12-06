@@ -1269,7 +1269,7 @@ function quitPending(m) {
 // ---------------------------------------------------------------- modals
 
 const modalFocusable = (m) => [...m.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')]
-  .filter(e => !e.disabled && e.tabIndex >= 0 && !e.closest('[hidden], [inert]') && e.getClientRects().length);
+  .filter(e => !e.matches(':disabled') && e.tabIndex >= 0 && !e.closest('[hidden], [inert]') && e.getClientRects().length);
 function syncModalState() {
   const top = topModal();
   $('.app').inert = !!top;
