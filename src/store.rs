@@ -235,14 +235,10 @@ impl Host {
         [self.ssh.port, self.files.port].into_iter().find(|&port| port != 0).unwrap_or(22)
     }
 
-    /// Where a screen or file connection other than Remote Desktop is first answered.
+    /// Where a screen connection other than Remote Desktop is first answered.
     fn probe_addr(&self, address: &str) -> String {
         let t = address.trim();
-        if self.is_files() {
-            let (host, _) = crate::tunnel::split_host(t, 0);
-            let port = self.files_port();
-            if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
-        } else if self.ssh.on || self.hp.on {
+        if self.ssh.on || self.hp.on {
             let (host, _) = crate::tunnel::split_host(t, 5900);
             let port = if self.hp.on && self.files.host.is_empty() {
                 self.hp_ssh_port()
@@ -1064,14 +1060,13 @@ mod tests {
     fn files_only_devices_are_reached_over_ssh() {
         let mut h = super::Host { host: "nas.local".into(), kind: "files".into(), os: "linux".into(), ..Default::default() };
         assert!(h.is_files() && !h.is_rdp());
-        assert_eq!(h.probe_addr(&h.host), "nas.local:22");
+        assert_eq!(crate::files::ssh_endpoint(&h), ("nas.local".into(), 22));
         h.ssh.port = 2200;
-        assert_eq!(h.probe_addr(&h.host), "nas.local:2200");
+        assert_eq!(crate::files::ssh_endpoint(&h), ("nas.local".into(), 2200));
         // A port written with the address is the SSH port here (not VNC's).
         h.host = "nas.local:2222".into();
         h.lan = "192.168.0.30".into();
-        assert_eq!(h.probe_addr(&h.host), "nas.local:2222");
-        assert_eq!(h.probe_addr(&h.at_lan().host), "192.168.0.30:2222");
+        assert_eq!(crate::files::ssh_endpoint(&h), ("nas.local".into(), 2222));
         h.files.port = 2022;
         assert_eq!(h.files_port(), 2022);
         // Precedence: the files' own port, the address's, the SSH setting's, then 22.

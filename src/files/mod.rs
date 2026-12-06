@@ -519,10 +519,6 @@ pub fn password_key(h: &Host) -> String {
         format!("files-{}-{}-{}", h.id, h.files.account, h.files.user)
     }
 }
-fn ssh_addr(host: &str, port: u16) -> String {
-    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
-}
-
 pub(crate) fn ssh_endpoint(h: &Host) -> (String, u16) {
     let o = &h.files;
     let (default, _) = crate::tunnel::split_host(&h.host, 0);
@@ -537,6 +533,21 @@ pub(crate) fn ssh_endpoint(h: &Host) -> (String, u16) {
         [o.port, h.ssh.port].into_iter().find(|&p| p != 0).unwrap_or(22)
     };
     (host, port)
+}
+
+fn ssh_lan(h: &Host) -> Option<&str> {
+    let lan = h.lan.trim();
+    (h.files.host.is_empty() && !lan.is_empty()).then_some(lan)
+}
+
+fn reachable_ssh_host<'a>(primary: &'a str, port: u16, lan: Option<&'a str>) -> Option<&'a str> {
+    [Some(primary), lan.filter(|&host| host != primary)].into_iter().flatten()
+        .find(|&host| crate::store::answers((host, port)))
+}
+
+pub(crate) fn ssh_answers(h: &Host) -> bool {
+    let (host, port) = ssh_endpoint(h);
+    reachable_ssh_host(&host, port, ssh_lan(h)).is_some()
 }
 
 fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> {
@@ -580,11 +591,10 @@ fn cfg(h: &Host, login: &Login, password: Option<String>) -> io::Result<SshCfg> 
     // The saved address not answering on the file port but the LAN one doing so: go there,
     // as long as it proves to be the same device (its trusted SSH key).
     let mut c = c;
-    if o.host.is_empty() && !h.lan.trim().is_empty() && !crate::store::answers(&ssh_addr(&c.host, c.port)) {
-        let lan = h.lan.trim().to_string();
-        if crate::store::answers(&ssh_addr(&lan, c.port)) {
+    if let Some(lan) = ssh_lan(h).filter(|&lan| lan != c.host) {
+        if reachable_ssh_host(&c.host, c.port, Some(lan)) == Some(lan) {
             crate::log!("files {}: not answering, using its LAN address {lan}", c.host);
-            c.key_alias = std::mem::replace(&mut c.host, lan);
+            c.key_alias = std::mem::replace(&mut c.host, lan.to_owned());
         }
     }
     crate::tunnel::ssh_target(&c)?;
@@ -1582,6 +1592,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sftp_lan_route_keeps_the_original_ssh_identity() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut host = Host {
+            host: format!("127.0.0.2:{port}"),
+            lan: "127.0.0.1".into(),
+            kind: "files".into(),
+            files: Options { user: "fixture".into(), ..Options::default() },
+            ..Host::default()
+        };
+        let login = Login::default();
+        let alternate = cfg(&host, &login, Some("fixture".into())).unwrap();
+        assert_eq!((alternate.host.as_str(), alternate.port), ("127.0.0.1", port));
+        assert_eq!(alternate.key_alias, "127.0.0.2");
+
+        host.files.host = "127.0.0.2".into();
+        let separate = cfg(&host, &login, Some("fixture".into())).unwrap();
+        assert_eq!((separate.host.as_str(), separate.port), ("127.0.0.2", port));
+        assert!(separate.key_alias.is_empty());
+    }
 
     #[test]
     fn reveal_accepts_real_folders_not_files_or_virtual_roots() {
