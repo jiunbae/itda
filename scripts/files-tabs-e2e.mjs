@@ -356,6 +356,7 @@ try{
   await layer.locator('[data-tab]').nth(0).click();await row('Inside-A.txt').waitFor();
   // Cancel while another device is connecting: the tab returns to its device.
   await layer.locator('.files-list').focus();await p.keyboard.press(`${mod}+t`);
+  if(platform==='mac')await mode('columns');
   const previewClock=new Date('2026-01-01T00:00:00Z');
   await p.clock.install({time:previewClock});
   await p.clock.pauseAt(new Date(previewClock.getTime()+1000));
@@ -379,9 +380,11 @@ try{
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A pending preview was sent after the device changed');
   await p.evaluate(()=>{
+   const before=testPackets.length;
    const sort=JSON.parse(localStorage.getItem('itda.file.sort')||'{"key":"name","desc":false}');
    itda.recv({type:'files_sort',sort:{...sort,desc:!sort.desc}});
    itda.recv({type:'files_sort',sort});
+   if(testPackets.slice(before).some(packet=>packet.op==='list'&&packet.side==='remote'))throw Error('A repaint listed an ancestor of the previous remote folder');
   });
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'A repaint during connection requested the previous device’s file');
@@ -395,6 +398,7 @@ try{
   await p.clock.runFor(250);
   assert((await packets()).filter(x=>x.op==='preview').length===beforeSwitch,'Closing the preview still sent its queued request');
   await p.clock.resume();
+  if(platform==='mac')await mode('list');
   await p.locator('.files-setup').waitFor({state:'detached'});
   assert(await layer.locator('[data-tab]').count()===3,'Cancelling closed a tab');
   await row('Inside-A.txt').waitFor();

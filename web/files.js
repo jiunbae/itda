@@ -87,7 +87,7 @@
   }
 
   // Remote folders belong to a device; tabs in one window may browse different devices.
-  const cacheKey = (side, path) => `${side === "remote" ? host?.id : ""}:${side}:${path}`;
+  const cacheKey = (side, path, device = host) => `${side === "remote" ? device?.id : ""}:${side}:${path}`;
   function recentFolders() {
     try { return JSON.parse(localStorage.getItem("itda.file.folders") || "[]").filter(x => hostById(x.id)).slice(0, 16); } catch { return []; }
   }
@@ -194,14 +194,15 @@
   }
   function columnHTML(side) {
     const p = panes[side], target = (p.busy && p.pendingPath) || p.path, paths = [target];
+    const canRequest = side === "local" || !tabSwitch;
     while (paths.length < 8 && paths[0] !== p.home && parent(paths[0]) !== paths[0]) paths.unshift(parent(paths[0]));
     return `<div class="files-columns">${paths.map((path, n) => {
       const loading = p.busy && path === target;
-      const current = path === p.path && !p.busy, k = cacheKey(side, path);
+      const current = path === p.path && !p.busy, k = cacheKey(side, path, tabSwitch?.previous || host);
       const cached = loading || current ? undefined : folderCache.get(k);
       const entries = current ? visible(side) : Array.isArray(cached) ? cached : null;
       const shown = entries && (current ? entries : orderedColumn(entries));
-      if (!loading && !current && cached === undefined && ![...columnRequests.values()].includes(k)) {
+      if (canRequest && !loading && !current && cached === undefined && ![...columnRequests.values()].includes(k)) {
         const seq = ++sequence;
         columnRequests.set(seq, k);
         call("list", { side, path, seq });
