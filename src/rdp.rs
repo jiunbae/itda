@@ -79,7 +79,7 @@ fn connect(
     size: Option<(u32, u32)>,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
-    let (name, port) = split(host);
+    let (name, port) = split_endpoint(host);
     if user.trim().is_empty() {
         return Err(rfb::kinded(io::ErrorKind::PermissionDenied, "need_user", tr!("rdp.needUser")));
     }
@@ -215,17 +215,8 @@ fn key_id(key: &[u8]) -> String {
 }
 
 /// "host[:port]" with RDP's default port; bracketed IPv6 allowed.
-fn split(host: &str) -> (String, u16) {
-    let host = host.trim();
-    if let Some(rest) = host.strip_prefix('[') {
-        if let Some((h, p)) = rest.split_once(']') {
-            return (h.to_string(), p.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(3389));
-        }
-    }
-    match host.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse().unwrap_or(3389)),
-        _ => (host.to_string(), 3389),
-    }
+pub(crate) fn split_endpoint(host: &str) -> (String, u16) {
+    crate::tunnel::split_host(host.trim(), 3389)
 }
 
 /// Connector errors → io errors that `rfb::classify` explains to the person.
@@ -1225,10 +1216,12 @@ mod tests {
 
     #[test]
     fn host_port() {
-        assert_eq!(split("pc"), ("pc".into(), 3389));
-        assert_eq!(split("pc:3390"), ("pc".into(), 3390));
-        assert_eq!(split("[fe80::1]:3391"), ("fe80::1".into(), 3391));
-        assert_eq!(split("fe80::1"), ("fe80::1".into(), 3389));
+        assert_eq!(split_endpoint("pc"), ("pc".into(), 3389));
+        assert_eq!(split_endpoint("pc:3390"), ("pc".into(), 3390));
+        assert_eq!(split_endpoint("[fe80::1]:3391"), ("fe80::1".into(), 3391));
+        assert_eq!(split_endpoint("fe80::1"), ("fe80::1".into(), 3389));
+        assert_eq!(split_endpoint("[2001:db8::a]"), ("2001:db8::a".into(), 3389));
+        assert_eq!(split_endpoint("[fe80::1%en0]:3391"), ("fe80::1%en0".into(), 3391));
     }
 
     #[test]

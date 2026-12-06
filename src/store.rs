@@ -235,13 +235,10 @@ impl Host {
         [self.ssh.port, self.files.port].into_iter().find(|&port| port != 0).unwrap_or(22)
     }
 
-    /// Where a connection to `address` (this host's, or its LAN one) is first answered: Remote
-    /// Desktop, SSH when the screen goes through it, else the VNC port.
-    pub fn probe_addr(&self, address: &str) -> String {
+    /// Where a screen or file connection other than Remote Desktop is first answered.
+    fn probe_addr(&self, address: &str) -> String {
         let t = address.trim();
-        if self.is_rdp() {
-            if t.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { t.to_string() } else { format!("{t}:3389") }
-        } else if self.is_files() {
+        if self.is_files() {
             let (host, _) = crate::tunnel::split_host(t, 0);
             let port = self.files_port();
             if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
@@ -255,6 +252,16 @@ impl Host {
             if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
         } else {
             crate::rfb::addr(t)
+        }
+    }
+
+    /// Probe the same RDP endpoint that the connector resolves, including IPv6 interface scopes.
+    pub fn answers_at(&self, address: &str) -> bool {
+        if self.is_rdp() {
+            let (host, port) = crate::rdp::split_endpoint(address);
+            answers((host.as_str(), port))
+        } else {
+            answers(self.probe_addr(address))
         }
     }
 
@@ -279,11 +286,11 @@ impl Host {
     /// The host to connect to: itself, or at its LAN address when only that answers (and
     /// the device there can be checked, see lan_fallback). Waits up to ANSWER for each.
     pub fn reachable(&self) -> Host {
-        if !self.lan_fallback() || answers(&self.probe_addr(&self.host)) {
+        if !self.lan_fallback() || self.answers_at(&self.host) {
             return self.clone();
         }
         let alt = self.at_lan();
-        if answers(&alt.probe_addr(&alt.host)) {
+        if alt.answers_at(&alt.host) {
             crate::log!("{}: not answering, trying its LAN address {}", self.host, alt.host);
             return alt;
         }
@@ -294,8 +301,7 @@ impl Host {
 const ANSWER: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Does something accept a TCP connection at `addr` ("host:port") soon?
-pub fn answers(addr: &str) -> bool {
-    use std::net::ToSocketAddrs;
+pub fn answers(addr: impl std::net::ToSocketAddrs) -> bool {
     addr.to_socket_addrs().is_ok_and(|mut it| it.any(|sa| std::net::TcpStream::connect_timeout(&sa, ANSWER).is_ok()))
 }
 
@@ -1093,10 +1099,8 @@ mod tests {
     fn lan_address_keeps_the_port_and_the_way_in() {
         let mut h = super::Host { host: "jiun-home.tail.ts.net".into(), lan: "192.168.32.32".into(), kind: "rdp".into(), ..Default::default() };
         assert_eq!(h.at_lan().host, "192.168.32.32");
-        assert_eq!(h.probe_addr(&h.at_lan().host), "192.168.32.32:3389");
         h.host = "jiun-home.tail.ts.net:3390".into();
         assert_eq!(h.at_lan().host, "192.168.32.32:3390");
-        assert_eq!(h.probe_addr(&h.at_lan().host), "192.168.32.32:3390");
         h.kind = String::new();
         h.ssh.on = true;
         assert_eq!(h.probe_addr("192.168.32.32:5901"), "192.168.32.32:22");
@@ -1117,6 +1121,25 @@ mod tests {
         h.ssh.on = true;
         h.kind = String::new();
         assert_eq!(h.lan_fallback(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn rdp_probe_uses_the_connection_endpoint_for_ipv6() {
+        let mut host = super::Host {
+            host: "workstation.example".into(),
+            lan: "::1".into(),
+            kind: "rdp".into(),
+            ..Default::default()
+        };
+        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        host.host = format!("workstation.example:{}", endpoint.port());
+        let lan = host.at_lan();
+        assert_eq!(lan.key_alias, "workstation.example");
+        assert_eq!(lan.host, endpoint.to_string());
+        assert!(lan.answers_at(&lan.host));
+        #[cfg(target_os = "macos")]
+        assert!(lan.answers_at(&format!("[::1%lo0]:{}", endpoint.port())));
     }
 
     #[cfg(target_os = "macos")]

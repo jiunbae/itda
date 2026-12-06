@@ -2344,11 +2344,11 @@ fn start_probes() {
                 .iter()
                 .map(|h| {
                     sc.spawn(move || {
-                        if store::answers(&h.probe_addr(&h.host)) {
+                        if h.answers_at(&h.host) {
                             return (h.id.clone(), true);
                         }
                         // (Counted only where a connection would really go there.)
-                        let lan = h.lan_fallback() && { let a = h.at_lan(); store::answers(&a.probe_addr(&a.host)) };
+                        let lan = h.lan_fallback() && { let a = h.at_lan(); a.answers_at(&a.host) };
                         (h.id.clone(), lan)
                     })
                 })
