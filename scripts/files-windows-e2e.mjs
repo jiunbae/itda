@@ -30,12 +30,17 @@ try{
    const entry=(name,dir=false,size=100)=>({name,dir,size,modified:1780000000});
    const home='/Users/alex',tree={ [home]:[entry('Documents',true),entry('Downloads',true),entry('Notes.txt'),entry('Zebra.pdf',false,2000)], [home+'/Documents']:[entry('Alpha.txt'),entry('Beta.md')], [home+'/Downloads']:[entry('Download.txt')] };
    window.testPackets=[];
+   window.heldFileLists=[];
    window.ipc={postMessage:raw=>{const m=JSON.parse(raw);testPackets.push(m);if(m.cmd!=='files')return;
     const result={...m,type:'files_result',ok:true};
     if(m.op==='connect')result.data={path:home,entries:tree[home],local_path:home,local_entries:tree[home],rsync:true};
-    else if(m.op==='list')result.data={path:m.path,entries:tree[m.path]||[]};
+    else if(m.op==='list'){
+      if(m.path===home+'/Denied'){result.ok=false;result.error='Fixture folder unavailable';}
+      else result.data={path:m.path,entries:tree[m.path]||[]};
+    }
     else if(m.op==='preview')result.data={mime:'text/plain',text:'Preview fixture'};
     else return;
+    if(m.op==='list'&&m.path===window.holdFilePath){heldFileLists.push(result);return;}
     queueMicrotask(()=>itda.recv(result));
    }};
   });
@@ -125,8 +130,30 @@ try{
    await p.keyboard.press('Control+l');assert(await layer.locator('.files-explorer-address').evaluate(e=>e.classList.contains('editing')),'Ctrl+L did not edit address');
    await layer.locator('input[data-path]').fill('/Users/alex/Documents');await p.keyboard.press('Enter');await layer.locator('tbody tr').filter({hasText:'Alpha.txt'}).waitFor();
    await p.keyboard.press('Alt+ArrowLeft');await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).waitFor();
+   await p.keyboard.press('Control+l');
+   await layer.locator('input[data-path]').fill('/Users/alex/Denied');await p.keyboard.press('Enter');
+   await layer.locator('.files-error').filter({hasText:'Fixture folder unavailable'}).waitFor();
+   assert(await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).isVisible(),'Failed navigation replaced the visible folder');
+   assert(!await layer.locator('[data-action="forward"]').isDisabled(),'Failed navigation discarded Forward history');
+   await p.keyboard.press('Escape'); // Leave the address field after a rejected path.
    await p.keyboard.press('Alt+ArrowRight');await layer.locator('tbody tr').filter({hasText:'Alpha.txt'}).waitFor();
    await p.keyboard.press('Alt+ArrowUp');await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).waitFor();
+   // A pending visit belongs to its tab. Reissue it on return and add it to history once.
+   await p.keyboard.press('Control+t');
+   const tabs=layer.locator('[data-tab]');
+   await tabs.first().click();
+   await p.evaluate(()=>{window.holdFilePath='/Users/alex/Downloads';});
+   await p.keyboard.press('Control+l');
+   await layer.locator('input[data-path]').fill('/Users/alex/Downloads');await p.keyboard.press('Enter');
+   await p.waitForFunction(()=>heldFileLists.length===1);
+   await tabs.nth(1).click();
+   await p.evaluate(()=>{window.holdFilePath=null;itda.recv(heldFileLists.shift());});
+   assert(await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).isVisible(),'A late listing changed the other tab');
+   await tabs.first().click();
+   await layer.locator('tbody tr').filter({hasText:'Download.txt'}).waitFor();
+   await layer.locator('[data-action="back"]').click();
+   await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).waitFor();
+   await tabs.nth(1).locator('[data-close-tab]').click();
    await p.evaluate(()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ㅣ',code:'KeyL',ctrlKey:true,bubbles:true})));assert(await layer.locator('.files-explorer-address').evaluate(e=>e.classList.contains('editing')),'Hangul Ctrl+L failed');
    await p.keyboard.press('F4');await p.keyboard.press('Escape');assert(!await layer.locator('.files-explorer-address').evaluate(e=>e.classList.contains('editing')),'Escape did not cancel address editing');
    await p.keyboard.press('Control+t');assert(await layer.locator('[data-tab]').count()===2,'New tab failed');await p.keyboard.press('Control+w');assert(await layer.locator('[data-tab]').count()===1,'Close tab failed');
