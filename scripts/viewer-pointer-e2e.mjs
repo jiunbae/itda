@@ -72,7 +72,7 @@ try{
   const fire=t=>setTimeout(()=>document.dispatchEvent(new Event(t)));
   Object.defineProperty(Document.prototype,'pointerLockElement',{get:()=>locked,configurable:true});
   // Asynchronous like a browser's: the locking click's own events come before it.
-  Element.prototype.requestPointerLock=function(){window.lockRequests=(window.lockRequests||0)+1;return new Promise(r=>setTimeout(()=>{locked=this;document.dispatchEvent(new Event('pointerlockchange'));r();},30));};
+  Element.prototype.requestPointerLock=function(){window.lockRequests=(window.lockRequests||0)+1;return new Promise(r=>setTimeout(()=>{locked=this;window.lockAcquisitions=(window.lockAcquisitions||0)+1;document.dispatchEvent(new Event('pointerlockchange'));r();},30));};
   Document.prototype.exitPointerLock=function(){locked=null;fire('pointerlockchange');};
   Object.defineProperty(Document.prototype,'hidden',{get:()=>hidden,configurable:true});
   window.setHidden=h=>{hidden=h;document.dispatchEvent(new Event('visibilitychange'));};
@@ -128,6 +128,31 @@ try{
  await page.mouse.move(box.x-30,box.y-10);
  await until('absolute moves again',()=>p.pointer.length>absLocked);
  assert.deepEqual(p.pointer.slice(absLocked).filter(m=>m&1),[],'no button held after unlocking');
+
+ // View Only must release the held remote button before turning off input.
+ await page.evaluate(()=>document.querySelector('[data-t="mouse-lock"]').click());
+ await page.waitForFunction(()=>!!document.pointerLockElement);
+ await page.mouse.down();
+ await until('relative button held before View Only',()=>p.relative.at(-1)?.[0]===1);
+ const beforeViewOnly=p.relative.length;
+ await page.evaluate(()=>document.querySelector('[data-t="viewonly"]').click());
+ await until('View Only releases the remote button',()=>p.relative.slice(beforeViewOnly).some(m=>m[0]===0));
+ await page.waitForFunction(()=>!document.pointerLockElement);
+ await page.mouse.up();
+ const afterViewOnly=p.relative.length;
+ await page.mouse.wheel(0,100);
+ assert.equal(p.relative.length,afterViewOnly,'View Only still sent relative input');
+
+ // A previously requested browser lock can finish after a monitor enables View Only.
+ const acquired=await page.evaluate(()=>{
+  const before=lockAcquisitions;
+  ItdaMonitorOwner.option('view_only',false);
+  document.querySelector('[data-t="mouse-lock"]').click();
+  ItdaMonitorOwner.option('view_only',true);
+  return before;
+ });
+ await page.waitForFunction(before=>lockAcquisitions===before+1,acquired);
+ assert.equal(await page.evaluate(()=>document.pointerLockElement),null,'Late pointer lock captured the mouse in View Only');
 
  // Hidden page: 'ITDB' is listed; visible again: gone.
  const n=p.encodings.length;
