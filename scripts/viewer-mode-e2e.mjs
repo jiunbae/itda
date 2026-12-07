@@ -125,6 +125,29 @@ try{
  {const now=await app();assert(now.sessions===replaced.sessions,'a superseded retry opened before the current retry deadline: '+JSON.stringify(now));}
  await p.clock.runFor(900);
  {const now=await app();assert(now.sessions===replaced.sessions+1&&!now.status,'the current retry did not open once at its own deadline: '+JSON.stringify(now));}
+ // Native shutdown can arrive before the drop callback or after it schedules a retry.
+ for(const delay of [0,100]){
+  await p.goto(before);await quality.waitFor();
+  let closing=await app();
+  if(delay){
+   await p.evaluate(()=>fixtureRfb.dispatchEvent(new Event('disconnect')));
+   await p.clock.runFor(delay);
+   closing=await app();
+   assert(closing.reconnecting===1,'fixture did not schedule a retry before shutdown');
+   await p.evaluate(()=>ItdaMonitorOwner.shutdown());
+  }else await p.evaluate(()=>{
+   fixtureRfb.dispatchEvent(new Event('disconnect'));
+   ItdaMonitorOwner.shutdown();
+  });
+  await p.clock.runFor(11000);
+  const closed=await app();
+  assert(closed.sessions===closing.sessions&&closed.errors===closing.errors&&closed.reconnecting===closing.reconnecting,'native shutdown left an active drop or reconnect callback: '+JSON.stringify(closed));
+  const toast=p.locator('#toast');
+  assert(await toast.isHidden(),'an unrelated toast remained before the late quality response');
+  await p.evaluate(()=>itdaHp({id:'studio',quality:true,ok:true}));
+  assert(await toast.isHidden(),'a quality response notified the closed viewer');
+  assert((await app()).sessions===closing.sessions,'a quality response reopened the viewer after native shutdown');
+ }
  // Screen Sharing stood in for a locked Mac: ask until it's unlocked, then switch once.
  mode={hp:false,locked:true,reason:'화면이 잠겨 있어 고성능 모드로 보여 줄 수 없습니다'};hpReady=false;readyRequests=0;
  await p.goto(before);

@@ -58,6 +58,7 @@ const XK = { cmd: 0xffeb, opt: 0xffe9, ctrl: 0xffe3, shift: 0xffe1, esc: 0xff1b,
   left: 0xff51, up: 0xff52, right: 0xff53, down: 0xff54, f3: 0xffc0, f4: 0xffc1, win: 0xffeb, alt: 0xffe9 };
 
 const S = { hosts: [], accounts: [], rfb: null, ws: null, host: null, fit: true, viewOnly: false, mods: new Set(), clip: '', ever: false, tries: 0, gen: 0 };
+let shuttingDown = false;
 
 // App window (Itda for Mac): this page shows one connection, chosen by the app, and reports
 // to the app's home instead of offering the list.
@@ -164,7 +165,7 @@ const viewerTrace = (() => {
     },
   };
 })();
-const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown:()=>close(false),visibility:()=>syncBackground(),beforeViewOnly:releaseRelativePointer});
+const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:releaseRelativePointer});
 const opt = (k, dflt) => (S.host && S.host.opts && k in S.host.opts ? S.host.opts[k] : dflt);
 const hpExpected = (h) => !!(h?.hp?.on || h?.hp_via);
 // What to call the remote device in messages: the key for a Mac, a PC or another device.
@@ -684,7 +685,7 @@ function hpUndecodable(owner, e) {
 }
 
 function open(h, { rdpKey = '', recovering = false } = {}) {
-  if (!h) return;
+  if (!h || shuttingDown) return;
   // A fresh browser attempt owns its recovery check and starts at the first retry delay.
   if (!APP && !recovering) endRecovery();
   if (S.host?.id !== h.id) {
@@ -908,6 +909,7 @@ window.addEventListener('online', () => {
 
 // App window: a first attempt that fails goes back to the home (which explains it); a drop
 // after that reconnects on its own, like the Windows viewer.
+let reconnectTimer;
 function appDropped(h, info, gen) {
   const code = info ? info.code : 0;
   const msg = (info && srvText(info.reason)) || T('viewer.app.lost');
@@ -918,7 +920,8 @@ function appDropped(h, info, gen) {
     post({ ev: 'reconnecting', n: S.tries });
     const tries = S.tries;
     status('busy', () => T('viewer.status.dropped', { name: h.label }), () => T('viewer.status.retryIn', { count: Math.min(tries * 2, 10), n: tries, max: RETRIES }));
-    return setTimeout(() => { if (S.gen === gen && !S.rfb) open(h); }, Math.min(S.tries * 2000, 10000));
+    reconnectTimer = setTimeout(() => { if (S.gen === gen && !S.rfb) open(h); }, Math.min(S.tries * 2000, 10000));
+    return;
   }
   post({ ev: 'error', kind: 'lost', msg });
 }
@@ -992,6 +995,7 @@ for (const t of ['gesturestart', 'gesturemove', 'gestureend']) {
 }
 
 function close(notifyNative=true) {
+  clearTimeout(reconnectTimer);
   window.ItdaHpSetup?.close(); S.hpBusy=false;
   S.hpModeContext?.stopWatching?.();
   resetRelativePointer();
@@ -1000,6 +1004,15 @@ function close(notifyNative=true) {
   if (S.rfb) { const r = S.rfb; S.rfb = null; try { r.disconnect(); } catch (_) {} }
   S.mods.clear();
   $('#sheet').hidden = true;
+}
+
+function shutdown() {
+  if (shuttingDown) return;
+  // The native window is being disposed. Neither a pending retry nor a late reply owns it now.
+  shuttingDown = true;
+  S.gen++;
+  endRecovery();
+  close(false);
 }
 
 function leave() {
@@ -1214,7 +1227,7 @@ function hpToggle() {
   post({ ev: 'hp-upgrade' });
 }
 window.itdaHp = (m) => {
-  if (S.host?.id !== m.id) return;
+  if (shuttingDown || S.host?.id !== m.id) return;
   if (m.helper && S.hpPermission?.busy) {
     S.hpPermission = { error: m.error || '' };
     return renderTools();
