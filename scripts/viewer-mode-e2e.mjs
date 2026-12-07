@@ -21,6 +21,7 @@ const server=http.createServer((req,res)=>{
   res.setHeader('Content-Type','text/javascript');
   return res.end(`window.RFB=class extends EventTarget {
    constructor(){super();window.fixtureSessions=(window.fixtureSessions||0)+1;window.fixtureRfb=this;this._fbWidth=640;this._fbHeight=480;this._rfbConnectionState='connected';this._display={_backbuffer:document.createElement('canvas'),itdaFrame:1};if(!new URLSearchParams(location.search).has('hold'))setTimeout(()=>this.dispatchEvent(new Event('connect')),0);}
+   clipboardPasteFrom(text){(this.pastes??=[]).push(text);}
    focus(){} itdaViewport(){} disconnect(){this._rfbConnectionState='disconnected';this.dispatchEvent(new Event('disconnect'));}
   };`);
  }
@@ -125,6 +126,47 @@ try{
  {const now=await app();assert(now.sessions===replaced.sessions,'a superseded retry opened before the current retry deadline: '+JSON.stringify(now));}
  await p.clock.runFor(900);
  {const now=await app();assert(now.sessions===replaced.sessions+1&&!now.status,'the current retry did not open once at its own deadline: '+JSON.stringify(now));}
+ // A quick View Only round trip must revoke text waiting for Extended Clipboard.
+ await p.goto(before);await quality.waitFor();
+ await p.evaluate(()=>{
+  itdaPaste('queued before View Only');
+  const toggle=()=>document.querySelector('[data-t=viewonly]').click();
+  toggle();toggle();
+  fixtureRfb._clipboardServerCapabilitiesFormats={1:true};
+ });
+ await p.clock.runFor(200);
+ assert(await p.evaluate(()=>!fixtureRfb.pastes?.length),'View Only left a deferred paste queued');
+ // Text offered while read-only and connecting must not be accepted for a later handshake.
+ await p.evaluate(()=>{
+  const toggle=()=>document.querySelector('[data-t=viewonly]').click();
+  fixtureRfb._rfbConnectionState='connecting';
+  toggle();itdaPaste('offered during View Only');toggle();
+  fixtureRfb._rfbConnectionState='connected';fixtureRfb.dispatchEvent(new Event('connect'));
+ });
+ assert(await p.evaluate(()=>!fixtureRfb.pastes?.length),'View Only accepted text before the connection was ready');
+ await p.evaluate(()=>itdaPaste('new clipboard text'));
+ assert(await p.evaluate(()=>fixtureRfb.pastes?.join()==='new clipboard text'),'fresh text did not reach the remote after View Only');
+ // Text offered with sharing enabled still waits for Extended Clipboard.
+ await p.evaluate(()=>{
+  fixtureRfb._clipboardServerCapabilitiesFormats={};
+  itdaPaste('한글 클립보드');
+ });
+ assert(await p.evaluate(()=>fixtureRfb.pastes.length===1),'text did not wait for Extended Clipboard');
+ await p.evaluate(()=>{fixtureRfb._clipboardServerCapabilitiesFormats={1:true};});
+ await p.clock.runFor(200);
+ assert(await p.evaluate(()=>fixtureRfb.pastes.length===2&&fixtureRfb.pastes[1]==='한글 클립보드'),'authorized deferred text did not arrive exactly once');
+ // An initial handshake followed by a legacy server still delivers allowed text.
+ await p.goto(before+'&hold=1');
+ await p.waitForFunction(()=>window.fixtureRfb);
+ await p.evaluate(()=>{
+  fixtureRfb._rfbConnectionState='connecting';
+  itdaPaste('legacy clipboard');
+  fixtureRfb._rfbConnectionState='connected';fixtureRfb.dispatchEvent(new Event('connect'));
+ });
+ await p.clock.runFor(1400);
+ assert(await p.evaluate(()=>!fixtureRfb.pastes?.length),'legacy fallback skipped the capability wait');
+ await p.clock.runFor(200);
+ assert(await p.evaluate(()=>fixtureRfb.pastes?.join()==='legacy clipboard'),'preconnect text did not reach a legacy server exactly once');
  // Native shutdown can arrive before the drop callback or after it schedules a retry.
  for(const delay of [0,100]){
   await p.goto(before);await quality.waitFor();
@@ -306,5 +348,5 @@ try{
  await p.evaluate(() => I18N.setPref('en'));
  assert((await panel.innerText()).includes('Current capture') && (await panel.innerText()).includes('Selected for next capture'), 'English quality detail lost the two values');
  assert(errors.length===0,errors.join('\n'));
- console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; mode panel explains recovery, remote permissions and both pending quality directions');
+ console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; View Only revokes queued pastes and allowed pastes work; mode panel explains recovery, remote permissions and both pending quality directions');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
