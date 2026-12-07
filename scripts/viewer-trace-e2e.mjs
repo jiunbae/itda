@@ -4,7 +4,7 @@
 // frame not counted. Off without trace=1: VideoDecoder is left alone.
 // The real noVNC render path is covered by h264_e2e (ENGINE=webkit scripts/h264-e2e.mjs).
 //   PLAYWRIGHT=/path/to/playwright/index.mjs ENGINE=webkit [WEBKIT=/path/to/pw_run.sh] node scripts/viewer-trace-e2e.mjs
-// (ENGINE=chromium with CHROMIUM=…: Chromium's own builds have no H.264 and skip.)
+// (ENGINE=chromium with CHROMIUM=…: Chromium's own builds have no H.264 and skip, unless REQUIRE_H264=1.)
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -83,8 +83,9 @@ try {
     } catch { return false; }
   }, key);
   if (!decodes) {
-    console.log(`SKIP (${engine}): this browser build doesn't decode H.264`);
-    process.exit(0);
+    // REQUIRE_H264=1 (CI) makes a browser that cannot decode a failure, not a skip.
+    console.log(`${process.env.REQUIRE_H264 === "1" ? "FAIL" : "SKIP"} (${engine}): this browser build doesn't decode H.264`);
+    process.exit(process.env.REQUIRE_H264 === "1" ? 1 : 0);
   }
   const off = await run(false);
   assert(!off.patched && off.frames === 4 && off.posted.length === 0, `trace off changed something: ${JSON.stringify(off)}`);
