@@ -516,10 +516,7 @@ impl Bridge {
             // RDP → framebuffer
             match self.framed.read_pdu() {
                 Ok((action, payload)) => {
-                    let chunk = match clip_chunk(self.clip_channel, &mut self.clip_skip, action, &payload) {
-                        ClipChunk::Clip if self.clip.is_none() => ClipChunk::Skip, // clipboard off
-                        c => c,
-                    };
+                    let chunk = clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_skip, action, &payload);
                     match process_pdu(&mut self.stage, &mut self.image, chunk, action, &payload)? {
                         Processed::Outputs(outs) => {
                             if !self.outputs(outs)? {
@@ -850,8 +847,9 @@ enum ClipChunk {
 }
 
 /// The largest clipboard channel message taken in: the text the viewer can get (CLIP_MAX
-/// bytes of UTF-8) as UTF-16 is at most twice as long, plus the message's own header.
-const CLIP_PDU_MAX: u64 = 2 * CLIP_MAX as u64 + 64;
+/// bytes of UTF-8, with LF line ends) as Windows sends it, UTF-16 with CRLF, is at most four
+/// times as long (a 1-byte LF is 4 bytes of CR LF), plus the message's own header.
+const CLIP_PDU_MAX: u64 = 4 * CLIP_MAX as u64 + 64;
 
 /// CHANNEL_PDU_HEADER flags (MS-RDPBCGR 2.2.6.1.1).
 const CHANNEL_FLAG_FIRST: u32 = 1;
@@ -859,11 +857,15 @@ const CHANNEL_FLAG_LAST: u32 = 2;
 
 /// Sort a host PDU before the session sees it. A clipboard message comes in chunks; the
 /// first one gives its whole length, so one too big is skipped from that chunk to its last.
-fn clip_chunk(channel: Option<u16>, skipping: &mut bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
+/// `on`: the clipboard still works (after a failure its channel is dropped unread).
+fn clip_chunk(channel: Option<u16>, on: bool, skipping: &mut bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
     let Some(channel) = channel.filter(|_| action == ironrdp_pdu::Action::X224) else { return ClipChunk::Other };
     let Ok(data) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else { return ClipChunk::Other };
     if data.channel_id != channel {
         return ClipChunk::Other;
+    }
+    if !on {
+        return ClipChunk::Skip;
     }
     let Some(h) = data.user_data.get(..8) else { return ClipChunk::Clip };
     let (len, flags) = (u32::from_le_bytes([h[0], h[1], h[2], h[3]]), u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
@@ -1604,9 +1606,9 @@ mod tests {
         assert_eq!(rfb::cut_text_latin1("café\r\n안"), [&[3u8, 0, 0, 0, 0, 0, 0, 6][..], b"caf\xe9\n?"].concat());
     }
 
-    /// A real session with the clipboard channel, fed host PDUs: a broken clipboard message
-    /// turns the clipboard off instead of ending the session, one too big is skipped chunk by
-    /// chunk without being assembled, and the channel works on after both.
+    /// A real session with the clipboard channel, fed host PDUs as pump does: one too big is
+    /// skipped chunk by chunk without being assembled (and the channel works on), and a broken
+    /// clipboard message turns the clipboard off instead of ending the session.
     #[test]
     fn clipboard_failures_and_oversized_text_spare_the_session() {
         use ironrdp_pdu::Action;
@@ -1641,20 +1643,18 @@ mod tests {
             }
             out
         };
-        let mut skip = false;
+        // As pump does: sort, process, and turn the clipboard off when it fails.
+        let (mut skip, mut on) = (false, true);
         let mut run = |f: &[u8]| {
-            let chunk = clip_chunk(channel, &mut skip, Action::X224, f);
-            (chunk, process_pdu(&mut stage, &mut image, chunk, Action::X224, f).expect("the session goes on"), skip)
+            let chunk = clip_chunk(channel, on, &mut skip, Action::X224, f);
+            let out = process_pdu(&mut stage, &mut image, chunk, Action::X224, f).expect("the session goes on");
+            if matches!(out, Processed::ClipFailed(_)) {
+                on = false;
+            }
+            (chunk, out, skip)
         };
         // CB_MONITOR_READY: the channel answers by asking for our format list.
-        let monitor_ready = vec![1u8, 0, 0, 0, 0, 0, 0, 0];
-
-        // A clipboard message that doesn't decode: the clipboard fails, not the session.
-        let broken = frames(vec![0xff, 0xff], CLIP_ID);
-        assert_eq!(broken.len(), 1);
-        let (chunk, out, _) = run(&broken[0]);
-        assert_eq!(chunk, ClipChunk::Clip);
-        assert!(matches!(out, Processed::ClipFailed(_)), "{out:?}");
+        let monitor_ready = frames(vec![1u8, 0, 0, 0, 0, 0, 0, 0], CLIP_ID);
 
         // Too big to pass on: every chunk skipped, never assembled.
         let big = frames(vec![b'x'; CLIP_PDU_MAX as usize + 1], CLIP_ID);
@@ -1665,19 +1665,30 @@ mod tests {
             assert!(matches!(out, Processed::Skipped));
             assert_eq!(skipping, i + 1 < big.len(), "skipping ends with the message's last chunk");
         }
-
-        // The channel still works after both.
-        let (chunk, out, _) = run(&frames(monitor_ready.clone(), CLIP_ID)[0]);
+        // The channel works on after it.
+        let (chunk, out, _) = run(&monitor_ready[0]);
         assert_eq!(chunk, ClipChunk::Clip);
         assert!(matches!(out, Processed::Outputs(_)), "{out:?}");
         assert!(matches!(events.lock().unwrap().as_slice(), [ClipEvent::FormatListWanted]));
 
+        // A clipboard message that doesn't decode: the clipboard fails, not the session…
+        let broken = frames(vec![0xff, 0xff], CLIP_ID);
+        assert_eq!(broken.len(), 1);
+        let (chunk, out, _) = run(&broken[0]);
+        assert_eq!(chunk, ClipChunk::Clip);
+        assert!(matches!(out, Processed::ClipFailed(_)), "{out:?}");
+        // …and its channel is dropped unread from then on.
+        let (chunk, out, _) = run(&monitor_ready[0]);
+        assert_eq!(chunk, ClipChunk::Skip);
+        assert!(matches!(out, Processed::Skipped));
+
         // Other channels and fast-path PDUs aren't the clipboard's.
-        let other = frames(monitor_ready, 1005);
+        let other = frames(vec![1u8, 0, 0, 0, 0, 0, 0, 0], 1005);
         let mut skip = false;
-        assert_eq!(clip_chunk(channel, &mut skip, Action::X224, &other[0]), ClipChunk::Other);
-        assert_eq!(clip_chunk(channel, &mut skip, Action::FastPath, &broken[0]), ClipChunk::Other);
-        assert_eq!(clip_chunk(None, &mut skip, Action::X224, &broken[0]), ClipChunk::Other);
+        assert_eq!(clip_chunk(channel, true, &mut skip, Action::X224, &other[0]), ClipChunk::Other);
+        assert_eq!(clip_chunk(channel, false, &mut skip, Action::X224, &other[0]), ClipChunk::Other);
+        assert_eq!(clip_chunk(channel, true, &mut skip, Action::FastPath, &broken[0]), ClipChunk::Other);
+        assert_eq!(clip_chunk(None, true, &mut skip, Action::X224, &broken[0]), ClipChunk::Other);
         // Without the guard, the broken clipboard message would end the session.
         let mut stage2 = stage;
         let e = process_pdu(&mut stage2, &mut DecodedImage::new(RdpPixelFormat::BgrX32, 64, 64), ClipChunk::Other, Action::X224, &broken[0]);
