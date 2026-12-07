@@ -56,6 +56,61 @@ pub struct Creds {
     pub pass: String,
 }
 
+// ---------------------------------------------------------------- extended clipboard
+// Classic CutText is Latin-1 (noVNC turns anything else into '?', and reads our bytes as
+// Latin-1): with the viewer's Extended Clipboard, text goes as UTF-8 both ways.
+
+pub const CLIP_TEXT: u32 = 1;
+pub const CLIP_CAPS: u32 = 1 << 24;
+pub const CLIP_REQUEST: u32 = 1 << 25;
+pub const CLIP_PEEK: u32 = 1 << 26;
+pub const CLIP_NOTIFY: u32 = 1 << 27;
+pub const CLIP_PROVIDE: u32 = 1 << 28;
+pub const CLIP_MAX: u32 = 16 << 20;
+
+/// ServerCutText carrying an extended clipboard message.
+pub fn clip_msg(flags: u32, data: &[u8]) -> Vec<u8> {
+    let mut m = vec![3, 0, 0, 0];
+    m.extend_from_slice(&(-(4 + data.len() as i32)).to_be_bytes());
+    m.extend_from_slice(&flags.to_be_bytes());
+    m.extend_from_slice(data);
+    m
+}
+
+pub fn clip_provide(text: &str) -> Vec<u8> {
+    use flate2::{write::ZlibEncoder, Compression};
+    let t = text.replace("\r\n", "\n");
+    let mut inner = ((t.len() + 1) as u32).to_be_bytes().to_vec();
+    inner.extend_from_slice(t.as_bytes());
+    inner.push(0);
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let _ = z.write_all(&inner);
+    clip_msg(CLIP_PROVIDE | CLIP_TEXT, &z.finish().unwrap_or_default())
+}
+
+/// The text in the viewer's Provide (zlib: length, UTF-8 text with a trailing NUL).
+pub fn clip_text(data: &[u8]) -> Option<String> {
+    // noVNC ends its stream with a full flush, not a finished zlib stream: read what decodes
+    // (bounded: a small compressed message must not expand without end), then require all of
+    // the declared text.
+    let mut inner = Vec::new();
+    let _ = flate2::read::ZlibDecoder::new(data).take(CLIP_MAX as u64 + 4).read_to_end(&mut inner);
+    let n = u32::from_be_bytes(inner.get(..4)?.try_into().ok()?) as usize;
+    let body = inner.get(4..4 + n)?;
+    let body = body.strip_suffix(&[0]).unwrap_or(body);
+    Some(String::from_utf8_lossy(body).replace("\r\n", "\n"))
+}
+
+/// Classic ServerCutText: Latin-1, anything else as '?' (for viewers without the Extended
+/// Clipboard).
+pub fn cut_text_latin1(text: &str) -> Vec<u8> {
+    let t: Vec<u8> = text.replace("\r\n", "\n").chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
+    let mut m = vec![3, 0, 0, 0];
+    m.extend_from_slice(&(t.len() as u32).to_be_bytes());
+    m.extend_from_slice(&t);
+    m
+}
+
 /// "host" -> "host:5900", keeps explicit ports and bracketed IPv6.
 pub fn addr(host: &str) -> String {
     match host.matches(':').count() {

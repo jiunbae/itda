@@ -22,7 +22,7 @@
 use crate::demand::{self, Demand};
 use crate::enc::{ext_desktop_size, is_view_hint, screens_in, view_scale_of, Encoder, PixelFormat, Screen, Update, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_H264, ENC_ITDA_BACKGROUND, ENC_ITDA_SCALED_VIDEO, ENC_VMWARE_CURSOR, ENC_ZRLE, BACKGROUND_FRAME};
 use crate::outbox::Outbox;
-use crate::rfb::{vnc_response, ENC_EXT_CLIPBOARD, PIXEL_FORMAT};
+use crate::rfb::{clip_msg, clip_provide, clip_text, vnc_response, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_EXT_CLIPBOARD, PIXEL_FORMAT};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -230,49 +230,7 @@ enum Msg {
 }
 
 // ---------------------------------------------------------------- extended clipboard
-// Classic CutText is Latin-1 (noVNC turns anything else into '?', and reads our bytes as
-// Latin-1): with the viewer's Extended Clipboard, text goes as UTF-8 both ways.
-
-const CLIP_TEXT: u32 = 1;
-const CLIP_CAPS: u32 = 1 << 24;
-const CLIP_REQUEST: u32 = 1 << 25;
-const CLIP_PEEK: u32 = 1 << 26;
-const CLIP_NOTIFY: u32 = 1 << 27;
-const CLIP_PROVIDE: u32 = 1 << 28;
-const CLIP_MAX: u32 = 16 << 20;
-
-/// ServerCutText carrying an extended clipboard message.
-fn clip_msg(flags: u32, data: &[u8]) -> Vec<u8> {
-    let mut m = vec![3, 0, 0, 0];
-    m.extend_from_slice(&(-(4 + data.len() as i32)).to_be_bytes());
-    m.extend_from_slice(&flags.to_be_bytes());
-    m.extend_from_slice(data);
-    m
-}
-
-fn clip_provide(text: &str) -> Vec<u8> {
-    use flate2::{write::ZlibEncoder, Compression};
-    let t = text.replace("\r\n", "\n");
-    let mut inner = ((t.len() + 1) as u32).to_be_bytes().to_vec();
-    inner.extend_from_slice(t.as_bytes());
-    inner.push(0);
-    let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
-    let _ = z.write_all(&inner);
-    clip_msg(CLIP_PROVIDE | CLIP_TEXT, &z.finish().unwrap_or_default())
-}
-
-/// The text in the viewer's Provide (zlib: length, UTF-8 text with a trailing NUL).
-fn clip_text(data: &[u8]) -> Option<String> {
-    // noVNC ends its stream with a full flush, not a finished zlib stream: read what decodes
-    // (bounded: a small compressed message must not expand without end), then require all of
-    // the declared text.
-    let mut inner = Vec::new();
-    let _ = flate2::read::ZlibDecoder::new(data).take(CLIP_MAX as u64 + 4).read_to_end(&mut inner);
-    let n = u32::from_be_bytes(inner.get(..4)?.try_into().ok()?) as usize;
-    let body = inner.get(4..4 + n)?;
-    let body = body.strip_suffix(&[0]).unwrap_or(body);
-    Some(String::from_utf8_lossy(body).replace("\r\n", "\n"))
-}
+// (Messages and text: rfb.rs, shared with the RDP bridge.)
 
 /// The viewer's extended clipboard message: the reply to send, if any.
 fn on_clip(p: &[u8], view_only: bool) -> Option<Vec<u8>> {

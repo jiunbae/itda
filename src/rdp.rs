@@ -10,8 +10,15 @@
 //! Dynamic resolution: the desktop starts at the size the viewer asked for, and an RFB
 //! SetDesktopSize (noVNC's "resize session") becomes a Display Control monitor layout, so
 //! the Windows desktop follows the window. Its answer is an ExtendedDesktopSize update.
+//!
+//! Clipboard text: the RDP clipboard channel (CLIPRDR) on one side, RFB CutText on the
+//! other (UTF-8 with the viewer's Extended Clipboard, else Latin-1). Opened only when the
+//! connection allows clipboard sharing; View Only is the viewer's to enforce, as with VNC.
 
-use crate::rfb::{self, Raw, Rx, ENC_CURSOR, ENC_DESKTOP_SIZE, ENC_EXT_DESKTOP_SIZE, ENC_ZRLE, PIXEL_FORMAT};
+use crate::rfb::{self, Raw, Rx, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_CURSOR, ENC_DESKTOP_SIZE, ENC_EXT_CLIPBOARD, ENC_EXT_DESKTOP_SIZE, ENC_ZRLE, PIXEL_FORMAT};
+use ironrdp_cliprdr::backend::CliprdrBackend;
+use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse};
+use ironrdp_cliprdr::{CliprdrClient, CliprdrSvcMessages};
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use crate::demand::{self, Demand};
@@ -35,7 +42,7 @@ use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
@@ -57,15 +64,17 @@ const FRAME: Duration = Duration::from_millis(16);
 /// On success the returned `Raw` behaves like a VNC connection right after ServerInit (32bpp,
 /// no auth left to do).
 /// `verify` must authorize the server's public-key fingerprint before CredSSP sends a login.
+/// `clipboard`: carry clipboard text (the connection's clipboard option).
 pub fn open(
     host: &str,
     user: &str,
     pass: &str,
     size: Option<(u32, u32)>,
+    clipboard: bool,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
     crate::log!("rdp open {host} {size:?}");
-    let r = connect(host, user, pass, size, verify);
+    let r = connect(host, user, pass, size, clipboard, verify);
     if let Err(e) = &r {
         crate::log!("rdp failed: {e} [{}]", rfb::classify(e));
     }
@@ -77,6 +86,7 @@ fn connect(
     user: &str,
     pass: &str,
     size: Option<(u32, u32)>,
+    clipboard: bool,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
     let (name, port) = split_endpoint(host);
@@ -154,6 +164,10 @@ fn connect(
     // Display Control: lets the desktop follow the viewer's size.
     let dvc = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     let mut connector = ClientConnector::new(config, local).with_static_channel(dvc);
+    let clip_events = clipboard.then(ClipEvents::default);
+    if let Some(events) = &clip_events {
+        connector = connector.with_static_channel(CliprdrClient::new(Box::new(ClipBackend(events.clone()))));
+    }
     let upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector).map_err(conn_err)?;
     let (tls, server_key) = tls_upgrade(framed.into_inner_no_leftover(), &name)?;
     verify(&key_id(&server_key))?;
@@ -189,7 +203,7 @@ fn connect(
     framed.get_inner_mut().0.sock.set_read_timeout(Some(POLL))?;
     let host = host.to_string();
     std::thread::spawn(move || {
-        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c)).and_then(Bridge::run);
+        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events)).and_then(Bridge::run);
         let _ = theirs.shutdown(Shutdown::Both);
         let _ = sock.shutdown(Shutdown::Both);
         match r {
@@ -318,6 +332,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedServer {
 
 // ---------------------------------------------------------------- bridge
 
+#[derive(Debug)]
 enum Msg {
     Format(PixelFormat),
     Encodings(Vec<i32>),
@@ -328,6 +343,10 @@ enum Msg {
     Resize { w: u16, h: u16 },
     /// EnableContinuousUpdates, Fence.
     Ext(demand::Ext),
+    /// Classic ClientCutText (Latin-1).
+    CutText(String),
+    /// Extended Clipboard message: flags, then its data.
+    ClipExt(Vec<u8>),
 }
 
 /// Browser → bridge: parse RFB client messages (after ClientInit) into `Msg`s.
@@ -357,11 +376,21 @@ fn read_client(mut r: BufReader<TcpStream>, tx: Sender<Msg>) -> io::Result<()> {
                 Msg::Pointer { mask: b[0], x: u16::from_be_bytes([b[1], b[2]]), y: u16::from_be_bytes([b[3], b[4]]) }
             }
             6 => {
-                // Clipboard text: not carried over RDP yet; skip it.
                 let b: [u8; 7] = rd(&mut r)?;
-                let n = i32::from_be_bytes([b[3], b[4], b[5], b[6]]).unsigned_abs().min(16 << 20) as u64;
-                io::copy(&mut (&mut r).take(n), &mut io::sink())?;
-                continue;
+                let n = i32::from_be_bytes([b[3], b[4], b[5], b[6]]);
+                let len = n.unsigned_abs() as u64;
+                if len > CLIP_MAX as u64 + 4 {
+                    // Too big to carry: skip it.
+                    io::copy(&mut (&mut r).take(len), &mut io::sink())?;
+                    continue;
+                }
+                let mut d = vec![0u8; len as usize];
+                r.read_exact(&mut d)?;
+                if n < 0 {
+                    Msg::ClipExt(d)
+                } else {
+                    Msg::CutText(String::from_utf8(d).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect()))
+                }
             }
             251 => {
                 let b: [u8; 7] = rd(&mut r)?;
@@ -406,11 +435,13 @@ struct Bridge {
     keys: Keys,
     buttons: u8,
     pos: (u16, u16),
+    /// Clipboard sharing (None: this connection doesn't share the clipboard).
+    clip: Option<Clip>,
 }
 
 
 impl Bridge {
-    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream) -> io::Result<Bridge> {
+    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>) -> io::Result<Bridge> {
         let (tx, rx) = channel();
         let reader = BufReader::new(client.try_clone()?);
         std::thread::spawn(move || {
@@ -452,6 +483,7 @@ impl Bridge {
             keys: Keys::default(),
             buttons: 0,
             pos: (0, 0),
+            clip: clip.map(Clip::new),
         })
     }
 
@@ -480,6 +512,7 @@ impl Bridge {
                     if !self.outputs(outs)? {
                         return Ok(());
                     }
+                    self.clip_events()?;
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
                 Err(e) => return Err(e),
@@ -569,9 +602,15 @@ impl Bridge {
             Msg::Encodings(e) => {
                 let mut reply = Vec::new();
                 self.demand.encodings(&e, &mut reply);
+                if let Some(c) = self.clip.as_mut().filter(|c| !c.ext && e.contains(&ENC_EXT_CLIPBOARD)) {
+                    c.ext = true;
+                    reply.extend(rfb::clip_msg(CLIP_CAPS | CLIP_TEXT | CLIP_REQUEST | CLIP_PEEK | CLIP_NOTIFY | CLIP_PROVIDE, &CLIP_MAX.to_be_bytes()));
+                }
                 self.encs = e;
                 return self.out.send(reply);
             }
+            Msg::CutText(t) => return self.clip_from_viewer(t),
+            Msg::ClipExt(d) => return self.clip_ext(&d),
             Msg::Request { incremental } => {
                 self.demand.request(incremental);
                 return Ok(());
@@ -776,6 +815,210 @@ impl Frames {
 }
 
 /// Rectangle (x, y, w, h) of a BgrX32 image `w` pixels wide into `cur` as 0x00RRGGBB.
+// ---------------------------------------------------------------- clipboard
+
+/// What the clipboard channel reported; the bridge acts on it after each RDP PDU (the
+/// channel's backend can't send anything itself).
+#[derive(Debug)]
+enum ClipEvent {
+    /// The host is ready for our first format list (sent with our capabilities).
+    FormatListWanted,
+    /// The host accepted it: copies can go both ways now.
+    Ready,
+    /// Something was copied on the host; `true` when it has text.
+    RemoteCopy(bool),
+    /// The host is pasting what the viewer copied, in this format.
+    DataRequest(ClipboardFormatId),
+    /// The text asked for (None: the host couldn't give it).
+    Data(Option<String>),
+}
+
+type ClipEvents = Arc<Mutex<Vec<ClipEvent>>>;
+
+#[derive(Debug)]
+struct ClipBackend(ClipEvents);
+ironrdp_core::impl_as_any!(ClipBackend);
+
+impl ClipBackend {
+    fn push(&self, e: ClipEvent) {
+        self.0.lock().unwrap().push(e);
+    }
+}
+
+impl CliprdrBackend for ClipBackend {
+    fn temporary_directory(&self) -> &str {
+        // Only for files, which aren't offered.
+        ".cliprdr"
+    }
+    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+    }
+    fn on_ready(&mut self) {
+        self.push(ClipEvent::Ready);
+    }
+    fn on_request_format_list(&mut self) {
+        self.push(ClipEvent::FormatListWanted);
+    }
+    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
+    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        self.push(ClipEvent::RemoteCopy(formats.iter().any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT)));
+    }
+    fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        self.push(ClipEvent::DataRequest(request.format));
+    }
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        let text = (!response.is_error()).then(|| response.to_unicode_string().ok()).flatten();
+        self.push(ClipEvent::Data(text));
+    }
+    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
+    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+    fn on_lock(&mut self, _: LockDataId) {}
+    fn on_unlock(&mut self, _: LockDataId) {}
+}
+
+struct Clip {
+    events: ClipEvents,
+    /// The host accepted our first format list.
+    ready: bool,
+    /// The viewer speaks the Extended Clipboard (UTF-8); else classic Latin-1 CutText.
+    ext: bool,
+    /// The viewer's last text, offered to the host (what it pastes).
+    local: Option<String>,
+    /// The text both sides hold now, whichever copied it last: what isn't sent again (the
+    /// other side's own text coming back). A text copied again after a different one goes.
+    shared: Option<String>,
+}
+
+impl Clip {
+    fn new(events: ClipEvents) -> Clip {
+        Clip { events, ready: false, ext: false, local: None, shared: None }
+    }
+}
+
+/// Text for Windows' CF_UNICODETEXT: CRLF line ends.
+fn windows_text(t: &str) -> String {
+    t.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+impl Bridge {
+    /// Run a clipboard channel request and send what it produced to the host. A clipboard
+    /// failure is logged, not fatal: the screen keeps going.
+    fn clip_send(&mut self, f: impl FnOnce(&mut CliprdrClient) -> ironrdp_pdu::PduResult<CliprdrSvcMessages<ironrdp_cliprdr::Client>>) -> io::Result<()> {
+        let Some(c) = self.stage.get_svc_processor_mut::<CliprdrClient>() else { return Ok(()) };
+        let frame = match f(c) {
+            Ok(m) => self.stage.process_svc_processor_messages(m).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match frame {
+            Ok(frame) => self.framed.write_all(&frame),
+            Err(e) => {
+                crate::log!("rdp clipboard: {e}");
+                Ok(())
+            }
+        }
+    }
+
+    /// The formats the viewer's text offers the host (none before it copied anything).
+    fn clip_formats(&self) -> Vec<ClipboardFormat> {
+        match self.clip.as_ref().and_then(|c| c.local.as_ref()) {
+            Some(_) => vec![ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)],
+            None => Vec::new(),
+        }
+    }
+
+    /// Act on what the clipboard channel reported.
+    fn clip_events(&mut self) -> io::Result<()> {
+        let Some(c) = &self.clip else { return Ok(()) };
+        let events = std::mem::take(&mut *c.events.lock().unwrap());
+        for e in events {
+            match e {
+                ClipEvent::FormatListWanted => {
+                    let formats = self.clip_formats();
+                    self.clip_send(|c| c.initiate_copy(&formats))?;
+                }
+                ClipEvent::Ready => {
+                    let Some(c) = &mut self.clip else { continue };
+                    c.ready = true;
+                    // The viewer copied while the channel was starting: offer it now.
+                    let formats = self.clip_formats();
+                    if !formats.is_empty() {
+                        self.clip_send(|c| c.initiate_copy(&formats))?;
+                    }
+                }
+                ClipEvent::RemoteCopy(text) => {
+                    // Before the channel is up, the host only tells what it held already
+                    // (and our first format list replaces it): nothing the user copied for
+                    // the viewer. The share server doesn't send its old clipboard either.
+                    if text && self.clip.as_ref().is_some_and(|c| c.ready) {
+                        self.clip_send(|c| c.initiate_paste(ClipboardFormatId::CF_UNICODETEXT))?;
+                    }
+                }
+                ClipEvent::DataRequest(format) => {
+                    let text = self.clip.as_ref().and_then(|c| c.local.clone()).filter(|_| format == ClipboardFormatId::CF_UNICODETEXT);
+                    let response: OwnedFormatDataResponse = match text {
+                        Some(t) => FormatDataResponse::new_unicode_string(&windows_text(&t)),
+                        None => FormatDataResponse::new_error(),
+                    };
+                    self.clip_send(|c| c.submit_format_data(response))?;
+                }
+                ClipEvent::Data(text) => {
+                    let Some(c) = &mut self.clip else { continue };
+                    let Some(t) = text.map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty() && t.len() <= CLIP_MAX as usize) else { continue };
+                    if c.shared.as_ref() == Some(&t) {
+                        continue; // the viewer has it already
+                    }
+                    let m = if c.ext { rfb::clip_provide(&t) } else { rfb::cut_text_latin1(&t) };
+                    c.shared = Some(t);
+                    self.out.send(m)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The viewer copied text: offer it to the host (now, or with the first format list).
+    fn clip_from_viewer(&mut self, text: String) -> io::Result<()> {
+        let Some(c) = &mut self.clip else { return Ok(()) };
+        let text = text.replace("\r\n", "\n");
+        if c.shared.as_ref() == Some(&text) {
+            return Ok(()); // the host's own text coming back, or nothing new
+        }
+        c.local = Some(text.clone());
+        c.shared = Some(text);
+        if !c.ready {
+            return Ok(());
+        }
+        let formats = self.clip_formats();
+        self.clip_send(|c| c.initiate_copy(&formats))
+    }
+
+    /// The viewer's Extended Clipboard message.
+    fn clip_ext(&mut self, d: &[u8]) -> io::Result<()> {
+        let Some(c) = &self.clip else { return Ok(()) };
+        let Some(flags) = d.get(..4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])) else { return Ok(()) };
+        let reply = if flags & CLIP_CAPS != 0 {
+            None
+        } else if flags & CLIP_REQUEST != 0 && flags & CLIP_TEXT != 0 {
+            c.shared.as_deref().map(rfb::clip_provide)
+        } else if flags & CLIP_PEEK != 0 {
+            Some(rfb::clip_msg(CLIP_NOTIFY | if c.shared.is_some() { CLIP_TEXT } else { 0 }, &[]))
+        } else if flags & CLIP_NOTIFY != 0 {
+            (flags & CLIP_TEXT != 0).then(|| rfb::clip_msg(CLIP_REQUEST | CLIP_TEXT, &[]))
+        } else if flags & CLIP_PROVIDE != 0 && flags & CLIP_TEXT != 0 {
+            if let Some(t) = rfb::clip_text(&d[4..]) {
+                return self.clip_from_viewer(t);
+            }
+            None
+        } else {
+            None
+        };
+        match reply {
+            Some(m) => self.out.send(m),
+            None => Ok(()),
+        }
+    }
+}
+
 fn to_rgb(img: &[u8], w: usize, cur: &mut [u32], (x, y, rw, rh): (usize, usize, usize, usize)) {
     for row in y..y + rh {
         let a = row * w + x;
@@ -987,7 +1230,7 @@ mod tests {
             let _ = c.read_to_end(&mut next);
             (offered, next)
         });
-        let e = open(&format!("127.0.0.1:{port}"), "me", "secret", None, |_| panic!("TLS-only negotiation reached key verification")).err().expect("a TLS-only server must be refused");
+        let e = open(&format!("127.0.0.1:{port}"), "me", "secret", None, true, |_| panic!("TLS-only negotiation reached key verification")).err().expect("a TLS-only server must be refused");
         assert!(e.to_string().contains("NLA"), "{e}");
         let (offered, next) = server.join().unwrap();
         assert_eq!(offered & 1, 0, "plain TLS offered: {offered:#x}");
@@ -1059,21 +1302,21 @@ mod tests {
         let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
         crate::log::init("rdptest");
 
-        let e = open(host, user, "wrong-password", None, |_| Ok(())).err().expect("bad password must fail");
+        let e = open(host, user, "wrong-password", None, true, |_| Ok(())).err().expect("bad password must fail");
         assert_eq!(rfb::classify(&e), "auth", "{e}");
         // Another server key than the one expected: refused before the login.
-        let e = open(host, user, pass, None, |_| Err(rfb::denied(tr!("rdp.keyChanged"))))
+        let e = open(host, user, pass, None, true, |_| Err(rfb::denied(tr!("rdp.keyChanged"))))
             .err().expect("a different server key must fail");
         assert!(e.to_string().contains("서버 키"), "{e}");
 
         let mut key = String::new();
-        let raw = open(host, user, pass, None, |fingerprint| {
+        let raw = open(host, user, pass, None, true, |fingerprint| {
             key = fingerprint.into();
             Ok(())
         }).expect("open");
         assert_eq!(key.len(), 64);
         drop(raw);
-        let raw = open(host, user, pass, None, |fingerprint| {
+        let raw = open(host, user, pass, None, true, |fingerprint| {
             assert_eq!(fingerprint, key);
             Ok(())
         }).expect("open with its own key");
@@ -1156,7 +1399,7 @@ mod tests {
         crate::log::init("rdptest");
 
         // (Windows starts at the size asked for here; the IronRDP test server keeps its own.)
-        let raw = open(host, user, pass, Some((1001, 701)), |_| Ok(())).expect("open");
+        let raw = open(host, user, pass, Some((1001, 701)), true, |_| Ok(())).expect("open");
         let (w0, h0) = (raw.width as usize, raw.height as usize);
         let (mut r, mut w) = (raw.reader, raw.writer);
         let mut m = vec![2, 0, 0, 3];
@@ -1233,5 +1476,122 @@ mod tests {
         assert_eq!(us_scancode('한'), None);
         assert_eq!(special(0xffc9), Some((0x58, false)));
         assert_eq!(special(0xffbe + 9), Some((0x44, false)));
+    }
+
+    #[test]
+    fn clipboard_messages_from_the_viewer() {
+        let (a, b) = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            (a, l.accept().unwrap().0)
+        };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || read_client(BufReader::new(b), tx));
+        let mut w = a;
+        // Classic ClientCutText (Latin-1), an Extended Clipboard Provide, one too big to keep.
+        w.write_all(&[6, 0, 0, 0, 0, 0, 0, 5, b'c', b'a', b'f', 0xe9, b'!']).unwrap();
+        let provide = rfb::clip_provide("안녕\n둘째 줄");
+        w.write_all(&[6, 0, 0, 0]).unwrap();
+        w.write_all(&provide[4..]).unwrap();
+        let big = CLIP_MAX + 5;
+        w.write_all(&[6, 0, 0, 0]).unwrap();
+        w.write_all(&(-(big as i32)).to_be_bytes()).unwrap();
+        w.write_all(&vec![0u8; big as usize]).unwrap();
+        w.write_all(&[3, 1, 0, 0, 0, 0, 0, 10, 0, 10]).unwrap();
+        match rx.recv().unwrap() {
+            Msg::CutText(t) => assert_eq!(t, "café!"),
+            other => panic!("{other:?}"),
+        }
+        match rx.recv().unwrap() {
+            Msg::ClipExt(d) => {
+                assert_eq!(u32::from_be_bytes(d[..4].try_into().unwrap()), CLIP_PROVIDE | CLIP_TEXT);
+                assert_eq!(rfb::clip_text(&d[4..]).as_deref(), Some("안녕\n둘째 줄"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // The oversized one was skipped whole: the next message reads correctly.
+        assert!(matches!(rx.recv().unwrap(), Msg::Request { incremental: true }));
+    }
+
+    #[test]
+    fn clipboard_text_forms() {
+        assert_eq!(windows_text("a\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(rfb::cut_text_latin1("café\r\n안"), [&[3u8, 0, 0, 0, 0, 0, 0, 6][..], b"caf\xe9\n?"].concat());
+    }
+
+    /// Clipboard text both ways with a real Windows host:
+    /// `ITDA_RDP_TEST="host:port|user|-"` (the password on stdin), and on that PC, in the
+    /// session this user gets, something that answers clipboard text "ITDA-TO-PC <n> …" by
+    /// copying "PC-TO-ITDA <n> …" (scripts/fixtures/rdp-clipboard-echo.ps1).
+    #[test]
+    #[ignore]
+    fn bridge_clipboard() {
+        let cfg = std::env::var("ITDA_RDP_TEST").expect("ITDA_RDP_TEST");
+        let mut it = cfg.split('|');
+        let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let mut stdin_pass = String::new();
+        let pass = if pass == "-" {
+            io::stdin().read_line(&mut stdin_pass).unwrap();
+            stdin_pass.trim_end_matches(['\r', '\n'])
+        } else {
+            pass
+        };
+        crate::log::init("rdptest");
+        // ITDA_RDP_KEY: the host's key fingerprint, read on the PC; refused before the login
+        // (the password) if the server shows another key.
+        let raw = open(host, user, pass, Some((1280, 800)), true, |key| match std::env::var("ITDA_RDP_KEY") {
+            Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
+            _ => Ok(()),
+        })
+        .expect("open");
+        let (mut r, mut w) = (raw.reader, raw.writer);
+        // SetEncodings: Raw and the Extended Clipboard. No update requests: only clipboard
+        // messages come back.
+        let mut m = vec![2, 0, 0, 2];
+        for e in [0i32, ENC_EXT_CLIPBOARD] {
+            m.extend_from_slice(&e.to_be_bytes());
+        }
+        w.write_all(&m).unwrap();
+        r.get_ref().0.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
+        let mut next_clip = || -> (u32, Vec<u8>) {
+            loop {
+                let t = rfb::rd_u8(&mut r).expect("message from the bridge");
+                assert_eq!(t, 3, "unexpected message {t}");
+                let b = rfb::rd_vec(&mut r, 7).unwrap();
+                let n = i32::from_be_bytes([b[3], b[4], b[5], b[6]]);
+                let d = rfb::rd_vec(&mut r, n.unsigned_abs() as usize).unwrap();
+                if n < 0 {
+                    return (u32::from_be_bytes(d[..4].try_into().unwrap()), d[4..].to_vec());
+                }
+                panic!("classic CutText despite the Extended Clipboard: {:?}", String::from_utf8_lossy(&d));
+            }
+        };
+        let (flags, _) = next_clip();
+        assert!(flags & CLIP_CAPS != 0 && flags & CLIP_TEXT != 0, "capabilities first: {flags:#x}");
+        // Twice the same text: a text copied again after the PC's answer must go again, and
+        // the PC's answer (the same as before) must come back again.
+        let nonce = std::process::id();
+        for round in 1..=2 {
+            let sent = format!("ITDA-TO-PC {nonce} 안녕하세요\n둘째 줄 ✓");
+            let provide = rfb::clip_provide(&sent);
+            w.write_all(&[6, 0, 0, 0]).unwrap();
+            w.write_all(&provide[4..]).unwrap();
+            println!("round {round}: sent {sent:?}; waiting for the PC's answer");
+            let want = format!("PC-TO-ITDA {nonce} 안녕하세요\n둘째 줄 ✓");
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                assert!(Instant::now() < deadline, "round {round}: no answer from the PC");
+                let (flags, d) = next_clip();
+                if flags & CLIP_PROVIDE != 0 {
+                    let got = rfb::clip_text(&d).expect("provided text");
+                    println!("round {round}: received {got:?}");
+                    if got == want {
+                        break;
+                    }
+                }
+            }
+        }
+        w.shutdown(Shutdown::Both).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
     }
 }

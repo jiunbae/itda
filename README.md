@@ -48,7 +48,7 @@ Download `Itda-macos-universal.zip` from [Releases](https://github.com/jiunbae/i
 3. **Add a device:** pick one from **Nearby** (Bonjour and Tailscale), or choose **Enter an address** at the top of that page.
 
 It is the same home as on Windows: address book with live previews, nearby devices, accounts, the web viewer for your phone (QR + PIN), the help center and settings, worded for the Mac.
-- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window.
+- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window and share clipboard text.
 - **Your devices and accounts:** passwords stay in your login **Keychain**, and your data is in `~/Library/Application Support/Itda`.
 - **Sharing this Mac:** macOS has Screen Sharing built in; the 공유 page opens its settings and shows what other devices should type.
 
@@ -269,7 +269,7 @@ Enable **Web viewer** from **Share** in the desktop app. Open the address or sca
   - the phone keyboard (Korean works)
   - modifier latches: ⌘⌥⌃⇧ for Macs, Ctrl/Alt/⇧/⊞ for PCs
   - shortcut sheets: Mac, or Windows (Ctrl+Alt+Del, Alt+Tab, …)
-  - clipboard (VNC sessions), fit/1:1, view-only
+  - clipboard (VNC sessions, and text over Itda’s RDP bridge), fit/1:1, view-only
 - **Install as an app:**
   - iPhone: Safari → Share → **Add to Home Screen**
   - Mac: Safari → **File → Add to Dock**
@@ -348,7 +348,7 @@ Run `cargo test files::` for file operation tests. On macOS, after `cargo build`
 | `rfb.rs` · `net.rs` · `fb.rs` · `clip.rs` | RFB handshake/auth, receive loop and reconnect, decoders, clipboard |
 | `tunnel.rs` | SSH tunnel through system OpenSSH (Windows and Mac) |
 | `gateway.rs` · `ws.rs` · `web/viewer/` | Web viewer: HTTP/WebSocket, PIN, address-book API, RFB relay, PWA |
-| `rdp.rs` | RDP → RFB bridge (IronRDP, TLS + NLA → framebuffer → ZRLE) |
+| `rdp.rs` | RDP → RFB bridge (IronRDP, TLS + NLA → framebuffer → ZRLE; CLIPRDR text ↔ RFB clipboard) |
 | `share.rs` | Share this PC: Windows VNC server (Desktop Duplication with GDI fallback, tile diff, ZRLE, SendInput, Bonjour) |
 | `host_mac.rs` · `h264_mac.rs` · `server.rs` · `hp_upgrade.rs` · `permissions_mac.rs` | Mac high-performance capture/encoding, SSH setup, permission helper and Retina quality |
 | `files/` · `files_mac.rs` · `files_win.rs` · `web/files.js` | SFTP browsing, queued transfers, cross-device moves and platform file-window UI |
@@ -372,7 +372,7 @@ Test hooks `ITDA_TEST_HTTP`, `ITDA_TEST_SNAP` and `ITDA_DEBUG_PORT` do nothing u
 - [ ] Relay for reaching devices without a VPN
 - [x] Native Mac app (Itda for Mac)
 - [ ] Native Linux app (for now, use the web viewer)
-- [ ] RDP in the browser: clipboard, audio, drives, RD Gateway
+- [ ] RDP in the browser: audio, drives, RD Gateway, clipboard files and images (text works)
 - [x] In-app updates with confirmation
 - [x] Developer ID signing and notarization for Mac releases
 - [ ] Signed Windows installer
