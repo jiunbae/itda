@@ -882,17 +882,16 @@ struct Clip {
     ready: bool,
     /// The viewer speaks the Extended Clipboard (UTF-8); else classic Latin-1 CutText.
     ext: bool,
-    /// The viewer's text, offered to the host (what it pastes).
+    /// The viewer's last text, offered to the host (what it pastes).
     local: Option<String>,
-    /// The host's last text, as given to the viewer.
-    remote: Option<String>,
-    /// Asked the host for its text and waiting for it.
-    asked: bool,
+    /// The text both sides hold now, whichever copied it last: what isn't sent again (the
+    /// other side's own text coming back). A text copied again after a different one goes.
+    shared: Option<String>,
 }
 
 impl Clip {
     fn new(events: ClipEvents) -> Clip {
-        Clip { events, ready: false, ext: false, local: None, remote: None, asked: false }
+        Clip { events, ready: false, ext: false, local: None, shared: None }
     }
 }
 
@@ -938,16 +937,19 @@ impl Bridge {
                     self.clip_send(|c| c.initiate_copy(&formats))?;
                 }
                 ClipEvent::Ready => {
-                    if let Some(c) = &mut self.clip {
-                        c.ready = true;
+                    let Some(c) = &mut self.clip else { continue };
+                    c.ready = true;
+                    // The viewer copied while the channel was starting: offer it now.
+                    let formats = self.clip_formats();
+                    if !formats.is_empty() {
+                        self.clip_send(|c| c.initiate_copy(&formats))?;
                     }
                 }
                 ClipEvent::RemoteCopy(text) => {
-                    let ask = text && self.clip.as_ref().is_some_and(|c| !c.asked);
-                    if ask {
-                        if let Some(c) = &mut self.clip {
-                            c.asked = true;
-                        }
+                    // Before the channel is up, the host only tells what it held already
+                    // (and our first format list replaces it): nothing the user copied for
+                    // the viewer. The share server doesn't send its old clipboard either.
+                    if text && self.clip.as_ref().is_some_and(|c| c.ready) {
                         self.clip_send(|c| c.initiate_paste(ClipboardFormatId::CF_UNICODETEXT))?;
                     }
                 }
@@ -961,14 +963,12 @@ impl Bridge {
                 }
                 ClipEvent::Data(text) => {
                     let Some(c) = &mut self.clip else { continue };
-                    c.asked = false;
                     let Some(t) = text.map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty() && t.len() <= CLIP_MAX as usize) else { continue };
-                    if c.remote.as_ref() == Some(&t) || c.local.as_ref() == Some(&t) {
-                        c.remote = Some(t); // the viewer already has it
-                        continue;
+                    if c.shared.as_ref() == Some(&t) {
+                        continue; // the viewer has it already
                     }
                     let m = if c.ext { rfb::clip_provide(&t) } else { rfb::cut_text_latin1(&t) };
-                    c.remote = Some(t);
+                    c.shared = Some(t);
                     self.out.send(m)?;
                 }
             }
@@ -980,10 +980,11 @@ impl Bridge {
     fn clip_from_viewer(&mut self, text: String) -> io::Result<()> {
         let Some(c) = &mut self.clip else { return Ok(()) };
         let text = text.replace("\r\n", "\n");
-        if c.remote.as_ref() == Some(&text) || c.local.as_ref() == Some(&text) {
+        if c.shared.as_ref() == Some(&text) {
             return Ok(()); // the host's own text coming back, or nothing new
         }
-        c.local = Some(text);
+        c.local = Some(text.clone());
+        c.shared = Some(text);
         if !c.ready {
             return Ok(());
         }
@@ -998,9 +999,9 @@ impl Bridge {
         let reply = if flags & CLIP_CAPS != 0 {
             None
         } else if flags & CLIP_REQUEST != 0 && flags & CLIP_TEXT != 0 {
-            c.remote.as_deref().map(rfb::clip_provide)
+            c.shared.as_deref().map(rfb::clip_provide)
         } else if flags & CLIP_PEEK != 0 {
-            Some(rfb::clip_msg(CLIP_NOTIFY | if c.remote.is_some() { CLIP_TEXT } else { 0 }, &[]))
+            Some(rfb::clip_msg(CLIP_NOTIFY | if c.shared.is_some() { CLIP_TEXT } else { 0 }, &[]))
         } else if flags & CLIP_NOTIFY != 0 {
             (flags & CLIP_TEXT != 0).then(|| rfb::clip_msg(CLIP_REQUEST | CLIP_TEXT, &[]))
         } else if flags & CLIP_PROVIDE != 0 && flags & CLIP_TEXT != 0 {
@@ -1561,22 +1562,26 @@ mod tests {
         };
         let (flags, _) = next_clip();
         assert!(flags & CLIP_CAPS != 0 && flags & CLIP_TEXT != 0, "capabilities first: {flags:#x}");
+        // Twice the same text: a text copied again after the PC's answer must go again, and
+        // the PC's answer (the same as before) must come back again.
         let nonce = std::process::id();
-        let sent = format!("ITDA-TO-PC {nonce} 안녕하세요\n둘째 줄 ✓");
-        let provide = rfb::clip_provide(&sent);
-        w.write_all(&[6, 0, 0, 0]).unwrap();
-        w.write_all(&provide[4..]).unwrap();
-        println!("sent {sent:?}; waiting for the PC's answer");
-        let want = format!("PC-TO-ITDA {nonce} 안녕하세요\n둘째 줄 ✓");
-        let deadline = Instant::now() + Duration::from_secs(90);
-        loop {
-            assert!(Instant::now() < deadline, "no answer from the PC");
-            let (flags, d) = next_clip();
-            if flags & CLIP_PROVIDE != 0 {
-                let got = rfb::clip_text(&d).expect("provided text");
-                println!("received {got:?}");
-                if got == want {
-                    break;
+        for round in 1..=2 {
+            let sent = format!("ITDA-TO-PC {nonce} 안녕하세요\n둘째 줄 ✓");
+            let provide = rfb::clip_provide(&sent);
+            w.write_all(&[6, 0, 0, 0]).unwrap();
+            w.write_all(&provide[4..]).unwrap();
+            println!("round {round}: sent {sent:?}; waiting for the PC's answer");
+            let want = format!("PC-TO-ITDA {nonce} 안녕하세요\n둘째 줄 ✓");
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                assert!(Instant::now() < deadline, "round {round}: no answer from the PC");
+                let (flags, d) = next_clip();
+                if flags & CLIP_PROVIDE != 0 {
+                    let got = rfb::clip_text(&d).expect("provided text");
+                    println!("round {round}: received {got:?}");
+                    if got == want {
+                        break;
+                    }
                 }
             }
         }

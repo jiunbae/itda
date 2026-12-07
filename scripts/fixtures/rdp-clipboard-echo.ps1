@@ -1,6 +1,7 @@
 # The Windows side of the RDP bridge's clipboard test (src/rdp.rs, bridge_clipboard).
 # Run it in the signed-in session the bridge connects to (an Interactive scheduled task):
-# when the clipboard holds "ITDA-TO-PC <rest>", it copies "PC-TO-ITDA <rest>" and logs both.
+# each time the clipboard changes to "ITDA-TO-PC <rest>" (the same text again included, after
+# its answer), it copies "PC-TO-ITDA <rest>" and logs both.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File rdp-clipboard-echo.ps1 -Out C:\itda-clip\echo.log
 param([Parameter(Mandatory)][string]$Out, [int]$Seconds = 300)
 $ErrorActionPreference = 'Stop'
@@ -14,16 +15,17 @@ function Retry($f) {
 }
 Log "start session $((Get-Process -Id $PID).SessionId)"
 $end = (Get-Date).AddSeconds($Seconds)
-$seen = ''
+$last = $null
 while ((Get-Date) -lt $end) {
   $t = Retry { Get-Clipboard -Raw }
-  if ($t -and $t -ne $seen -and $t.StartsWith('ITDA-TO-PC ')) {
-    $seen = $t
+  if ($t -ne $last -and $t -and $t.StartsWith('ITDA-TO-PC ')) {
     Log ('got ' + ($t -replace "`r`n", '\r\n' -replace "`n", '\n'))
     $reply = 'PC-TO-ITDA ' + $t.Substring(11)
     Retry { Set-Clipboard -Value $reply }
     Log 'answered'
+    $t = $reply
   }
+  $last = $t
   Start-Sleep -Milliseconds 300
 }
 Log 'end'
