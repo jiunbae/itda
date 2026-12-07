@@ -165,7 +165,7 @@ const viewerTrace = (() => {
     },
   };
 })();
-const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:releaseRelativePointer});
+const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:()=>{releaseRelativePointer();clearPendingPaste();}});
 const opt = (k, dflt) => (S.host && S.host.opts && k in S.host.opts ? S.host.opts[k] : dflt);
 const hpExpected = (h) => !!(h?.hp?.on || h?.hp_via);
 // What to call the remote device in messages: the key for a Mac, a PC or another device.
@@ -691,12 +691,13 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   if (S.host?.id !== h.id) {
     S.fit = !h.opts?.actual;
     S.clip = '';
-    if (S.host) S.paste = null;
+    if (S.host) clearPendingPaste();
   }
   close();
   S.viewOnly = !!h.opts?.view_only;
   const gen = ++S.gen;
   S.host = h;
+  if (!canShareClipboard()) clearPendingPaste();
   S.rdpFingerprint = '';
   S.audio = !!opt('audio', false);
   show('view');
@@ -796,7 +797,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     }, 50);
   });
   rfb.addEventListener('clipboard', (e) => {
-    if (S.viewOnly || !opt('clipboard', true)) return;
+    if (S.rfb !== rfb || !canShareClipboard()) return;
     S.clip = e.detail.text || '';
     if (APP) { post({ ev: 'clip', text: S.clip }); return; }
     toast(byDev('viewer.toast.clipReceived.mac', 'viewer.toast.clipReceived.pc', 'viewer.toast.clipReceived.device'));
@@ -950,17 +951,36 @@ function thumbSoon(ms) {
   }, ms);
 }
 
-// Text copied on the Mac, handed over by the app when this window comes forward.
 // Text copied on this device (the app offers it when the window comes forward). Kept until the
 // connection is up, and held a moment after for the server's Extended Clipboard offer: without
 // it noVNC sends Latin-1 only, and Korean would arrive as '?'.
-window.itdaPaste = (t) => { if (t) { S.paste = t; flushPaste(); } };
+window.itdaPaste = (text) => {
+  if (!text || !canShareClipboard()) return;
+  S.paste = text;
+  flushPaste();
+};
+function canShareClipboard() {
+  return !shuttingDown && !S.viewOnly && opt('clipboard', true);
+}
+function clearPendingPaste() {
+  clearTimeout(S.pasteTimer);
+  S.paste = null;
+}
 function flushPaste(waited = 0) {
+  if (!canShareClipboard()) {
+    clearPendingPaste();
+    return;
+  }
   const r = S.rfb;
   if (!S.paste || !r || r._rfbConnectionState !== 'connected') return;
-  if (S.viewOnly || !opt('clipboard', true)) { S.paste = null; return; }
-  if (!r._clipboardServerCapabilitiesFormats?.[1] && waited < 1500) { clearTimeout(S.pasteTimer); S.pasteTimer = setTimeout(() => S.rfb === r && flushPaste(waited + 100), 100); return; }
-  r.clipboardPasteFrom(S.paste); S.paste = null;
+  if (!r._clipboardServerCapabilitiesFormats?.[1] && waited < 1500) {
+    clearTimeout(S.pasteTimer);
+    S.pasteTimer = setTimeout(() => S.rfb === r && flushPaste(waited + 100), 100);
+    return;
+  }
+  const text = S.paste;
+  clearPendingPaste();
+  r.clipboardPasteFrom(text);
 }
 
 // One WebSocket packet per wheel event; fractional motion is shared with mirrors.
@@ -1010,6 +1030,7 @@ function shutdown() {
   if (shuttingDown) return;
   // The native window is being disposed. Neither a pending retry nor a late reply owns it now.
   shuttingDown = true;
+  clearPendingPaste();
   S.gen++;
   endRecovery();
   close(false);
