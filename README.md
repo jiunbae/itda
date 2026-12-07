@@ -48,7 +48,7 @@ Download `Itda-macos-universal.zip` from [Releases](https://github.com/jiunbae/i
 3. **Add a device:** pick one from **Nearby** (Bonjour and Tailscale), or choose **Enter an address** at the top of that page.
 
 It is the same home as on Windows: address book with live previews, nearby devices, accounts, the web viewer for your phone (QR + PIN), the help center and settings, worded for the Mac.
-- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window and share clipboard text.
+- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window, share clipboard text, and play the PC’s sound.
 - **Your devices and accounts:** passwords stay in your login **Keychain**, and your data is in `~/Library/Application Support/Itda`.
 - **Sharing this Mac:** macOS has Screen Sharing built in; the 공유 page opens its settings and shows what other devices should type.
 
@@ -372,7 +372,7 @@ Test hooks `ITDA_TEST_HTTP`, `ITDA_TEST_SNAP` and `ITDA_DEBUG_PORT` do nothing u
 - [ ] Relay for reaching devices without a VPN
 - [x] Native Mac app (Itda for Mac)
 - [ ] Native Linux app (for now, use the web viewer)
-- [ ] RDP in the browser: audio, drives, RD Gateway, clipboard files and images (text works)
+- [ ] RDP in the browser: drives, microphone, RD Gateway, clipboard files and images (sound and clipboard text work)
 - [x] In-app updates with confirmation
 - [x] Developer ID signing and notarization for Mac releases
 - [ ] Signed Windows installer
