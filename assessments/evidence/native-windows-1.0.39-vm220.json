@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-07",
+  "environment": {
+    "machine": "Windows 11 Pro test VM 220 (Proxmox s-10032), Korean UI",
+    "session": "test account signed in over RDP (interactive session 2); app runs started from Interactive scheduled tasks",
+    "isolation": "ITDA_DATA_DIR per run, test bridge (ITDA_TEST_HTTP) where driven, real profile untouched; test files, tasks and credentials removed afterwards"
+  },
+  "builds": [
+    {
+      "release": "1.0.39 internal candidate",
+      "source_commit": "3292f0d18327f02c5ace04593d56326894bcf671",
+      "itda_exe_sha256": "92b5cf1b96a00639ebab9337ae6dd164a864f562e5ac51b84f932a7e0bda4d36",
+      "results": [
+        {
+          "check": "native start with WebView2 home",
+          "result": "PASS",
+          "detail": "alive and responding after 25 s, window 'Itda (profile …)', 6 WebView2 processes, onboarding rendered"
+        },
+        {
+          "check": "Remote Desktop hand-off to mstsc",
+          "result": "PASS",
+          "detail": "mstsc.exe /v:itda-rdp-test.invalid:3390 started as Itda's child; TERMSRV/itda-rdp-test.invalid (port dropped) domain-password credential for the saved user; opened toast; last_used updated"
+        }
+      ]
+    },
+    {
+      "release": "1.0.39 (public)",
+      "source_commit": "1e010b5f1ee475505963faf6941d6d3b3bc59c47",
+      "itda_exe_sha256": "2918984b6e92152ae94a0391f0549272ddf9d93f2d45cbc96ee300e3614d41d1",
+      "results": [
+        {
+          "check": "native start with WebView2 home",
+          "result": "PASS",
+          "detail": "same observations as the candidate"
+        },
+        {
+          "check": "Remote Desktop hand-off to mstsc",
+          "result": "PASS",
+          "detail": "same observations as the candidate; test credential deleted afterwards"
+        },
+        {
+          "check": "native viewer clipboard: sharing on, both directions",
+          "result": "PASS",
+          "detail": "server ServerCutText reached the Windows clipboard; Windows copies reached the server"
+        },
+        {
+          "check": "native viewer clipboard: sharing off",
+          "result": "PASS",
+          "detail": "Windows copy not sent; server text kept off the Windows clipboard"
+        },
+        {
+          "check": "native viewer clipboard: sharing back on",
+          "result": "PASS",
+          "detail": "both directions resume"
+        },
+        {
+          "check": "native viewer clipboard: View Only",
+          "result": "PASS",
+          "detail": "Windows copy not sent; server text kept off the Windows clipboard"
+        },
+        {
+          "check": "native viewer clipboard: View Only off again",
+          "result": "PASS",
+          "detail": "server text reaches Windows again, so the connection was alive through the View Only step"
+        }
+      ],
+      "clipboard_runs": "scripts/windows-vm-clipboard-check.ps1 against scripts/fixtures/rfb-clipboard-server.py, two consecutive runs 9/9 each (5 Windows-side checks + 4 server-log checks); the second run appended to the same log and was judged on its own session"
+    }
+  ],
+  "interpretation": {
+    "scope": "Remote Desktop hand-off stops at mstsc: the target is a reserved .invalid name, so a real remote sign-in was not exercised.",
+    "false_failure": "An earlier run without a clipboard seed reported a View Only leak: the viewer offers the existing clipboard when it connects, and the previous run had left ITDA-VM-VIEWONLY there. The check now seeds the clipboard before launching; with the old text left in place the next run's first offer was 'seed' and View Only held."
+  }
+}
