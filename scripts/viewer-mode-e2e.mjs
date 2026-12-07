@@ -142,9 +142,10 @@ try{
   await p.clock.runFor(11000);
   const closed=await app();
   assert(closed.sessions===closing.sessions&&closed.errors===closing.errors&&closed.reconnecting===closing.reconnecting,'native shutdown left an active drop or reconnect callback: '+JSON.stringify(closed));
-  const toastsBefore=await p.locator('.toast').count();
+  const toast=p.locator('#toast');
+  assert(await toast.isHidden(),'an unrelated toast remained before the late quality response');
   await p.evaluate(()=>itdaHp({id:'studio',quality:true,ok:true}));
-  assert(await p.locator('.toast').count()===toastsBefore,'a quality response notified the closed viewer');
+  assert(await toast.isHidden(),'a quality response notified the closed viewer');
   assert((await app()).sessions===closing.sessions,'a quality response reopened the viewer after native shutdown');
  }
  // Screen Sharing stood in for a locked Mac: ask until it's unlocked, then switch once.
