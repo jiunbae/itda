@@ -466,6 +466,8 @@ struct Bridge {
     /// The host's sound (None after it failed), and the channels it uses.
     sound: Option<Sound>,
     sound_channels: Vec<u16>,
+    /// The share's I/O channel: the only one the deactivation-reactivation sequence reads.
+    io_channel: u16,
 }
 
 
@@ -478,7 +480,10 @@ impl Bridge {
         });
         let image = DecodedImage::new(RdpPixelFormat::BgrX32, r.desktop_size.width, r.desktop_size.height);
         let clip_channel = r.static_channels.get_channel_id_by_type::<CliprdrClient>();
-        let sound_channels = [r.static_channels.get_channel_id_by_type::<Rdpsnd>(), r.static_channels.get_channel_id_by_type::<Rdpdr>()].into_iter().flatten().collect();
+        let sound_channels: Vec<u16> = [r.static_channels.get_channel_id_by_type::<Rdpsnd>(), r.static_channels.get_channel_id_by_type::<Rdpdr>()].into_iter().flatten().collect();
+        // No sound channel joined (the host has none): no sound to confirm to the viewer.
+        let sound = r.static_channels.get_channel_id_by_type::<Rdpsnd>().is_some().then(|| Sound::new(sound));
+        let io_channel = r.io_channel_id;
         let stage = ActiveStageBuilder {
             static_channels: r.static_channels,
             user_channel_id: r.user_channel_id,
@@ -517,8 +522,9 @@ impl Bridge {
             clip: clip.map(Clip::new),
             clip_channel,
             clip_skip: false,
-            sound: Some(Sound::new(sound)),
+            sound,
             sound_channels,
+            io_channel,
         })
     }
 
@@ -543,30 +549,8 @@ impl Bridge {
             // RDP → framebuffer
             match self.framed.read_pdu() {
                 Ok((action, payload)) => {
-                    let sound_pdu = !self.sound_channels.is_empty() && host_channel(action, &payload).is_some_and(|c| self.sound_channels.contains(&c));
-                    let chunk = match sound_pdu {
-                        // Sound's channels: their failures only turn sound off.
-                        true if self.sound.is_some() => ClipChunk::Clip,
-                        true => ClipChunk::Skip,
-                        false => clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_skip, action, &payload),
-                    };
-                    match process_pdu(&mut self.stage, &mut self.image, chunk, action, &payload)? {
-                        Processed::Outputs(outs) => {
-                            if !self.outputs(outs)? {
-                                return Ok(());
-                            }
-                            self.clip_events()?;
-                            self.sound_events()?;
-                        }
-                        Processed::Skipped => {}
-                        Processed::ChannelFailed(e) if sound_pdu => {
-                            crate::log!("rdp sound: {e}; sound off for this session");
-                            self.sound_off()?;
-                        }
-                        Processed::ChannelFailed(e) => {
-                            crate::log!("rdp clipboard: {e}; clipboard off for this session");
-                            self.clip = None;
-                        }
+                    if !self.host_pdu(action, &payload)? {
+                        return Ok(());
                     }
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
@@ -584,6 +568,36 @@ impl Bridge {
             self.send_update()?;
             self.sound_tick()?;
         }
+    }
+
+    /// One PDU from the host; false = the host ended the session.
+    fn host_pdu(&mut self, action: ironrdp_pdu::Action, payload: &[u8]) -> io::Result<bool> {
+        let sound_pdu = !self.sound_channels.is_empty() && host_channel(action, payload).is_some_and(|c| self.sound_channels.contains(&c));
+        let chunk = match sound_pdu {
+            // Sound's channels: their failures only turn sound off.
+            true if self.sound.is_some() => ClipChunk::Clip,
+            true => ClipChunk::Skip,
+            false => clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_skip, action, payload),
+        };
+        match process_pdu(&mut self.stage, &mut self.image, chunk, action, payload)? {
+            Processed::Outputs(outs) => {
+                if !self.outputs(outs)? {
+                    return Ok(false);
+                }
+                self.clip_events()?;
+                self.sound_events()?;
+            }
+            Processed::Skipped => {}
+            Processed::ChannelFailed(e) if sound_pdu => {
+                crate::log!("rdp sound: {e}; sound off for this session");
+                self.sound_off()?;
+            }
+            Processed::ChannelFailed(e) => {
+                crate::log!("rdp clipboard: {e}; clipboard off for this session");
+                self.clip = None;
+            }
+        }
+        Ok(true)
     }
 
     /// Handle session outputs; false = the host ended the session.
@@ -636,6 +650,15 @@ impl Bridge {
                             Err(e) => return Err(e),
                         }
                     };
+                    // Sound and clipboard keep arriving on their own channels meanwhile; the
+                    // sequence would take them for its own PDUs and fail, so they go where
+                    // they always do.
+                    if let Some(c) = reactivation_aside(&pdu, self.io_channel) {
+                        if !self.host_pdu(ironrdp_pdu::Action::X224, &pdu)? {
+                            return Err(io::Error::other(format!("RDP: host ended the session during reactivation (channel {c})")));
+                        }
+                        continue;
+                    }
                     seq.step(&pdu, &mut buf)
                 }
                 None => seq.step_no_input(&mut buf),
@@ -884,7 +907,6 @@ impl Frames {
     }
 }
 
-/// Rectangle (x, y, w, h) of a BgrX32 image `w` pixels wide into `cur` as 0x00RRGGBB.
 // ---------------------------------------------------------------- sound
 
 /// The one format offered to the host: plain PCM, 44.1 kHz stereo 16-bit, which Windows
@@ -974,6 +996,13 @@ impl Sound {
             crate::audio::op_msg(out, 0);
         }
     }
+}
+
+/// During reactivation: the channel of a host PDU that isn't for the sequence (a TPKT
+/// frame on a channel other than the I/O channel), if it is one.
+fn reactivation_aside(pdu: &[u8], io_channel: u16) -> Option<u16> {
+    // TPKT version 3: an X.224 frame (fast-path frames have their action bits clear).
+    (pdu.first() == Some(&3)).then(|| host_channel(ironrdp_pdu::Action::X224, pdu)).flatten().filter(|&c| c != io_channel)
 }
 
 /// The static channel a host PDU is on (X.224 data indications), if any.
@@ -1306,6 +1335,7 @@ impl Bridge {
     }
 }
 
+/// Rectangle (x, y, w, h) of a BgrX32 image `w` pixels wide into `cur` as 0x00RRGGBB.
 fn to_rgb(img: &[u8], w: usize, cur: &mut [u32], (x, y, rw, rh): (usize, usize, usize, usize)) {
     for row in y..y + rh {
         let a = row * w + x;
@@ -1900,6 +1930,18 @@ mod tests {
         let left: Vec<i16> = pcm.chunks_exact(4).map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
         let ups = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
         ups as f64 * rate as f64 / left.len() as f64
+    }
+
+    #[test]
+    fn reactivation_leaves_other_channels_alone() {
+        use ironrdp_svc::{server_encode_svc_messages, SvcMessage};
+        let frame = |channel| server_encode_svc_messages(vec![SvcMessage::from(vec![1u8, 2, 3])], channel, 1007).unwrap();
+        // A wave on the sound channel mid-reactivation goes to the session, not the sequence…
+        assert_eq!(reactivation_aside(&frame(1005), 1003), Some(1005));
+        // …the I/O channel's PDUs (the sequence's own) and fast-path frames don't.
+        assert_eq!(reactivation_aside(&frame(1003), 1003), None);
+        assert_eq!(reactivation_aside(&[0x00, 0x05, 1, 2, 3], 1003), None);
+        assert_eq!(reactivation_aside(&[], 1003), None);
     }
 
     #[test]
