@@ -16,9 +16,12 @@ $w.Flush()
 $wav = Join-Path (Split-Path $Out) 'tone.wav'
 [IO.File]::WriteAllBytes($wav, $ms.ToArray())
 Log "start session $((Get-Process -Id $PID).SessionId)"
-$player = [Media.SoundPlayer]::new($wav)
 $end = (Get-Date).AddSeconds($Seconds)
 while ((Get-Date) -lt $end) {
-  try { $player.PlaySync(); Log 'played' } catch { Log ('error ' + $_.Exception.Message); Start-Sleep 1 }
+  # A new player each time (a reused one returns at once after its first play); a play that
+  # returns at once (no audio device yet) waits a little before the next.
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  try { [Media.SoundPlayer]::new($wav).PlaySync() } catch { Log ('error ' + $_.Exception.Message) }
+  if ($t.ElapsedMilliseconds -lt 1000) { Start-Sleep -Milliseconds 500 } else { Log "played $($t.ElapsedMilliseconds) ms" }
 }
 Log 'end'

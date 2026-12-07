@@ -2005,7 +2005,8 @@ mod tests {
     /// The host's sound with a real Windows host: `ITDA_RDP_TEST="host:port|user|-"` (the
     /// password on stdin; ITDA_RDP_KEY its key), and on that PC, in the session this user
     /// gets, a 440 Hz tone playing (scripts/fixtures/rdp-tone.ps1). Asks for 48 kHz stereo S16
-    /// and needs a second of it at 440 Hz.
+    /// and needs a second of it at 440 Hz; then resizes the desktop twice while it plays (the
+    /// host deactivates and reactivates with sound arriving) and needs another second.
     #[test]
     #[ignore]
     fn bridge_audio() {
@@ -2029,25 +2030,47 @@ mod tests {
         r.get_ref().0.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
         // SetEncodings: Raw and QEMU Audio; one full update request (it carries the audio
         // confirmation), then the format and Enable.
-        let mut m = vec![2, 0, 0, 2];
-        for e in [0i32, crate::audio::ENC_QEMU_AUDIO] {
+        let mut m = vec![2, 0, 0, 3];
+        for e in [0i32, crate::audio::ENC_QEMU_AUDIO, ENC_EXT_DESKTOP_SIZE] {
             m.extend_from_slice(&e.to_be_bytes());
         }
         w.write_all(&m).unwrap();
         w.write_all(&[3, 0, 0, 0, 0, 0, 3, 32, 2, 88]).unwrap();
         let (mut confirmed, mut enabled, mut began) = (false, false, false);
-        let mut pcm = Vec::new();
+        // Sound before the resizes, the sizes still to ask for, and sound after them.
+        let (mut pcm, mut after) = (Vec::new(), Vec::new());
+        let mut sizes = vec![(800u16, 600u16), (1024, 768)];
+        let mut asked: Option<(u16, u16)> = None;
+        let set_size = |w: &mut TcpStream, (sw, sh): (u16, u16)| {
+            let mut req = vec![251, 0];
+            req.extend_from_slice(&sw.to_be_bytes());
+            req.extend_from_slice(&sh.to_be_bytes());
+            req.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            req.extend_from_slice(&sw.to_be_bytes());
+            req.extend_from_slice(&sh.to_be_bytes());
+            req.extend_from_slice(&[0, 0, 0, 0]);
+            w.write_all(&req).unwrap();
+        };
         let deadline = Instant::now() + Duration::from_secs(120);
-        while pcm.len() < 48_000 * 4 {
-            assert!(Instant::now() < deadline, "no sound (confirmed {confirmed}, began {began}, {} bytes)", pcm.len());
+        while after.len() < 48_000 * 4 {
+            assert!(Instant::now() < deadline, "no sound (confirmed {confirmed}, began {began}, {} + {} bytes, resizes left {})", pcm.len(), after.len(), sizes.len());
             match rfb::rd_u8(&mut r).unwrap() {
                 0 => {
                     rfb::rd_u8(&mut r).unwrap();
                     for _ in 0..rfb::rd_u16(&mut r).unwrap() {
-                        let (_, _, rw, rh) = (rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap() as usize, rfb::rd_u16(&mut r).unwrap() as usize);
+                        let (x, y, rw, rh) = (rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap() as usize, rfb::rd_u16(&mut r).unwrap() as usize);
                         match rfb::rd_u32(&mut r).unwrap() as i32 {
                             0 => drop(rfb::rd_vec(&mut r, rw * rh * 4).unwrap()),
                             crate::audio::ENC_QEMU_AUDIO => confirmed = true,
+                            ENC_EXT_DESKTOP_SIZE => {
+                                let n = rfb::rd_u8(&mut r).unwrap() as usize;
+                                rfb::rd_vec(&mut r, 3 + n * 16).unwrap();
+                                // (reason 1: our request; status 0: done)
+                                if (x, y) == (1, 0) && asked.is_some_and(|a| (a.0 as usize, a.1 as usize) == (rw, rh)) {
+                                    println!("resized to {rw}x{rh} with the tone playing");
+                                    asked = None;
+                                }
+                            }
                             other => panic!("unexpected encoding {other}"),
                         }
                     }
@@ -2057,6 +2080,14 @@ mod tests {
                         enabled = true;
                         println!("sound confirmed and enabled; waiting for the tone");
                     }
+                    // Once the first second is in: the next size, when the last one is done.
+                    if pcm.len() >= 48_000 * 4 && asked.is_none() {
+                        if let Some(size) = sizes.pop() {
+                            set_size(&mut w, size);
+                            asked = Some(size);
+                        }
+                    }
+                    w.write_all(&[3, 1, 0, 0, 0, 0, 4, 0, 3, 0]).unwrap();
                 }
                 3 => {
                     let b = rfb::rd_vec(&mut r, 7).unwrap();
@@ -2069,7 +2100,12 @@ mod tests {
                         0 => {}
                         2 => {
                             let n = rfb::rd_u32(&mut r).unwrap() as usize;
-                            pcm.extend_from_slice(&rfb::rd_vec(&mut r, n).unwrap());
+                            let data = rfb::rd_vec(&mut r, n).unwrap();
+                            match (pcm.len() < 48_000 * 4, sizes.is_empty() && asked.is_none()) {
+                                (true, _) => pcm.extend_from_slice(&data),
+                                (false, true) => after.extend_from_slice(&data),
+                                _ => {}
+                            }
                         }
                         op => panic!("audio op {op}"),
                     }
@@ -2079,9 +2115,11 @@ mod tests {
         }
         assert!(began);
         // The steady middle of it (the tone starts and stops within the first data).
-        let hz = tone_hz(&pcm[pcm.len() / 4..], crate::audio::RATE);
-        println!("received {} ms of sound at {hz:.1} Hz", pcm.len() / 4 / 48);
-        assert!((hz - 440.0).abs() < 10.0, "{hz} Hz");
+        for (when, pcm) in [("before", &pcm), ("after the resizes", &after)] {
+            let hz = tone_hz(&pcm[pcm.len() / 4..], crate::audio::RATE);
+            println!("received {} ms of sound {when} at {hz:.1} Hz", pcm.len() / 4 / 48);
+            assert!((hz - 440.0).abs() < 10.0, "{when}: {hz} Hz");
+        }
         w.shutdown(Shutdown::Both).unwrap();
         std::thread::sleep(Duration::from_millis(500));
     }
