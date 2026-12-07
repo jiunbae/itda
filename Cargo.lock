@@ -2005,6 +2005,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-session",
+ "ironrdp-svc",
  "md-5 0.10.6",
  "muda",
  "num-bigint 0.4.8",
