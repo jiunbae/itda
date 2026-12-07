@@ -1316,7 +1316,7 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
         if at_lan && store::try_rdp_key(&host.id)?.is_none() {
             return Err(rfb::denied(tr!("gw.lanUnverified")));
         }
-        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), |key| {
+        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, |key| {
             verify_rdp_key(&host.id, key, if at_lan { RdpTrust::KnownOnly } else { rdp_trust })
         });
     }
