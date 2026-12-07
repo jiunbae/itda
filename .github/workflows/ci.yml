@@ -82,6 +82,21 @@ jobs:
         run: node scripts/viewer-phone-e2e.mjs
       - name: Test
         run: cargo test --locked --release
+      # WebKit, as the Mac app's WKWebView: what the bundled noVNC draws is checked by the
+      # Rust test server in src/ that it connects to.
+      - name: Continuous updates drawn in WebKit (classic, continuous, slow link)
+        env:
+          ENGINE: webkit
+        run: scripts/render-e2e.sh cu_e2e::cu_e2e 18790 scripts/cu-e2e.mjs
+      - name: ZRLE, H.264 and scaled H.264 drawn in WebKit
+        env:
+          ENGINE: webkit
+        run: scripts/render-e2e.sh h264_e2e::h264_e2e 18791 scripts/h264-e2e.mjs
+      - name: Viewer timing trace in WebKit
+        env:
+          ENGINE: webkit
+          REQUIRE_H264: '1'
+        run: node scripts/viewer-trace-e2e.mjs
       - name: Signing keychain
         id: sign
         env:

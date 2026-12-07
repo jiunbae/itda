@@ -1,6 +1,7 @@
 // Drives src/h264_e2e.rs: the bundled noVNC in headless Chromium (zrle, h264, then scaled:
 // smaller H.264 pictures that must fill their rectangle).
-//   cargo test --release h264_e2e -- --ignored --nocapture &   then   node scripts/cu-e2e.mjs
+//   cargo test --release h264_e2e -- --ignored --nocapture &   then   node scripts/h264-e2e.mjs
+//   (or both at once: scripts/render-e2e.sh h264_e2e::h264_e2e 18791 scripts/h264-e2e.mjs)
 // Needs Playwright (PLAYWRIGHT=/path/to/node_modules/playwright; CHROMIUM=browser binary).
 const pw = await import(process.env.PLAYWRIGHT ?? 'playwright');
 const engines = pw.chromium ? pw : pw.default;
