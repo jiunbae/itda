@@ -266,11 +266,29 @@ pub(crate) fn clipboard_get() -> Option<String> {
 }
 
 pub(crate) fn clipboard_set(text: &str) {
+    write_clipboard_text(&NSPasteboard::generalPasteboard(), text);
+}
+
+fn write_clipboard_text(board: &NSPasteboard, text: &str) {
     unsafe {
-        let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
-        pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString);
+        board.clearContents();
+        board.setString_forType(&NSString::from_str(text), NSPasteboardTypeString);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn clipboard_writes_keep_the_latest_unicode_text() {
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    write_clipboard_text(&board, "\u{c774}\u{c804} \u{d14d}\u{c2a4}\u{d2b8}");
+    let latest = "\u{cd5c}\u{adfc} \u{d14d}\u{c2a4}\u{d2b8} \u{1f30d}\n\u{b458}\u{c9f8} \u{c904}";
+    write_clipboard_text(&board, latest);
+    let actual = unsafe { board.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
+    write_clipboard_text(&board, "");
+    let cleared = unsafe { board.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
+    unsafe { let _: () = objc2::msg_send![&*board, releaseGlobally]; }
+    assert_eq!(actual.as_deref(), Some(latest));
+    assert!(cleared.unwrap_or_default().is_empty());
 }
 
 // ---------------------------------------------------------------- video
