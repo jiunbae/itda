@@ -128,11 +128,17 @@ try{
  // Native shutdown can arrive before the drop callback or after it schedules a retry.
  for(const delay of [0,100]){
   await p.goto(before);await quality.waitFor();
-  await p.evaluate(()=>fixtureRfb.dispatchEvent(new Event('disconnect')));
-  if(delay)await p.clock.runFor(delay);
-  const closing=await app();
-  if(delay)assert(closing.reconnecting===1,'fixture did not schedule a retry before shutdown');
-  await p.evaluate(()=>ItdaMonitorOwner.shutdown());
+  let closing=await app();
+  if(delay){
+   await p.evaluate(()=>fixtureRfb.dispatchEvent(new Event('disconnect')));
+   await p.clock.runFor(delay);
+   closing=await app();
+   assert(closing.reconnecting===1,'fixture did not schedule a retry before shutdown');
+   await p.evaluate(()=>ItdaMonitorOwner.shutdown());
+  }else await p.evaluate(()=>{
+   fixtureRfb.dispatchEvent(new Event('disconnect'));
+   ItdaMonitorOwner.shutdown();
+  });
   await p.clock.runFor(11000);
   const closed=await app();
   assert(closed.sessions===closing.sessions&&closed.errors===closing.errors&&closed.reconnecting===closing.reconnecting,'native shutdown left an active drop or reconnect callback: '+JSON.stringify(closed));
