@@ -126,6 +126,35 @@ try{
  {const now=await app();assert(now.sessions===replaced.sessions,'a superseded retry opened before the current retry deadline: '+JSON.stringify(now));}
  await p.clock.runFor(900);
  {const now=await app();assert(now.sessions===replaced.sessions+1&&!now.status,'the current retry did not open once at its own deadline: '+JSON.stringify(now));}
+ // A retired transport must not announce a connection while its replacement is waiting.
+ await p.goto(before+'&hold=1');
+ await p.waitForFunction(()=>window.fixtureRfb);
+ await p.clock.runFor(450);
+ const late=await p.evaluate(()=>{
+  const retired=fixtureRfb;
+  retired.dispatchEvent(new Event('desktopresize'));
+  itdaHp({id:'studio',quality:false,ok:true});
+  const active=fixtureRfb;
+  active.itdaRelativeOk=true;
+  Object.defineProperty(active,'itdaViewScale',{set(){active.scaleUpdates=(active.scaleUpdates||0)+1;}});
+  const status=document.querySelector('#status'),toast=document.querySelector('#toast');
+  const readyEvents=()=>ipcEvents.filter(m=>m.ev==='connected'||m.ev==='reconnected').length;
+  const activeStatus=status.textContent,activeToast=toast.textContent,previous=readyEvents();
+  const previousMonitors=ipcEvents.filter(m=>m.ev==='monitor-state').length;
+  retired.dispatchEvent(new Event('connect'));
+  retired.dispatchEvent(new Event('screens'));
+  retired.dispatchEvent(new Event('desktopresize'));
+  retired.dispatchEvent(new CustomEvent('pointermotion',{detail:{hidden:true}}));
+  return {replaced:active!==retired,stillWaiting:!status.hidden&&status.textContent===activeStatus,
+   notifications:readyEvents()-previous,unchangedToast:toast.textContent===activeToast,previousMonitors};
+ });
+ assert(late.replaced&&late.stillWaiting&&late.notifications===0&&late.unchangedToast,'a retired connection changed the current viewer: '+JSON.stringify(late));
+ await p.clock.runFor(450);
+ assert(await p.evaluate(n=>!fixtureRfb.scaleUpdates&&ipcEvents.filter(m=>m.ev==='monitor-state').length===n,late.previousMonitors),'retired connection scheduled a viewport or monitor update');
+ await p.evaluate(()=>fixtureRfb.dispatchEvent(new Event('connect')));
+ assert(await p.evaluate(()=>document.querySelector('#status').hidden&&ipcEvents.filter(m=>m.ev==='connected').length===1),'the current connection did not complete normally');
+ await p.clock.runFor(450);
+ assert(await p.evaluate(()=>fixtureRfb.scaleUpdates===1),'the current connection did not report viewport scale');
  // A quick View Only round trip must revoke text waiting for Extended Clipboard.
  await p.goto(before);await quality.waitFor();
  await p.evaluate(()=>{
@@ -366,5 +395,5 @@ try{
  await p.evaluate(() => I18N.setPref('en'));
  assert((await panel.innerText()).includes('Current capture') && (await panel.innerText()).includes('Selected for next capture'), 'English quality detail lost the two values');
  assert(errors.length===0,errors.join('\n'));
- console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; clipboard sharing follows current transport and View Only; mode panel explains recovery, remote permissions and both pending quality directions');
+ console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; retired connections cannot change the viewer; clipboard sharing follows current transport and View Only; mode panel explains recovery, remote permissions and both pending quality directions');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

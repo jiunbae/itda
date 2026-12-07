@@ -731,8 +731,9 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   rfb.focusOnClick = true;
   rfb.showDotCursor = true;
   rfb.qualityLevel = 7;
-  rfb.addEventListener('desktopresize', syncViewScale);
-  rfb.addEventListener('connect', syncViewScale);
+  rfb.addEventListener('desktopresize', () => {
+    if (S.rfb === rfb) syncViewScale();
+  });
   // Sound remembered on: asked for from the start (the browser may hold it until a click).
   if (S.audio) rfb.itdaAudio?.(true);
   // Every key (this window's, a monitor window's) leaves through sendKey: the Mac modifiers go
@@ -743,6 +744,8 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   let name = '';
   rfb.addEventListener('desktopname', (e) => { name = (e.detail && e.detail.name) || ''; });
   rfb.addEventListener('connect', () => {
+    if (S.rfb !== rfb) return;
+    syncViewScale();
     status(null);
     rfb.focus();
     flushPaste();
@@ -766,6 +769,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     thumbSoon(2500);
   });
   rfb.addEventListener('pointermotion', (e) => {
+    if (S.rfb !== rfb) return;
     rel.hidden = e.detail.hidden;
     if (rel.hidden && !rel.toasted && !relLocked() && !S.viewOnly && relAvailable()) { rel.toasted = true; toast(T('viewer.toast.pointerHidden')); }
     if (!rel.hidden && rel.auto && relLocked()) mouseLock(false);
@@ -1701,10 +1705,10 @@ document.addEventListener('visibilitychange', syncBackground);
 // Monitor windows show parts of it at their own sizes: then full size.
 let viewScaleTimer = null;
 function syncViewScale() {
+  const r = S.rfb;
   clearTimeout(viewScaleTimer);
   viewScaleTimer = setTimeout(() => {
-    const r = S.rfb;
-    if (MIRROR !== null || !r || !('itdaViewScale' in r)) return;
+    if (MIRROR !== null || !r || S.rfb !== r || !('itdaViewScale' in r)) return;
     const s = r.scaleViewport && !monitors.anyVisible() ? (r._display?.scale || 1) * (window.devicePixelRatio || 1) : 1;
     r.itdaViewScale = s > 0 && s < 1 ? Math.ceil(s * 1000) : 0;
   }, 400);
