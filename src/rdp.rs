@@ -1537,7 +1537,13 @@ mod tests {
             pass
         };
         crate::log::init("rdptest");
-        let raw = open(host, user, pass, Some((1280, 800)), true, |_| Ok(())).expect("open");
+        // ITDA_RDP_KEY: the host's key fingerprint, read on the PC; refused before the login
+        // (the password) if the server shows another key.
+        let raw = open(host, user, pass, Some((1280, 800)), true, |key| match std::env::var("ITDA_RDP_KEY") {
+            Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
+            _ => Ok(()),
+        })
+        .expect("open");
         let (mut r, mut w) = (raw.reader, raw.writer);
         // SetEncodings: Raw and the Extended Clipboard. No update requests: only clipboard
         // messages come back.
