@@ -16,7 +16,7 @@ use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event as TaoEvent, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::macos::WindowBuilderExtMacOS;
-use tao::window::{Fullscreen, Theme, Window, WindowBuilder};
+use tao::window::{Fullscreen, Theme, Window, WindowBuilder, WindowId};
 use wry::{http, WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 #[path = "files_mac.rs"]
@@ -409,17 +409,15 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
                 return wake();
             }
             if v["ev"] == "clip" {
-                // Text copied on the remote device lands on this Mac's pasteboard.
-                let text = v["text"].as_str().unwrap_or("").to_string();
-                *LAST_CLIP.lock().unwrap() = text.clone();
-                std::thread::spawn(move || pbcopy(&text));
+                if is_current_window(&sid, window_id) && can_receive_rfb_clipboard(&sid) {
+                    if let Some(text) = v["text"].as_str() {
+                        apply_remote_clipboard(text);
+                    }
+                }
                 return;
             }
             if v["ev"] == "opts" {
-                let current = SESSIONS.with(|s| {
-                    s.borrow().get(&sid).is_some_and(|pane| pane.window.id() == window_id)
-                });
-                if !current {
+                if !is_current_window(&sid, window_id) {
                     return;
                 }
                 if let Ok(opts) = serde_json::from_value(v["opts"].clone()) {
@@ -506,48 +504,6 @@ fn close_monitor(owner: &str, screen: u32) {
     }
 }
 
-fn pbcopy(text: &str) {
-    use std::io::Write;
-    // pbcopy reads its input in the locale's encoding, and an app opened from the Finder has
-    // no LANG: without UTF-8 here, Korean arrives as Mac Roman ("로그인" → "Î°úÍ∑∏Ïù∏").
-    if let Ok(mut c) = pbcopy_command().stdin(std::process::Stdio::piped()).spawn() {
-        if let Some(mut i) = c.stdin.take() {
-            let _ = i.write_all(text.as_bytes());
-        }
-        let _ = c.wait();
-    }
-}
-
-fn pbcopy_command() -> Command {
-    let mut c = Command::new("/usr/bin/pbcopy");
-    c.env("LC_ALL", "en_US.UTF-8");
-    c
-}
-
-#[cfg(test)]
-mod pbcopy_tests {
-    /// Text from the remote device keeps its Korean even when the app has no locale (opened
-    /// from the Finder). Uses the ruler pasteboard, not the one people copy with.
-    #[test]
-    fn copies_korean_without_a_locale() {
-        use std::io::Write;
-        let text = "로그인할 수 없음 — 다른 브라우저를 사용해 보세요";
-        // (As from the Finder: no locale of its own, only what pbcopy_command sets.)
-        let mut c = super::pbcopy_command();
-        for (k, _) in std::env::vars().filter(|(k, _)| k == "LANG" || k.starts_with("LC_")) {
-            if c.get_envs().all(|(set, _)| set != k.as_str()) {
-                c.env_remove(&k);
-            }
-        }
-        let mut child = c.args(["-pboard", "ruler"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-        assert!(child.wait().unwrap().success());
-        let out = std::process::Command::new("/usr/bin/pbpaste").args(["-pboard", "ruler"]).env("LC_ALL", "en_US.UTF-8").output().unwrap();
-        let _ = std::process::Command::new("/usr/bin/pbcopy").args(["-pboard", "ruler"]).stdin(std::process::Stdio::null()).status();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), text);
-    }
-}
-
 /// Run `js` in connection `id`'s window (its web viewer).
 pub(super) fn session_eval(id: &str, js: &str) {
     SESSIONS.with(|s| {
@@ -596,6 +552,20 @@ fn set_session_clipboard(id: &str, opts: HostOpts) {
     });
 }
 
+fn is_current_window(id: &str, window_id: WindowId) -> bool {
+    SESSIONS.with(|s| s.borrow().get(id).is_some_and(|pane| pane.window.id() == window_id))
+}
+
+fn can_receive_rfb_clipboard(id: &str) -> bool {
+    is_front_session(id) && CLIP_SESSIONS.with(|s| s.borrow().contains_key(id))
+}
+
+/// The UI thread handles both transports in delivery order.
+fn apply_remote_clipboard(text: &str) {
+    crate::host_mac::clipboard_set(text);
+    *LAST_CLIP.lock().unwrap() = text.to_owned();
+}
+
 fn is_front_session(id: &str) -> bool {
     FRONT_SESSION.lock().unwrap().as_deref() == Some(id)
 }
@@ -610,7 +580,7 @@ mod session_clipboard_tests {
     use super::*;
 
     #[test]
-    fn ssh_clipboard_revocation_discards_the_old_session_token() {
+    fn clipboard_delivery_requires_the_focused_enabled_session() {
         let id = "clipboard-test-session";
         let enabled = HostOpts::default();
         let disabled = [
@@ -631,18 +601,23 @@ mod session_clipboard_tests {
         };
         for opts in disabled {
             assert!(update(opts).is_none(), "a restricted session has no SSH bridge");
+            assert!(!can_receive_rfb_clipboard(id));
             let old = update(enabled).unwrap();
+            assert!(can_receive_rfb_clipboard(id));
             assert!(accept_ssh_clipboard(id, &old));
             assert!(Arc::ptr_eq(&old, &update(HostOpts { stats: true, ..enabled }).unwrap()));
             assert!(update(opts).is_none(), "turning sharing off removes its bridge");
+            assert!(!can_receive_rfb_clipboard(id));
             assert!(!accept_ssh_clipboard(id, &old));
             let current = update(enabled).unwrap();
             assert!(!accept_ssh_clipboard(id, &old), "a queued copy cannot survive re-enabling");
             assert!(accept_ssh_clipboard(id, &current));
             *FRONT_SESSION.lock().unwrap() = Some("other-device".into());
+            assert!(!can_receive_rfb_clipboard(id));
             assert!(!accept_ssh_clipboard(id, &current));
             *FRONT_SESSION.lock().unwrap() = Some(id.to_owned());
             CLIP_SESSIONS.with(|sessions| sessions.borrow_mut().remove(id));
+            assert!(!can_receive_rfb_clipboard(id));
             assert!(!accept_ssh_clipboard(id, &current));
         }
         *FRONT_SESSION.lock().unwrap() = None;
@@ -1049,8 +1024,7 @@ pub fn run(quick: Option<String>) {
             TaoEvent::UserEvent(Wake::SshClipboard { id, token, text }) => {
                 // The watcher may have posted just before this session was disabled or closed.
                 if accept_ssh_clipboard(&id, &token) {
-                    *LAST_CLIP.lock().unwrap() = text.clone();
-                    crate::host_mac::clipboard_set(&text);
+                    apply_remote_clipboard(&text);
                 }
             }
             TaoEvent::UserEvent(Wake::Quit) => {

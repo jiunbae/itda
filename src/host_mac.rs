@@ -266,11 +266,29 @@ pub(crate) fn clipboard_get() -> Option<String> {
 }
 
 pub(crate) fn clipboard_set(text: &str) {
+    write_clipboard_text(&NSPasteboard::generalPasteboard(), text);
+}
+
+fn write_clipboard_text(board: &NSPasteboard, text: &str) {
     unsafe {
-        let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
-        pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString);
+        board.clearContents();
+        board.setString_forType(&NSString::from_str(text), NSPasteboardTypeString);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn clipboard_writes_keep_the_latest_unicode_text() {
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    write_clipboard_text(&board, "이전 텍스트");
+    let latest = "최근 텍스트 🌍\n둘째 줄";
+    write_clipboard_text(&board, latest);
+    let actual = unsafe { board.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
+    write_clipboard_text(&board, "");
+    let cleared = unsafe { board.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
+    unsafe { let _: () = objc2::msg_send![&*board, releaseGlobally]; }
+    assert_eq!(actual.as_deref(), Some(latest));
+    assert!(cleared.unwrap_or_default().is_empty());
 }
 
 // ---------------------------------------------------------------- video
