@@ -15,6 +15,49 @@ const NOTIFY: u32 = 1 << 27;
 const PROVIDE: u32 = 1 << 28;
 const MAX_TEXT: u32 = 16 << 20;
 
+/// Clipboard text belongs to one uninterrupted period of clipboard sharing.
+#[derive(Default)]
+pub struct Clipboard {
+    enabled: bool,
+    generation: u64,
+    incoming: Option<String>,
+    outgoing: Option<String>,
+}
+
+impl Clipboard {
+    pub fn set_enabled(&mut self, enabled: bool) -> Option<u64> {
+        if self.enabled != enabled {
+            self.enabled = enabled;
+            self.generation = self.generation.wrapping_add(1);
+            self.incoming = None;
+            self.outgoing = None;
+        }
+        self.generation()
+    }
+
+    pub fn generation(&self) -> Option<u64> {
+        self.enabled.then_some(self.generation)
+    }
+
+    pub fn take_incoming(&mut self) -> Option<String> {
+        self.incoming.take()
+    }
+
+    fn receive(&mut self, generation: u64, text: String) -> bool {
+        if self.generation() != Some(generation) {
+            return false;
+        }
+        self.incoming = Some(text);
+        true
+    }
+
+    fn offer(&mut self, text: String) -> Option<u64> {
+        let generation = self.generation()?;
+        self.outgoing = Some(text);
+        Some(generation)
+    }
+}
+
 fn ext_msg(flags: u32, data: &[u8]) -> Vec<u8> {
     let mut m = vec![6, 0, 0, 0];
     m.extend_from_slice(&(-(4 + data.len() as i32)).to_be_bytes());
@@ -27,9 +70,9 @@ fn ext_msg(flags: u32, data: &[u8]) -> Vec<u8> {
 pub fn send_local(text: &str) {
     let s = sh();
     let t = text.replace("\r\n", "\n");
-    *s.clip_out.lock().unwrap() = t.clone();
+    let Some(generation) = s.clipboard.lock().unwrap().offer(t.clone()) else { return };
     if s.ext_clip.load(Relaxed) {
-        s.send(&ext_msg(NOTIFY | TEXT, &[]));
+        s.send_clipboard(generation, &ext_msg(NOTIFY | TEXT, &[]));
         return;
     }
     // Classic CutText is Latin-1; for anything beyond it UTF-8 is the best guess.
@@ -37,28 +80,31 @@ pub fn send_local(text: &str) {
     let mut m = vec![6, 0, 0, 0];
     m.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     m.extend_from_slice(&bytes);
-    s.send(&m);
+    s.send_clipboard(generation, &m);
 }
 
 /// Text copied on the Mac, brought over SSH (see clip_ssh).
-pub fn from_bridge(text: String) {
-    deliver(sh(), text);
+pub fn from_bridge(generation: u64, text: String) {
+    deliver(sh(), generation, text);
 }
 
-fn deliver(s: &Shared, text: String) {
-    *s.clip_in.lock().unwrap() = Some(text);
-    s.post(WM_CLIP);
+fn deliver(s: &Shared, generation: u64, text: String) {
+    let accepted = s.clipboard.lock().unwrap().receive(generation, text);
+    if accepted {
+        s.post(WM_CLIP);
+    }
 }
 
 /// Classic ServerCutText payload.
-pub fn on_classic(s: &Shared, bytes: Vec<u8>) {
+pub fn on_classic(s: &Shared, generation: Option<u64>, bytes: Vec<u8>) {
+    let Some(generation) = generation else { return };
     crate::log!("ServerCutText (classic) {} bytes", bytes.len());
     let text = String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect());
-    deliver(s, text);
+    deliver(s, generation, text);
 }
 
 /// Extended clipboard message (ServerCutText with negative length).
-pub fn on_extended(s: &Shared, p: &[u8]) {
+pub fn on_extended(s: &Shared, generation: Option<u64>, p: &[u8]) {
     if p.len() < 4 {
         return;
     }
@@ -68,19 +114,35 @@ pub fn on_extended(s: &Shared, p: &[u8]) {
         crate::log!("extended clipboard supported (server caps {flags:#010x})");
         s.ext_clip.store(true, Relaxed);
         s.send(&ext_msg(CAPS | TEXT | REQUEST | PEEK | NOTIFY | PROVIDE, &MAX_TEXT.to_be_bytes()));
-    } else if flags & REQUEST != 0 && flags & TEXT != 0 {
-        let t = s.clip_out.lock().unwrap().clone();
+        return;
+    }
+    let Some(generation) = generation else { return };
+    let (outgoing, formats) = {
+        let clipboard = s.clipboard.lock().unwrap();
+        if clipboard.generation() != Some(generation) {
+            return;
+        }
+        let outgoing = if flags & REQUEST != 0 && flags & TEXT != 0 {
+            clipboard.outgoing.clone()
+        } else {
+            None
+        };
+        let formats = if clipboard.outgoing.is_some() { TEXT } else { 0 };
+        (outgoing, formats)
+    };
+    if flags & REQUEST != 0 && flags & TEXT != 0 {
+        let Some(t) = outgoing else { return };
         let mut inner = ((t.len() + 1) as u32).to_be_bytes().to_vec();
         inner.extend_from_slice(t.as_bytes());
         inner.push(0);
         let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
         let _ = z.write_all(&inner);
-        s.send(&ext_msg(PROVIDE | TEXT, &z.finish().unwrap_or_default()));
+        s.send_clipboard(generation, &ext_msg(PROVIDE | TEXT, &z.finish().unwrap_or_default()));
     } else if flags & PEEK != 0 {
-        s.send(&ext_msg(NOTIFY | TEXT, &[])); // which formats we have
+        s.send_clipboard(generation, &ext_msg(NOTIFY | formats, &[]));
     } else if flags & NOTIFY != 0 {
         if flags & TEXT != 0 {
-            s.send(&ext_msg(REQUEST | TEXT, &[])); // server has new text: fetch it
+            s.send_clipboard(generation, &ext_msg(REQUEST | TEXT, &[])); // server has new text: fetch it
         }
     } else if flags & PROVIDE != 0 && flags & TEXT != 0 {
         let mut inner = Vec::new();
@@ -93,6 +155,35 @@ pub fn on_extended(s: &Shared, p: &[u8]) {
         let body = &inner[4..(4 + n).min(inner.len())];
         let body = body.strip_suffix(&[0]).unwrap_or(body);
         crate::log!("clipboard from server: {} bytes (UTF-8)", body.len());
-        deliver(s, String::from_utf8_lossy(body).into_owned());
+        deliver(s, generation, String::from_utf8_lossy(body).into_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Clipboard;
+
+    #[test]
+    fn clipboard_revocation_clears_both_transfers_and_rejects_old_deliveries() {
+        let mut clipboard = Clipboard::default();
+        assert!(clipboard.offer("disabled copy".into()).is_none());
+
+        let first = clipboard.set_enabled(true).unwrap();
+        assert_eq!(clipboard.offer("old local copy".into()), Some(first));
+        assert!(clipboard.receive(first, "old remote copy".into()));
+        clipboard.set_enabled(false);
+        assert!(clipboard.outgoing.is_none());
+        assert!(clipboard.take_incoming().is_none());
+        assert!(!clipboard.receive(first, "late copy while disabled".into()));
+
+        let current = clipboard.set_enabled(true).unwrap();
+        assert_ne!(current, first);
+        assert!(clipboard.outgoing.is_none());
+        assert!(!clipboard.receive(first, "late copy after re-enable".into()));
+        assert!(clipboard.receive(current, "current remote copy".into()));
+        assert_eq!(clipboard.take_incoming().as_deref(), Some("current remote copy"));
+        assert_eq!(clipboard.offer("current local copy".into()), Some(current));
+        assert_eq!(clipboard.set_enabled(true), Some(current));
+        assert_eq!(clipboard.outgoing.as_deref(), Some("current local copy"));
     }
 }

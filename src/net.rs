@@ -72,10 +72,7 @@ pub struct Shared {
     /// Displays reported by the server; empty if it doesn't support ExtendedDesktopSize.
     pub screens: Mutex<Vec<Screen>>,
     pub ext_clip: AtomicBool,
-    /// Latest local clipboard text, served on request.
-    pub clip_out: Mutex<String>,
-    /// Clipboard text from the server, waiting for the UI thread.
-    pub clip_in: Mutex<Option<String>>,
+    pub clipboard: Mutex<crate::clip::Clipboard>,
     pub cursor: Mutex<Option<Cursor>>,
     pub error: Mutex<Option<String>>,
     /// `error` is the server turning down the credentials (`rfb::auth_failed`).
@@ -122,8 +119,7 @@ pub fn init(out: TcpStream, w: u16, h: u16) -> io::Result<()> {
         fb: Mutex::new(fb),
         screens: Mutex::new(Vec::new()),
         ext_clip: AtomicBool::new(false),
-        clip_out: Mutex::new(String::new()),
-        clip_in: Mutex::new(None),
+        clipboard: Mutex::default(),
         cursor: Mutex::new(None),
         error: Mutex::new(None),
         error_auth: AtomicBool::new(false),
@@ -153,6 +149,15 @@ pub fn init(out: TcpStream, w: u16, h: u16) -> io::Result<()> {
 impl Shared {
     pub fn send(&self, b: &[u8]) {
         let _ = self.out.lock().unwrap().write_all(b);
+    }
+
+    pub fn send_clipboard(&self, generation: u64, bytes: &[u8]) {
+        let mut out = self.out.lock().unwrap();
+        // A packet waiting for the socket must still belong to this enable period.
+        let current = self.clipboard.lock().unwrap().generation();
+        if current == Some(generation) {
+            let _ = out.write_all(bytes);
+        }
     }
 
     pub fn pointer(&self, mask: u8, x: u16, y: u16) {
@@ -553,13 +558,15 @@ fn recv_loop(mut r: BufReader<Rx>) -> io::Result<()> {
             }
             2 => {} // Bell
             3 => {
+                // The rest of the frame may arrive after clipboard sharing is toggled.
+                let generation = s.clipboard.lock().unwrap().generation();
                 rd_vec(&mut r, 3)?;
                 let n = rd_u32(&mut r)? as i32;
                 let data = rd_vec(&mut r, n.unsigned_abs().min(64 << 20) as usize)?;
                 if n < 0 {
-                    crate::clip::on_extended(s, &data);
+                    crate::clip::on_extended(s, generation, &data);
                 } else {
-                    crate::clip::on_classic(s, data);
+                    crate::clip::on_classic(s, generation, data);
                 }
             }
             t => return err(tr!("net.message", kind = t)),
