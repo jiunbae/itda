@@ -164,7 +164,7 @@ const viewerTrace = (() => {
     },
   };
 })();
-const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,visibility:()=>syncBackground(),beforeViewOnly:releaseRelativePointer});
+const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown:()=>close(false),visibility:()=>syncBackground(),beforeViewOnly:releaseRelativePointer});
 const opt = (k, dflt) => (S.host && S.host.opts && k in S.host.opts ? S.host.opts[k] : dflt);
 const hpExpected = (h) => !!(h?.hp?.on || h?.hp_via);
 // What to call the remote device in messages: the key for a Mac, a PC or another device.
@@ -770,8 +770,8 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     renderTools();
   });
   rfb.addEventListener('disconnect', () => {
-    rel.hidden = rel.toasted = false;
     if (S.rfb !== rfb) return;
+    resetRelativePointer();
     S.hpModeContext?.stopWatching?.();
     S.rfb = null;
     S.hpActual = false; S.hpActions = false; S.hpQuality = null; S.hpStatusReq = null; S.hpModeContext = null; S.hpMode = null; S.hpCurtain = undefined; S.hpCurtainAsked = false; renderTools();
@@ -994,6 +994,7 @@ for (const t of ['gesturestart', 'gesturemove', 'gestureend']) {
 function close(notifyNative=true) {
   window.ItdaHpSetup?.close(); S.hpBusy=false;
   S.hpModeContext?.stopWatching?.();
+  resetRelativePointer();
   wheel.reset();
   monitors.disconnect(notifyNative);
   if (S.rfb) { const r = S.rfb; S.rfb = null; try { r.disconnect(); } catch (_) {} }
@@ -1689,12 +1690,16 @@ function mouseLock(on) {
   try { const p = c.requestPointerLock({ unadjustedMovement: true }); p?.catch?.(() => c.requestPointerLock()); } catch { c.requestPointerLock(); }
 }
 function releaseRelativePointer() {
-  if (!relLocked()) return;
-  // Once the RFB viewer is read-only, it will refuse even a button-release message.
-  if (rel.mask) S.rfb.itdaRelative(0, 0, 0);
+  const locked = relLocked();
+  // Release held buttons while the connection can still send input.
+  if (locked && rel.mask) S.rfb.itdaRelative(0, 0, 0);
   cancelAnimationFrame(rel.raf);
   rel.raf = rel.mask = rel.dx = rel.dy = 0;
-  mouseLock(false);
+  if (locked) mouseLock(false);
+}
+function resetRelativePointer() {
+  releaseRelativePointer();
+  rel.hidden = rel.toasted = rel.auto = false;
 }
 function relSend() {
   rel.raf = 0;

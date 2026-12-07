@@ -34,7 +34,7 @@ const solid=(w,h,g)=>{const d=Buffer.alloc(w*h*4);for(let i=0;i<d.length;i+=4)d[
 server.on('upgrade',(req,socket)=>{
  const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\nSec-WebSocket-Protocol: binary\r\n\r\n');
- const peer={encodings:[],pointer:[],relative:[],requests:0,send:d=>socket.write(frame(d))};peers.push(peer);
+ const peer={encodings:[],pointer:[],relative:[],requests:0,send:d=>socket.write(frame(d)),drop:()=>socket.destroy()};peers.push(peer);
  peer.send(Buffer.from('RFB 003.008\n'));
  let wire=Buffer.alloc(0),input=Buffer.alloc(0),phase=0;
  const consume=()=>{for(;;){
@@ -160,6 +160,35 @@ try{
  await until('background',()=>p.encodings.length>n&&p.encodings.at(-1).includes(BACKGROUND));
  await page.evaluate(()=>window.setHidden(false));
  await until('foreground',()=>!p.encodings.at(-1).includes(BACKGROUND));
+
+ // Both deliberate close paths can still release the remote button. An abrupt loss
+ // only guarantees the browser's pointer lock is released.
+ for(const action of ['close','shutdown','lost']){
+  const count=peers.length;
+  await page.goto(`http://127.0.0.1:${port}/?open=pointer-fixture`);
+  await until('new pointer connection',()=>peers.length===count+1&&peers.at(-1).requests>0);
+  const current=peers.at(-1);
+  current.send(motion(false));
+  const lock=page.locator('[data-t="mouse-lock"]');
+  await lock.waitFor();
+  await lock.evaluate(el=>el.click());
+  await page.waitForFunction(()=>!!document.pointerLockElement);
+  await page.mouse.down();
+  await until('relative button held at close',()=>current.relative.at(-1)?.[0]===1);
+  const before=current.relative.length;
+  if(action==='lost')current.drop();
+  else {
+   const notified=await page.evaluate(action=>{
+    const before=ipcEvents.filter(m=>m.ev==='monitor-close').length;
+    ItdaMonitorOwner[action]();
+    return ipcEvents.filter(m=>m.ev==='monitor-close').length-before;
+   },action);
+   await until(`${action} releases the remote button`,()=>current.relative.slice(before).some(packet=>packet[0]===0));
+   assert.equal(notified,action==='close'?1:0,'Native shutdown notified the window that was already closing');
+  }
+  await page.waitForFunction(()=>!document.pointerLockElement,null,{timeout:3000});
+  await page.mouse.up();
+ }
  assert.deepEqual(errors,[]);
  console.log('PASS: relative pointer only after Itda\'s announcement, lock on click while hidden, deltas batched with no absolute moves, no held button after unlock, wheel sent once, background hint follows visibility');
 }catch(e){console.error(e);console.error(peers.map(p=>({encodings:p.encodings.length,pointer:p.pointer,relative:p.relative})));process.exitCode=1;}

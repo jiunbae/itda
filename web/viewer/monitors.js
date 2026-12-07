@@ -34,7 +34,7 @@ export class MonitorController {
             windowAction:(action,id)=>this.e.post({ev:"monitor-window",action,screen:id}),
             focus:()=>window.focus(),
             close:()=>this.e.close(),
-            shutdown:()=>{this.disconnect(false);const r=this.e.S.rfb;this.e.S.rfb=null;r?.disconnect();},
+            shutdown:()=>this.e.shutdown(),
         };
     }
     attach(rfb) {
