@@ -84,8 +84,8 @@ try {
   }, key);
   if (!decodes) {
     // REQUIRE_H264=1 (CI) makes a browser that cannot decode a failure, not a skip.
-    console.log(`${process.env.REQUIRE_H264 ? "FAIL" : "SKIP"} (${engine}): this browser build doesn't decode H.264`);
-    process.exit(process.env.REQUIRE_H264 ? 1 : 0);
+    console.log(`${process.env.REQUIRE_H264 === "1" ? "FAIL" : "SKIP"} (${engine}): this browser build doesn't decode H.264`);
+    process.exit(process.env.REQUIRE_H264 === "1" ? 1 : 0);
   }
   const off = await run(false);
   assert(!off.patched && off.frames === 4 && off.posted.length === 0, `trace off changed something: ${JSON.stringify(off)}`);

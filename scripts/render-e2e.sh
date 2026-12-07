@@ -13,7 +13,14 @@ set -m # the server gets its own process group: cargo and the test binary stop t
 cargo test --locked --release "$test" -- --ignored --exact --nocapture &
 server=$!
 set +m
-stop() { kill -- -"$server" 2>/dev/null; wait "$server" 2>/dev/null; }
+driver_pid=
+stop() {
+  [[ -n $driver_pid ]] && kill "$driver_pid" 2>/dev/null
+  kill -- -"$server" 2>/dev/null
+  wait "$server" 2>/dev/null
+}
+# Cancelled (Ctrl-C, a stopped CI step): take the driver and the server's process group too.
+trap 'stop; exit 130' INT TERM
 
 # Wait for the server (cargo may still be compiling); give up if it exits first.
 start=$SECONDS
@@ -31,11 +38,15 @@ until curl -fs -o /dev/null "http://127.0.0.1:$port/ping"; do
   sleep 1
 done
 
-if ! node "$driver"; then
+# In the background, so a cancel's trap runs at once rather than after the driver.
+node "$driver" &
+driver_pid=$!
+if ! wait "$driver_pid"; then
   echo "render-e2e: $driver failed" >&2
   stop
   exit 1
 fi
+driver_pid=
 
 # The driver is done: the server should finish its checks and exit on its own.
 start=$SECONDS

@@ -390,5 +390,12 @@ fn cu_e2e() {
     // A link slower than the screen changes: updates keep coming, and none waits long.
     let slow = get(Mode::Slow);
     assert!(slow.acked >= 5, "updates still get through a slow link");
-    assert!(slow.max_ack_ms < 2000, "the fence window keeps a slow link's lag bounded");
+    // What the window bounds directly, whatever the machine's speed: bytes waiting to be sent.
+    assert!(slow.max_queued < 64 * 1024, "the fence window keeps a slow link's queue small ({} KB)", slow.max_queued / 1024);
+    // The time bound is for a machine that keeps up with FRAME. A loaded one (a CI runner that
+    // captured a still screen 7 times a second, not 30) is given that much longer.
+    let still_cps = slow.idle_captures as f64 / still;
+    let load = (1.0 / FRAME.as_secs_f64() / still_cps.max(1.0)).max(1.0);
+    let limit = 2000.0 * load;
+    assert!((slow.max_ack_ms as f64) < limit, "the fence window keeps a slow link's lag bounded ({} ms, limit {limit:.0} ms)", slow.max_ack_ms);
 }
