@@ -48,7 +48,7 @@
 3. **기기 추가:** **주변 기기**(Bonjour와 Tailscale)에서 고르거나 그 화면 상단의 **주소 입력**을 누릅니다.
 
 Windows판과 같은 홈을 Mac에 맞는 말로 보여 줍니다. 미리보기가 있는 주소록, 주변 기기, 계정, 휴대폰용 웹 뷰어(QR + PIN), 도움말, 설정이 모두 있습니다.
-- **열 수 있는 기기:** 다른 Mac(화면 공유, SSH 터널 선택), **Itda 공유**나 **원격 데스크톱**을 켠 Windows PC(Itda가 RDP를 직접 처리), Linux/VNC 서버입니다. 연결마다 창이 하나씩 열리고, 원격 화면 크기에 맞춰지며, 끊기면 스스로 다시 연결합니다. VNC 연결에서는 클립보드를 주고받을 수 있습니다. Itda의 RDP 브리지로 연결한 원격 데스크톱은 해상도가 창 크기를 따라갑니다.
+- **열 수 있는 기기:** 다른 Mac(화면 공유, SSH 터널 선택), **Itda 공유**나 **원격 데스크톱**을 켠 Windows PC(Itda가 RDP를 직접 처리), Linux/VNC 서버입니다. 연결마다 창이 하나씩 열리고, 원격 화면 크기에 맞춰지며, 끊기면 스스로 다시 연결합니다. VNC 연결에서는 클립보드를 주고받을 수 있습니다. Itda의 RDP 브리지로 연결한 원격 데스크톱은 해상도가 창 크기를 따라가고, 클립보드 텍스트를 주고받습니다.
 - **기기와 계정:** 암호는 로그인 **키체인**에, 데이터는 `~/Library/Application Support/Itda`에 저장됩니다.
 - **이 Mac 공유하기:** macOS에 들어 있는 화면 공유를 씁니다. Itda의 공유 페이지에서 그 설정을 바로 열고, 다른 기기에서 넣을 주소와 계정 이름을 보여 줍니다.
 
@@ -270,7 +270,7 @@ FPS/Mbps/RTT 통계 표시와 위 단축키는 Windows 네이티브 VNC 접속 �
   - 휴대폰 키보드 (한글 입력 가능)
   - 보조 키 잠금: Mac은 ⌘⌥⌃⇧, PC는 Ctrl/Alt/⇧/⊞
   - 단축키 모음: Mac, 또는 Windows (Ctrl+Alt+Del, Alt+Tab, …)
-  - 클립보드(VNC 연결), 맞춤/1:1, 보기 전용
+  - 클립보드(VNC 연결, Itda RDP 브리지는 텍스트), 맞춤/1:1, 보기 전용
 - **앱처럼 설치:**
   - iPhone: Safari → 공유 → **홈 화면에 추가**
   - Mac: Safari → **파일 → Dock에 추가**
@@ -349,7 +349,7 @@ cargo test --locked --release
 | `rfb.rs` · `net.rs` · `fb.rs` · `clip.rs` | RFB 핸드셰이크/인증, 수신 루프와 재연결, 디코더, 클립보드 |
 | `tunnel.rs` | OpenSSH를 쓰는 SSH 터널 |
 | `gateway.rs` · `ws.rs` · `web/viewer/` | 웹 뷰어: HTTP/WebSocket, PIN, 주소록 API, RFB 중계, PWA |
-| `rdp.rs` | RDP → RFB 브리지 (IronRDP, TLS + NLA → 프레임버퍼 → ZRLE) |
+| `rdp.rs` | RDP → RFB 브리지 (IronRDP, TLS + NLA → 프레임버퍼 → ZRLE, CLIPRDR 텍스트 ↔ RFB 클립보드) |
 | `share.rs` | 이 PC 공유: Windows VNC 서버 (Desktop Duplication 및 GDI 대체 경로, 타일 비교, ZRLE, SendInput, Bonjour) |
 | `host_mac.rs` · `h264_mac.rs` · `server.rs` · `hp_upgrade.rs` · `permissions_mac.rs` | Mac 고성능 캡처·인코딩, SSH 설치, 권한 도우미와 Retina 화질 |
 | `files/` · `files_mac.rs` · `files_win.rs` · `web/files.js` | SFTP 탐색, 전송 큐, 기기 간 이동과 플랫폼별 파일 창 |
@@ -373,7 +373,7 @@ cargo test --locked --release
 - [ ] VPN 없이 기기에 닿는 중계 서버
 - [x] Mac 앱 (Mac용 Itda)
 - [ ] Linux 앱 (지금은 웹 뷰어를 쓰세요)
-- [ ] 브라우저 RDP: 클립보드, 소리, 드라이브, RD 게이트웨이
+- [ ] 브라우저 RDP: 소리, 드라이브, RD 게이트웨이, 클립보드의 파일·이미지(텍스트는 지원)
 - [x] 사용자 확인 후 앱 내 업데이트
 - [x] Mac 릴리스 Developer ID 서명과 Apple 공증
 - [ ] 서명된 Windows 설치 프로그램
