@@ -697,7 +697,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   S.viewOnly = !!h.opts?.view_only;
   const gen = ++S.gen;
   S.host = h;
-  if (!canSendPaste()) clearPendingPaste();
+  if (!canShareClipboard()) clearPendingPaste();
   S.rdpFingerprint = '';
   S.audio = !!opt('audio', false);
   show('view');
@@ -797,7 +797,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     }, 50);
   });
   rfb.addEventListener('clipboard', (e) => {
-    if (S.viewOnly || !opt('clipboard', true)) return;
+    if (S.rfb !== rfb || !canShareClipboard()) return;
     S.clip = e.detail.text || '';
     if (APP) { post({ ev: 'clip', text: S.clip }); return; }
     toast(byDev('viewer.toast.clipReceived.mac', 'viewer.toast.clipReceived.pc', 'viewer.toast.clipReceived.device'));
@@ -955,11 +955,11 @@ function thumbSoon(ms) {
 // connection is up, and held a moment after for the server's Extended Clipboard offer: without
 // it noVNC sends Latin-1 only, and Korean would arrive as '?'.
 window.itdaPaste = (text) => {
-  if (!text || !canSendPaste()) return;
+  if (!text || !canShareClipboard()) return;
   S.paste = text;
   flushPaste();
 };
-function canSendPaste() {
+function canShareClipboard() {
   return !shuttingDown && !S.viewOnly && opt('clipboard', true);
 }
 function clearPendingPaste() {
@@ -967,7 +967,7 @@ function clearPendingPaste() {
   S.paste = null;
 }
 function flushPaste(waited = 0) {
-  if (!canSendPaste()) {
+  if (!canShareClipboard()) {
     clearPendingPaste();
     return;
   }

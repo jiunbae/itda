@@ -167,6 +167,24 @@ try{
  assert(await p.evaluate(()=>!fixtureRfb.pastes?.length),'legacy fallback skipped the capability wait');
  await p.clock.runFor(200);
  assert(await p.evaluate(()=>fixtureRfb.pastes?.join()==='legacy clipboard'),'preconnect text did not reach a legacy server exactly once');
+ // The old transport can dispatch an event after a replacement takes ownership.
+ await p.goto(before);await quality.waitFor();
+ const clips=await p.evaluate(()=>{
+  const copy=(rfb,text)=>rfb.dispatchEvent(new CustomEvent('clipboard',{detail:{text}}));
+  const retired=fixtureRfb;
+  itdaHp({id:'studio',quality:false,ok:true});
+  const active=fixtureRfb;
+  copy(retired,'retired clipboard');
+  copy(active,'active clipboard');
+  document.querySelector('[data-t=viewonly]').click();
+  copy(active,'view only clipboard');
+  document.querySelector('[data-t=viewonly]').click();
+  ItdaMonitorOwner.shutdown();
+  copy(active,'closed clipboard');
+  return {replaced:retired!==active,texts:ipcEvents.filter(m=>m.ev==='clip').map(m=>m.text)};
+ });
+ assert(clips.replaced,'fixture did not replace the transport');
+ assert(clips.texts.length===1&&clips.texts[0]==='active clipboard','clipboard accepted from a retired, restricted or closed transport: '+JSON.stringify(clips.texts));
  // Native shutdown can arrive before the drop callback or after it schedules a retry.
  for(const delay of [0,100]){
   await p.goto(before);await quality.waitFor();
@@ -348,5 +366,5 @@ try{
  await p.evaluate(() => I18N.setPref('en'));
  assert((await panel.innerText()).includes('Current capture') && (await panel.innerText()).includes('Selected for next capture'), 'English quality detail lost the two values');
  assert(errors.length===0,errors.join('\n'));
- console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; View Only revokes queued pastes and allowed pastes work; mode panel explains recovery, remote permissions and both pending quality directions');
+ console.log('PASS: HTTP500 and null mode unknown/retry; locked fallback switches once unlocked; a lock during high-performance reconnects through Screen Sharing and back; active capture and stale status guards; diagnostic retries preserve the attempt; clipboard sharing follows current transport and View Only; mode panel explains recovery, remote permissions and both pending quality directions');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
