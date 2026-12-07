@@ -329,17 +329,7 @@ pub fn run(c: Conn, l: Launch) {
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hinst, 0);
         toolbar::create(h, toolbar_items(), &toolbar_mode);
         AddClipboardFormatListener(h);
-        // A Mac whose screen comes from Screen Sharing: the clipboard goes over SSH beside it.
-        // Text copied on that Mac is taken only while this viewer is in front: a Mac behind
-        // mustn't replace the clipboard the one in use is working with.
-        let copied = |t: String| {
-            if in_front(sh().hwnd.load(Relaxed) as HWND) {
-                crate::clip::from_bridge(t);
-            }
-        };
-        if let Some(b) = crate::clip_ssh::start(&ui(|u| u.l.id.clone()), copied) {
-            *CLIP_BRIDGE.lock().unwrap() = Some(b);
-        }
+        sync_clipboard();
         update_title(h);
         update_scroll(h);
         SetTimer(h, TIMER_TICK, 1000, None);
@@ -568,10 +558,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             apply_monitor_mode();
         }
         WM_CLIP => {
-            if let Some(t) = sh().clip_in.lock().unwrap().take() {
+            let text = sh().clipboard.lock().unwrap().take_incoming();
+            if let Some(t) = text {
                 // Only the connection in use may set the clipboard (checked here, when it
                 // lands: the window in front may have changed since it was sent).
-                if ui(|u| u.l.opts.clipboard) && in_front(h) {
+                if in_front(h) {
                     set_clipboard(h, &t);
                 }
             }
@@ -640,6 +631,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CLOSE => close(h),
         WM_DESTROY => {
+            sh().clipboard.lock().unwrap().set_enabled(false);
             // (Stops the clipboard watcher on the Mac before the process ends.)
             CLIP_BRIDGE.lock().unwrap().take();
             PostQuitMessage(0)
@@ -868,6 +860,7 @@ unsafe fn command(h: HWND, id: usize) -> bool {
             let v = !VIEW_ONLY.load(Relaxed);
             VIEW_ONLY.store(v, Relaxed);
             ui(|u| u.l.opts.view_only = v);
+            sync_clipboard();
             update_title(h);
             emit_opts();
             toast(h, if v { tr!("ui.toast.viewOnlyOn") } else { tr!("ui.toast.viewOnlyOff") });
@@ -894,6 +887,7 @@ unsafe fn command(h: HWND, id: usize) -> bool {
                 u.l.opts.clipboard = !u.l.opts.clipboard;
                 u.l.opts.clipboard
             });
+            sync_clipboard();
             emit_opts();
             toast(h, if v { tr!("ui.toast.clipOn") } else { tr!("ui.toast.clipOff") });
         }
@@ -1475,7 +1469,7 @@ unsafe fn set_clipboard(h: HWND, text: &str) {
 
 /// Local clipboard changed (or we regained focus): offer it to the Mac if it's new.
 unsafe fn clip_out(h: HWND) {
-    if !ui(|u| u.l.opts.clipboard) || GetClipboardOwner() == h {
+    if sh().clipboard.lock().unwrap().generation().is_none() || GetClipboardOwner() == h {
         return;
     }
     // Only from the connection in front (its window or one of its display windows): a copy
@@ -1502,6 +1496,32 @@ unsafe fn in_front(main: HWND) -> bool {
     let fg = GetForegroundWindow();
     !fg.is_null() && (fg == main || GetWindow(fg, GW_OWNER) == main)
 }
+unsafe fn sync_clipboard() {
+    let (id, enabled) = ui(|u| (u.l.id.clone(), u.l.opts.clipboard && !u.l.opts.view_only));
+    let generation = {
+        let mut clipboard = sh().clipboard.lock().unwrap();
+        let previous = clipboard.generation();
+        let generation = clipboard.set_enabled(enabled);
+        if generation == previous {
+            return;
+        }
+        generation
+    };
+    ui(|u| u.last_clip.clear());
+    let mut bridge = CLIP_BRIDGE.lock().unwrap();
+    let Some(generation) = generation else {
+        bridge.take();
+        return;
+    };
+    if bridge.is_none() {
+        *bridge = crate::clip_ssh::start(&id, move |text| {
+            if in_front(sh().hwnd.load(Relaxed) as HWND) {
+                crate::clip::from_bridge(generation, text);
+            }
+        });
+    }
+}
+
 /// This connection's clipboard over SSH, when it has one (see clip_ssh).
 static CLIP_BRIDGE: std::sync::Mutex<Option<crate::clip_ssh::Bridge>> = std::sync::Mutex::new(None);
 
