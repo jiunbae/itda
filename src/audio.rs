@@ -34,7 +34,7 @@ pub const S16: u8 = 3;
 /// Audio a viewer may have waiting: 200 ms; older audio is dropped as new arrives.
 const QUEUE_MAX: usize = RATE as usize / 5;
 /// Silence this long ends the stream (the viewer's player can stop and rebuffer).
-const END_AFTER: Duration = Duration::from_millis(300);
+pub const END_AFTER: Duration = Duration::from_millis(300);
 
 /// What the platform hands over: interleaved float samples, their rate and channel count.
 pub(crate) type Sink = Box<dyn FnMut(&[f32], u32, usize) + Send>;
@@ -53,7 +53,7 @@ pub struct Format {
 impl Format {
     pub const DEFAULT: Format = Format { sample: S16, channels: 2, freq: RATE };
 
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.sample <= 5 && (1..=2).contains(&self.channels) && (8_000..=192_000).contains(&self.freq)
     }
 
@@ -96,7 +96,7 @@ pub fn read(r: &mut impl Read) -> io::Result<Option<Op>> {
 }
 
 /// Server message: stream begin (1), end (0).
-fn op_msg(out: &mut Vec<u8>, op: u16) {
+pub fn op_msg(out: &mut Vec<u8>, op: u16) {
     out.extend_from_slice(&[MSG_QEMU, SUB_AUDIO]);
     out.extend_from_slice(&op.to_be_bytes());
 }

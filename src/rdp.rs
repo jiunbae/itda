@@ -16,11 +16,19 @@
 //! connection allows clipboard sharing; View Only is the viewer's to enforce, as with VNC.
 //! A clipboard failure turns the clipboard off for the session, never ends it, and a host
 //! clipboard too big to pass on is skipped as it arrives (`clip_chunk`).
+//!
+//! Sound: the host's sound (RDPSND, with the device channel RDPDR it needs, offering no
+//! devices) as PCM, given to a viewer that turned sound on through the QEMU Audio extension,
+//! as the share server does (audio.rs). Only while the outbox has room: a slow link loses
+//! sound, not picture. A failure on these channels turns sound off, never ends the session.
 
 use crate::rfb::{self, Raw, Rx, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_CURSOR, ENC_DESKTOP_SIZE, ENC_EXT_CLIPBOARD, ENC_EXT_DESKTOP_SIZE, ENC_ZRLE, PIXEL_FORMAT};
 use ironrdp_cliprdr::backend::CliprdrBackend;
 use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse};
 use ironrdp_cliprdr::{CliprdrClient, CliprdrSvcMessages};
+use ironrdp_rdpdr::{NoopRdpdrBackend, Rdpdr};
+use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndClientHandler};
+use ironrdp_rdpsnd::pdu::{AudioFormat, PitchPdu, VolumePdu, WaveFormat};
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use crate::demand::{self, Demand};
@@ -142,14 +150,15 @@ fn connect(
         }),
         bitmap: None,
         client_build: 0,
-        client_name,
+        client_name: client_name.clone(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".into(),
         platform: MajorPlatformType::WINDOWS,
         enable_server_pointer: true,
         pointer_software_rendering: false,
         request_data: None,
         autologon: false,
-        enable_audio_playback: false,
+        // The host's sound comes over RDPSND (and goes to a viewer only if it turns sound on).
+        enable_audio_playback: true,
         compression_type: None,
         multitransport_flags: None,
         performance_flags: PerformanceFlags::DISABLE_FULLWINDOWDRAG | PerformanceFlags::DISABLE_MENUANIMATIONS | PerformanceFlags::ENABLE_FONT_SMOOTHING,
@@ -166,6 +175,12 @@ fn connect(
     // Display Control: lets the desktop follow the viewer's size.
     let dvc = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     let mut connector = ClientConnector::new(config, local).with_static_channel(dvc);
+    // Sound: RDPSND, and RDPDR with no devices (Windows sends sound over RDPSND only to a
+    // client that has RDPDR too).
+    let sound_events = SoundEvents::default();
+    connector = connector
+        .with_static_channel(Rdpdr::new(Box::new(NoopRdpdrBackend), client_name))
+        .with_static_channel(Rdpsnd::new(Box::new(SoundBackend { formats: [host_pcm()], events: sound_events.clone() })));
     let clip_events = clipboard.then(ClipEvents::default);
     if let Some(events) = &clip_events {
         connector = connector.with_static_channel(CliprdrClient::new(Box::new(ClipBackend(events.clone()))));
@@ -205,7 +220,7 @@ fn connect(
     framed.get_inner_mut().0.sock.set_read_timeout(Some(POLL))?;
     let host = host.to_string();
     std::thread::spawn(move || {
-        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events)).and_then(Bridge::run);
+        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events, sound_events)).and_then(Bridge::run);
         let _ = theirs.shutdown(Shutdown::Both);
         let _ = sock.shutdown(Shutdown::Both);
         match r {
@@ -347,6 +362,8 @@ enum Msg {
     Ext(demand::Ext),
     /// Classic ClientCutText (Latin-1).
     CutText(String),
+    /// QEMU Audio: the viewer's sound request.
+    Audio(crate::audio::Op),
     /// Extended Clipboard message: flags, then its data.
     ClipExt(Vec<u8>),
 }
@@ -400,6 +417,10 @@ fn read_client(mut r: BufReader<TcpStream>, tx: Sender<Msg>) -> io::Result<()> {
                 Msg::Resize { w: u16::from_be_bytes([b[1], b[2]]), h: u16::from_be_bytes([b[3], b[4]]) }
             }
             t @ (demand::MSG_CONTINUOUS | demand::MSG_FENCE) => Msg::Ext(demand::read(t, &mut r)?),
+            crate::audio::MSG_QEMU => match crate::audio::read(&mut r)? {
+                Some(op) => Msg::Audio(op),
+                None => continue,
+            },
             other => return Err(io::Error::other(format!("unknown client message {other}"))),
         };
         if tx.send(m).is_err() {
@@ -442,11 +463,14 @@ struct Bridge {
     /// The clipboard channel's id, and whether the message arriving on it is being skipped.
     clip_channel: Option<u16>,
     clip_skip: bool,
+    /// The host's sound (None after it failed), and the channels it uses.
+    sound: Option<Sound>,
+    sound_channels: Vec<u16>,
 }
 
 
 impl Bridge {
-    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>) -> io::Result<Bridge> {
+    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>, sound: SoundEvents) -> io::Result<Bridge> {
         let (tx, rx) = channel();
         let reader = BufReader::new(client.try_clone()?);
         std::thread::spawn(move || {
@@ -454,6 +478,7 @@ impl Bridge {
         });
         let image = DecodedImage::new(RdpPixelFormat::BgrX32, r.desktop_size.width, r.desktop_size.height);
         let clip_channel = r.static_channels.get_channel_id_by_type::<CliprdrClient>();
+        let sound_channels = [r.static_channels.get_channel_id_by_type::<Rdpsnd>(), r.static_channels.get_channel_id_by_type::<Rdpdr>()].into_iter().flatten().collect();
         let stage = ActiveStageBuilder {
             static_channels: r.static_channels,
             user_channel_id: r.user_channel_id,
@@ -492,6 +517,8 @@ impl Bridge {
             clip: clip.map(Clip::new),
             clip_channel,
             clip_skip: false,
+            sound: Some(Sound::new(sound)),
+            sound_channels,
         })
     }
 
@@ -516,16 +543,27 @@ impl Bridge {
             // RDP → framebuffer
             match self.framed.read_pdu() {
                 Ok((action, payload)) => {
-                    let chunk = clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_skip, action, &payload);
+                    let sound_pdu = !self.sound_channels.is_empty() && host_channel(action, &payload).is_some_and(|c| self.sound_channels.contains(&c));
+                    let chunk = match sound_pdu {
+                        // Sound's channels: their failures only turn sound off.
+                        true if self.sound.is_some() => ClipChunk::Clip,
+                        true => ClipChunk::Skip,
+                        false => clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_skip, action, &payload),
+                    };
                     match process_pdu(&mut self.stage, &mut self.image, chunk, action, &payload)? {
                         Processed::Outputs(outs) => {
                             if !self.outputs(outs)? {
                                 return Ok(());
                             }
                             self.clip_events()?;
+                            self.sound_events()?;
                         }
                         Processed::Skipped => {}
-                        Processed::ClipFailed(e) => {
+                        Processed::ChannelFailed(e) if sound_pdu => {
+                            crate::log!("rdp sound: {e}; sound off for this session");
+                            self.sound_off()?;
+                        }
+                        Processed::ChannelFailed(e) => {
                             crate::log!("rdp clipboard: {e}; clipboard off for this session");
                             self.clip = None;
                         }
@@ -544,6 +582,7 @@ impl Bridge {
             }
             self.resize_now()?;
             self.send_update()?;
+            self.sound_tick()?;
         }
     }
 
@@ -619,6 +658,12 @@ impl Bridge {
             Msg::Encodings(e) => {
                 let mut reply = Vec::new();
                 self.demand.encodings(&e, &mut reply);
+                if let Some(s) = &mut self.sound {
+                    s.wants = e.contains(&crate::audio::ENC_QEMU_AUDIO);
+                    if !s.wants && std::mem::take(&mut s.on) && std::mem::take(&mut s.playing) {
+                        crate::audio::op_msg(&mut reply, 0);
+                    }
+                }
                 if let Some(c) = self.clip.as_mut().filter(|c| !c.ext && e.contains(&ENC_EXT_CLIPBOARD)) {
                     c.ext = true;
                     reply.extend(rfb::clip_msg(CLIP_CAPS | CLIP_TEXT | CLIP_REQUEST | CLIP_PEEK | CLIP_NOTIFY | CLIP_PROVIDE, &CLIP_MAX.to_be_bytes()));
@@ -627,6 +672,7 @@ impl Bridge {
                 return self.out.send(reply);
             }
             Msg::CutText(t) => return self.clip_from_viewer(t),
+            Msg::Audio(op) => return self.sound_op(op),
             Msg::ClipExt(d) => return self.clip_ext(&d),
             Msg::Request { incremental } => {
                 self.demand.request(incremental);
@@ -745,9 +791,10 @@ impl Bridge {
         let cursor_due = self.cursor.is_some() && (self.encs.contains(&ENC_CURSOR) || self.encs.contains(&ENC_VMWARE_CURSOR));
         let ext = self.encs.contains(&ENC_EXT_DESKTOP_SIZE);
         let ext_due = ext && (!self.ext_told || self.resize_reply.is_some());
+        let sound_due = self.sound.as_ref().is_some_and(|s| s.wants && !s.confirmed);
         // A viewer nobody is looking at gets a few frames a second (damage piles up meanwhile).
         let gap = if self.encs.contains(&ENC_ITDA_BACKGROUND) { BACKGROUND_FRAME } else { FRAME };
-        if (incremental && self.damage.is_empty() && !cursor_due && !self.resized && !ext_due) || self.last_sent.elapsed() < gap {
+        if (incremental && self.damage.is_empty() && !cursor_due && !self.resized && !ext_due && !sound_due) || self.last_sent.elapsed() < gap {
             return Ok(());
         }
         let (w, h) = (self.image.width() as usize, self.image.height() as usize);
@@ -769,6 +816,12 @@ impl Bridge {
             u.rects += 1;
         }
         self.resized = false;
+        if let Some(s) = self.sound.as_mut().filter(|_| sound_due) {
+            // This bridge sends sound (QEMU Audio): the viewer may now turn it on.
+            crate::audio::confirm_rect(&mut u.buf);
+            u.rects += 1;
+            s.confirmed = true;
+        }
         if cursor_due {
             if let Some(c) = self.cursor.take() {
                 if c.encode(&mut u.buf, &self.pf, &self.encs) {
@@ -832,6 +885,153 @@ impl Frames {
 }
 
 /// Rectangle (x, y, w, h) of a BgrX32 image `w` pixels wide into `cur` as 0x00RRGGBB.
+// ---------------------------------------------------------------- sound
+
+/// The one format offered to the host: plain PCM, 44.1 kHz stereo 16-bit, which Windows
+/// offers RDP clients. One format, so no wave can be read in the wrong one.
+fn host_pcm() -> AudioFormat {
+    AudioFormat { format: WaveFormat::PCM, n_channels: 2, n_samples_per_sec: HOST_RATE, n_avg_bytes_per_sec: HOST_RATE * 4, n_block_align: 4, bits_per_sample: 16, data: None }
+}
+const HOST_RATE: u32 = 44_100;
+
+#[derive(Debug)]
+enum SoundEvent {
+    /// Interleaved stereo S16LE at HOST_RATE.
+    Wave(Vec<u8>),
+    Close,
+}
+
+type SoundEvents = Arc<Mutex<Vec<SoundEvent>>>;
+
+#[derive(Debug)]
+struct SoundBackend {
+    formats: [AudioFormat; 1],
+    events: SoundEvents,
+}
+
+impl RdpsndClientHandler for SoundBackend {
+    fn get_formats(&self) -> &[AudioFormat] {
+        &self.formats
+    }
+    fn wave(&mut self, _format_no: usize, _ts: u32, data: std::borrow::Cow<'_, [u8]>) {
+        self.events.lock().unwrap().push(SoundEvent::Wave(data.into_owned()));
+    }
+    fn set_volume(&mut self, _: VolumePdu) {}
+    fn set_pitch(&mut self, _: PitchPdu) {}
+    fn close(&mut self) {
+        self.events.lock().unwrap().push(SoundEvent::Close);
+    }
+}
+
+/// The host's sound on its way to the viewer.
+struct Sound {
+    events: SoundEvents,
+    /// The viewer lists QEMU Audio / was told this bridge has sound / turned it on.
+    wants: bool,
+    confirmed: bool,
+    on: bool,
+    ingest: crate::audio::Ingest,
+    conv: crate::audio::Converter,
+    /// A stream is open at the viewer (begun, not yet ended), and when it last got data.
+    playing: bool,
+    last_data: Instant,
+}
+
+impl Sound {
+    fn new(events: SoundEvents) -> Sound {
+        Sound {
+            events,
+            wants: false,
+            confirmed: false,
+            on: false,
+            ingest: crate::audio::Ingest::default(),
+            conv: crate::audio::Converter::new(crate::audio::Format::DEFAULT),
+            playing: false,
+            last_data: Instant::now(),
+        }
+    }
+
+    /// The QEMU Audio messages for one wave (S16LE stereo at HOST_RATE), or nothing when it is
+    /// silent: the stream's begin first if it isn't open.
+    fn wave(&mut self, pcm: &[u8], now: Instant, out: &mut Vec<u8>) {
+        let f: Vec<f32> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        let Some(stereo) = self.ingest.push(&f, HOST_RATE, 2) else { return };
+        if !std::mem::replace(&mut self.playing, true) {
+            crate::audio::op_msg(out, 1);
+        }
+        crate::audio::op_msg(out, 2);
+        let at = out.len();
+        out.extend_from_slice(&[0; 4]);
+        self.conv.convert(&stereo, out);
+        let n = (out.len() - at - 4) as u32;
+        out[at..at + 4].copy_from_slice(&n.to_be_bytes());
+        self.last_data = now;
+    }
+
+    /// End the stream (silence, the host closed its sound, the viewer turned it off).
+    fn end(&mut self, out: &mut Vec<u8>) {
+        if std::mem::take(&mut self.playing) {
+            crate::audio::op_msg(out, 0);
+        }
+    }
+}
+
+/// The static channel a host PDU is on (X.224 data indications), if any.
+fn host_channel(action: ironrdp_pdu::Action, frame: &[u8]) -> Option<u16> {
+    (action == ironrdp_pdu::Action::X224).then(|| ironrdp_pdu::mcs::decode_send_data_indication(frame).ok().map(|d| d.channel_id)).flatten()
+}
+
+impl Bridge {
+    /// Waves from the host: to the viewer when it has sound on and the outbox has room
+    /// (else dropped, so the picture never waits for sound).
+    fn sound_events(&mut self) -> io::Result<()> {
+        let Some(s) = &mut self.sound else { return Ok(()) };
+        let events = std::mem::take(&mut *s.events.lock().unwrap());
+        let mut out = Vec::new();
+        for e in events {
+            match e {
+                SoundEvent::Wave(pcm) if s.on && self.out.room() => s.wave(&pcm, Instant::now(), &mut out),
+                SoundEvent::Wave(_) => {}
+                SoundEvent::Close => s.end(&mut out),
+            }
+        }
+        if out.is_empty() { Ok(()) } else { self.out.send(out) }
+    }
+
+    /// End a stream that has had no sound for a while (the viewer's player can rest).
+    fn sound_tick(&mut self) -> io::Result<()> {
+        let Some(s) = self.sound.as_mut().filter(|s| s.playing && s.last_data.elapsed() >= crate::audio::END_AFTER) else { return Ok(()) };
+        let mut out = Vec::new();
+        s.end(&mut out);
+        self.out.send(out)
+    }
+
+    fn sound_op(&mut self, op: crate::audio::Op) -> io::Result<()> {
+        use crate::audio::Op;
+        let Some(s) = &mut self.sound else { return Ok(()) };
+        let mut out = Vec::new();
+        match op {
+            Op::Format(f) if f.valid() => s.conv = crate::audio::Converter::new(f),
+            Op::Format(f) => crate::log!("rdp sound: format not supported: {f:?}"),
+            // (Only after the confirmation, as the extension says.)
+            Op::Enable => s.on = s.confirmed && s.wants,
+            Op::Disable => {
+                s.on = false;
+                s.end(&mut out);
+            }
+        }
+        if out.is_empty() { Ok(()) } else { self.out.send(out) }
+    }
+
+    /// Sound failed: end the viewer's stream and drop sound for the session.
+    fn sound_off(&mut self) -> io::Result<()> {
+        let Some(mut s) = self.sound.take() else { return Ok(()) };
+        let mut out = Vec::new();
+        s.end(&mut out);
+        if out.is_empty() { Ok(()) } else { self.out.send(out) }
+    }
+}
+
 // ---------------------------------------------------------------- clipboard
 
 /// A host PDU, for the clipboard channel's sake.
@@ -889,7 +1089,7 @@ enum Processed {
     Outputs(Vec<ActiveStageOutput>),
     Skipped,
     /// The clipboard channel failed (the session goes on without it).
-    ClipFailed(String),
+    ChannelFailed(String),
 }
 
 /// Run one host PDU through the session.
@@ -899,7 +1099,7 @@ fn process_pdu(stage: &mut ActiveStage, image: &mut DecodedImage, chunk: ClipChu
     }
     match stage.process(image, action, frame) {
         Ok(outs) => Ok(Processed::Outputs(outs)),
-        Err(e) if chunk == ClipChunk::Clip => Ok(Processed::ClipFailed(e.to_string())),
+        Err(e) if chunk == ClipChunk::Clip => Ok(Processed::ChannelFailed(e.to_string())),
         Err(e) => Err(io::Error::other(format!("RDP: {e}"))),
     }
 }
@@ -1648,7 +1848,7 @@ mod tests {
         let mut run = |f: &[u8]| {
             let chunk = clip_chunk(channel, on, &mut skip, Action::X224, f);
             let out = process_pdu(&mut stage, &mut image, chunk, Action::X224, f).expect("the session goes on");
-            if matches!(out, Processed::ClipFailed(_)) {
+            if matches!(out, Processed::ChannelFailed(_)) {
                 on = false;
             }
             (chunk, out, skip)
@@ -1676,7 +1876,7 @@ mod tests {
         assert_eq!(broken.len(), 1);
         let (chunk, out, _) = run(&broken[0]);
         assert_eq!(chunk, ClipChunk::Clip);
-        assert!(matches!(out, Processed::ClipFailed(_)), "{out:?}");
+        assert!(matches!(out, Processed::ChannelFailed(_)), "{out:?}");
         // …and its channel is dropped unread from then on.
         let (chunk, out, _) = run(&monitor_ready[0]);
         assert_eq!(chunk, ClipChunk::Skip);
@@ -1693,6 +1893,155 @@ mod tests {
         let mut stage2 = stage;
         let e = process_pdu(&mut stage2, &mut DecodedImage::new(RdpPixelFormat::BgrX32, 64, 64), ClipChunk::Other, Action::X224, &broken[0]);
         assert!(e.is_err(), "{e:?}");
+    }
+
+    /// The dominant frequency of interleaved stereo S16LE (left channel), by zero crossings.
+    fn tone_hz(pcm: &[u8], rate: u32) -> f64 {
+        let left: Vec<i16> = pcm.chunks_exact(4).map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
+        let ups = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+        ups as f64 * rate as f64 / left.len() as f64
+    }
+
+    #[test]
+    fn host_sound_to_the_viewer() {
+        // 0.5 s of a 440 Hz tone from the host (44.1 kHz stereo S16LE), in 20 ms waves.
+        let pcm: Vec<u8> = (0..HOST_RATE / 2)
+            .flat_map(|i| {
+                let v = ((i as f64 * 440.0 * std::f64::consts::TAU / HOST_RATE as f64).sin() * 12000.0) as i16;
+                [v.to_le_bytes(), v.to_le_bytes()].concat()
+            })
+            .collect();
+        let mut snd = Sound::new(SoundEvents::default());
+        let (mut out, now) = (Vec::new(), Instant::now());
+        for w in pcm.chunks(HOST_RATE as usize / 50 * 4) {
+            snd.wave(w, now, &mut out);
+        }
+        assert!(snd.playing);
+        // Begin once, then data messages: 48 kHz stereo S16LE (the viewer's default format).
+        assert_eq!(&out[..4], &[255, 1, 0, 1]);
+        let (mut at, mut got) = (4, Vec::new());
+        while at < out.len() {
+            assert_eq!(&out[at..at + 4], &[255, 1, 0, 2]);
+            let n = u32::from_be_bytes(out[at + 4..at + 8].try_into().unwrap()) as usize;
+            got.extend_from_slice(&out[at + 8..at + 8 + n]);
+            at += 8 + n;
+        }
+        let frames = got.len() / 4;
+        assert!((23_900..=24_100).contains(&frames), "{frames} frames for 0.5 s at 48 kHz");
+        let hz = tone_hz(&got, crate::audio::RATE);
+        assert!((hz - 440.0).abs() < 5.0, "{hz} Hz");
+        // Silence sends nothing; the stream ends when asked.
+        let mut quiet = Vec::new();
+        snd.wave(&vec![0u8; 4410 * 4], now, &mut quiet);
+        assert!(quiet.is_empty());
+        snd.end(&mut quiet);
+        assert_eq!(quiet, [255, 1, 0, 0]);
+        assert!(!snd.playing);
+    }
+
+    #[test]
+    fn sound_requests_from_the_viewer() {
+        let (a, b) = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            (a, l.accept().unwrap().0)
+        };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || read_client(BufReader::new(b), tx));
+        let mut w = a;
+        // QEMU Audio: set format (S16, stereo, 44100), enable; an extended key event (ignored).
+        w.write_all(&[255, 1, 0, 2, 3, 2, 0, 0, 0xac, 0x44]).unwrap();
+        w.write_all(&[255, 1, 0, 0]).unwrap();
+        w.write_all(&[255, 0, 0, 1, 0, 0, 0, 0x61, 0, 0, 0, 0x1e]).unwrap();
+        w.write_all(&[255, 1, 0, 1]).unwrap();
+        use crate::audio::{Format, Op};
+        assert!(matches!(rx.recv().unwrap(), Msg::Audio(Op::Format(Format { sample: 3, channels: 2, freq: 44_100 }))));
+        assert!(matches!(rx.recv().unwrap(), Msg::Audio(Op::Enable)));
+        assert!(matches!(rx.recv().unwrap(), Msg::Audio(Op::Disable)));
+    }
+
+    /// The host's sound with a real Windows host: `ITDA_RDP_TEST="host:port|user|-"` (the
+    /// password on stdin; ITDA_RDP_KEY its key), and on that PC, in the session this user
+    /// gets, a 440 Hz tone playing (scripts/fixtures/rdp-tone.ps1). Asks for 48 kHz stereo S16
+    /// and needs a second of it at 440 Hz.
+    #[test]
+    #[ignore]
+    fn bridge_audio() {
+        let cfg = std::env::var("ITDA_RDP_TEST").expect("ITDA_RDP_TEST");
+        let mut it = cfg.split('|');
+        let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let mut stdin_pass = String::new();
+        let pass = if pass == "-" {
+            io::stdin().read_line(&mut stdin_pass).unwrap();
+            stdin_pass.trim_end_matches(['\r', '\n'])
+        } else {
+            pass
+        };
+        crate::log::init("rdptest");
+        let raw = open(host, user, pass, Some((800, 600)), false, |key| match std::env::var("ITDA_RDP_KEY") {
+            Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
+            _ => Ok(()),
+        })
+        .expect("open");
+        let (mut r, mut w) = (raw.reader, raw.writer);
+        r.get_ref().0.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
+        // SetEncodings: Raw and QEMU Audio; one full update request (it carries the audio
+        // confirmation), then the format and Enable.
+        let mut m = vec![2, 0, 0, 2];
+        for e in [0i32, crate::audio::ENC_QEMU_AUDIO] {
+            m.extend_from_slice(&e.to_be_bytes());
+        }
+        w.write_all(&m).unwrap();
+        w.write_all(&[3, 0, 0, 0, 0, 0, 3, 32, 2, 88]).unwrap();
+        let (mut confirmed, mut enabled, mut began) = (false, false, false);
+        let mut pcm = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while pcm.len() < 48_000 * 4 {
+            assert!(Instant::now() < deadline, "no sound (confirmed {confirmed}, began {began}, {} bytes)", pcm.len());
+            match rfb::rd_u8(&mut r).unwrap() {
+                0 => {
+                    rfb::rd_u8(&mut r).unwrap();
+                    for _ in 0..rfb::rd_u16(&mut r).unwrap() {
+                        let (_, _, rw, rh) = (rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap() as usize, rfb::rd_u16(&mut r).unwrap() as usize);
+                        match rfb::rd_u32(&mut r).unwrap() as i32 {
+                            0 => drop(rfb::rd_vec(&mut r, rw * rh * 4).unwrap()),
+                            crate::audio::ENC_QEMU_AUDIO => confirmed = true,
+                            other => panic!("unexpected encoding {other}"),
+                        }
+                    }
+                    if confirmed && !enabled {
+                        w.write_all(&[255, 1, 0, 2, 3, 2, 0, 0, 0xbb, 0x80]).unwrap(); // S16, stereo, 48000
+                        w.write_all(&[255, 1, 0, 0]).unwrap();
+                        enabled = true;
+                        println!("sound confirmed and enabled; waiting for the tone");
+                    }
+                }
+                3 => {
+                    let b = rfb::rd_vec(&mut r, 7).unwrap();
+                    rfb::rd_vec(&mut r, i32::from_be_bytes([b[3], b[4], b[5], b[6]]).unsigned_abs() as usize).unwrap();
+                }
+                255 => {
+                    assert_eq!(rfb::rd_u8(&mut r).unwrap(), 1);
+                    match rfb::rd_u16(&mut r).unwrap() {
+                        1 => began = true,
+                        0 => {}
+                        2 => {
+                            let n = rfb::rd_u32(&mut r).unwrap() as usize;
+                            pcm.extend_from_slice(&rfb::rd_vec(&mut r, n).unwrap());
+                        }
+                        op => panic!("audio op {op}"),
+                    }
+                }
+                t => panic!("unexpected message {t}"),
+            }
+        }
+        assert!(began);
+        // The steady middle of it (the tone starts and stops within the first data).
+        let hz = tone_hz(&pcm[pcm.len() / 4..], crate::audio::RATE);
+        println!("received {} ms of sound at {hz:.1} Hz", pcm.len() / 4 / 48);
+        assert!((hz - 440.0).abs() < 10.0, "{hz} Hz");
+        w.shutdown(Shutdown::Both).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
     }
 
     /// Clipboard text both ways with a real Windows host:
