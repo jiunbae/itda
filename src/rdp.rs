@@ -14,6 +14,8 @@
 //! Clipboard text: the RDP clipboard channel (CLIPRDR) on one side, RFB CutText on the
 //! other (UTF-8 with the viewer's Extended Clipboard, else Latin-1). Opened only when the
 //! connection allows clipboard sharing; View Only is the viewer's to enforce, as with VNC.
+//! A clipboard failure turns the clipboard off for the session, never ends it, and a host
+//! clipboard too big to pass on is skipped as it arrives (`clip_chunk`).
 
 use crate::rfb::{self, Raw, Rx, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_CURSOR, ENC_DESKTOP_SIZE, ENC_EXT_CLIPBOARD, ENC_EXT_DESKTOP_SIZE, ENC_ZRLE, PIXEL_FORMAT};
 use ironrdp_cliprdr::backend::CliprdrBackend;
@@ -435,8 +437,11 @@ struct Bridge {
     keys: Keys,
     buttons: u8,
     pos: (u16, u16),
-    /// Clipboard sharing (None: this connection doesn't share the clipboard).
+    /// Clipboard sharing (None: this connection doesn't share the clipboard, or it failed).
     clip: Option<Clip>,
+    /// The clipboard channel's id, and whether the message arriving on it is being skipped.
+    clip_channel: Option<u16>,
+    clip_skip: bool,
 }
 
 
@@ -448,6 +453,7 @@ impl Bridge {
             let _ = read_client(reader, tx);
         });
         let image = DecodedImage::new(RdpPixelFormat::BgrX32, r.desktop_size.width, r.desktop_size.height);
+        let clip_channel = r.static_channels.get_channel_id_by_type::<CliprdrClient>();
         let stage = ActiveStageBuilder {
             static_channels: r.static_channels,
             user_channel_id: r.user_channel_id,
@@ -484,6 +490,8 @@ impl Bridge {
             buttons: 0,
             pos: (0, 0),
             clip: clip.map(Clip::new),
+            clip_channel,
+            clip_skip: false,
         })
     }
 
@@ -508,11 +516,23 @@ impl Bridge {
             // RDP → framebuffer
             match self.framed.read_pdu() {
                 Ok((action, payload)) => {
-                    let outs = self.stage.process(&mut self.image, action, &payload).map_err(|e| io::Error::other(format!("RDP: {e}")))?;
-                    if !self.outputs(outs)? {
-                        return Ok(());
+                    let chunk = match clip_chunk(self.clip_channel, &mut self.clip_skip, action, &payload) {
+                        ClipChunk::Clip if self.clip.is_none() => ClipChunk::Skip, // clipboard off
+                        c => c,
+                    };
+                    match process_pdu(&mut self.stage, &mut self.image, chunk, action, &payload)? {
+                        Processed::Outputs(outs) => {
+                            if !self.outputs(outs)? {
+                                return Ok(());
+                            }
+                            self.clip_events()?;
+                        }
+                        Processed::Skipped => {}
+                        Processed::ClipFailed(e) => {
+                            crate::log!("rdp clipboard: {e}; clipboard off for this session");
+                            self.clip = None;
+                        }
                     }
-                    self.clip_events()?;
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
                 Err(e) => return Err(e),
@@ -816,6 +836,71 @@ impl Frames {
 
 /// Rectangle (x, y, w, h) of a BgrX32 image `w` pixels wide into `cur` as 0x00RRGGBB.
 // ---------------------------------------------------------------- clipboard
+
+/// A host PDU, for the clipboard channel's sake.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum ClipChunk {
+    /// Not on the clipboard channel: errors are the session's.
+    Other,
+    /// A clipboard channel chunk: its errors only turn the clipboard off.
+    Clip,
+    /// Part of a clipboard message too big to pass on (or the clipboard is off): dropped
+    /// unread, so it is never assembled in memory.
+    Skip,
+}
+
+/// The largest clipboard channel message taken in: the text the viewer can get (CLIP_MAX
+/// bytes of UTF-8) as UTF-16 is at most twice as long, plus the message's own header.
+const CLIP_PDU_MAX: u64 = 2 * CLIP_MAX as u64 + 64;
+
+/// CHANNEL_PDU_HEADER flags (MS-RDPBCGR 2.2.6.1.1).
+const CHANNEL_FLAG_FIRST: u32 = 1;
+const CHANNEL_FLAG_LAST: u32 = 2;
+
+/// Sort a host PDU before the session sees it. A clipboard message comes in chunks; the
+/// first one gives its whole length, so one too big is skipped from that chunk to its last.
+fn clip_chunk(channel: Option<u16>, skipping: &mut bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
+    let Some(channel) = channel.filter(|_| action == ironrdp_pdu::Action::X224) else { return ClipChunk::Other };
+    let Ok(data) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else { return ClipChunk::Other };
+    if data.channel_id != channel {
+        return ClipChunk::Other;
+    }
+    let Some(h) = data.user_data.get(..8) else { return ClipChunk::Clip };
+    let (len, flags) = (u32::from_le_bytes([h[0], h[1], h[2], h[3]]), u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
+    if flags & CHANNEL_FLAG_FIRST != 0 {
+        *skipping = u64::from(len) > CLIP_PDU_MAX;
+        if *skipping {
+            crate::log!("rdp clipboard: skipping a {len}-byte message from the host (too big to pass on)");
+        }
+    }
+    if *skipping {
+        if flags & CHANNEL_FLAG_LAST != 0 {
+            *skipping = false;
+        }
+        return ClipChunk::Skip;
+    }
+    ClipChunk::Clip
+}
+
+#[derive(Debug)]
+enum Processed {
+    Outputs(Vec<ActiveStageOutput>),
+    Skipped,
+    /// The clipboard channel failed (the session goes on without it).
+    ClipFailed(String),
+}
+
+/// Run one host PDU through the session.
+fn process_pdu(stage: &mut ActiveStage, image: &mut DecodedImage, chunk: ClipChunk, action: ironrdp_pdu::Action, frame: &[u8]) -> io::Result<Processed> {
+    if chunk == ClipChunk::Skip {
+        return Ok(Processed::Skipped);
+    }
+    match stage.process(image, action, frame) {
+        Ok(outs) => Ok(Processed::Outputs(outs)),
+        Err(e) if chunk == ClipChunk::Clip => Ok(Processed::ClipFailed(e.to_string())),
+        Err(e) => Err(io::Error::other(format!("RDP: {e}"))),
+    }
+}
 
 /// What the clipboard channel reported; the bridge acts on it after each RDP PDU (the
 /// channel's backend can't send anything itself).
@@ -1517,6 +1602,86 @@ mod tests {
     fn clipboard_text_forms() {
         assert_eq!(windows_text("a\nb\r\nc"), "a\r\nb\r\nc");
         assert_eq!(rfb::cut_text_latin1("café\r\n안"), [&[3u8, 0, 0, 0, 0, 0, 0, 6][..], b"caf\xe9\n?"].concat());
+    }
+
+    /// A real session with the clipboard channel, fed host PDUs: a broken clipboard message
+    /// turns the clipboard off instead of ending the session, one too big is skipped chunk by
+    /// chunk without being assembled, and the channel works on after both.
+    #[test]
+    fn clipboard_failures_and_oversized_text_spare_the_session() {
+        use ironrdp_pdu::Action;
+        use ironrdp_svc::{server_encode_svc_messages, StaticChannelSet, SvcMessage};
+        const CLIP_ID: u16 = 1004;
+        const USER: u16 = 1007;
+        let events = ClipEvents::default();
+        let mut channels = StaticChannelSet::new();
+        channels.insert(CliprdrClient::new(Box::new(ClipBackend(events.clone()))));
+        channels.attach_channel_id(std::any::TypeId::of::<CliprdrClient>(), CLIP_ID);
+        let channel = channels.get_channel_id_by_type::<CliprdrClient>();
+        assert_eq!(channel, Some(CLIP_ID));
+        let mut stage = ActiveStageBuilder {
+            static_channels: channels,
+            user_channel_id: USER,
+            io_channel_id: 1003,
+            message_channel_id: None,
+            share_id: 0,
+            compression_type: None,
+            enable_server_pointer: true,
+            pointer_software_rendering: false,
+        }
+        .build();
+        let mut image = DecodedImage::new(RdpPixelFormat::BgrX32, 64, 64);
+        // The host's frames for one message on a channel, as they arrive (1600-byte chunks).
+        let frames = |data: Vec<u8>, channel_id: u16| -> Vec<Vec<u8>> {
+            let mut all = server_encode_svc_messages(vec![SvcMessage::from(data)], channel_id, USER).unwrap();
+            let mut out = Vec::new();
+            while !all.is_empty() {
+                let n = ironrdp_pdu::find_size(&all).unwrap().unwrap().length;
+                out.push(all.drain(..n).collect());
+            }
+            out
+        };
+        let mut skip = false;
+        let mut run = |f: &[u8]| {
+            let chunk = clip_chunk(channel, &mut skip, Action::X224, f);
+            (chunk, process_pdu(&mut stage, &mut image, chunk, Action::X224, f).expect("the session goes on"), skip)
+        };
+        // CB_MONITOR_READY: the channel answers by asking for our format list.
+        let monitor_ready = vec![1u8, 0, 0, 0, 0, 0, 0, 0];
+
+        // A clipboard message that doesn't decode: the clipboard fails, not the session.
+        let broken = frames(vec![0xff, 0xff], CLIP_ID);
+        assert_eq!(broken.len(), 1);
+        let (chunk, out, _) = run(&broken[0]);
+        assert_eq!(chunk, ClipChunk::Clip);
+        assert!(matches!(out, Processed::ClipFailed(_)), "{out:?}");
+
+        // Too big to pass on: every chunk skipped, never assembled.
+        let big = frames(vec![b'x'; CLIP_PDU_MAX as usize + 1], CLIP_ID);
+        assert!(big.len() > 2);
+        for (i, f) in big.iter().enumerate() {
+            let (chunk, out, skipping) = run(f);
+            assert_eq!(chunk, ClipChunk::Skip);
+            assert!(matches!(out, Processed::Skipped));
+            assert_eq!(skipping, i + 1 < big.len(), "skipping ends with the message's last chunk");
+        }
+
+        // The channel still works after both.
+        let (chunk, out, _) = run(&frames(monitor_ready.clone(), CLIP_ID)[0]);
+        assert_eq!(chunk, ClipChunk::Clip);
+        assert!(matches!(out, Processed::Outputs(_)), "{out:?}");
+        assert!(matches!(events.lock().unwrap().as_slice(), [ClipEvent::FormatListWanted]));
+
+        // Other channels and fast-path PDUs aren't the clipboard's.
+        let other = frames(monitor_ready, 1005);
+        let mut skip = false;
+        assert_eq!(clip_chunk(channel, &mut skip, Action::X224, &other[0]), ClipChunk::Other);
+        assert_eq!(clip_chunk(channel, &mut skip, Action::FastPath, &broken[0]), ClipChunk::Other);
+        assert_eq!(clip_chunk(None, &mut skip, Action::X224, &broken[0]), ClipChunk::Other);
+        // Without the guard, the broken clipboard message would end the session.
+        let mut stage2 = stage;
+        let e = process_pdu(&mut stage2, &mut DecodedImage::new(RdpPixelFormat::BgrX32, 64, 64), ClipChunk::Other, Action::X224, &broken[0]);
+        assert!(e.is_err(), "{e:?}");
     }
 
     /// Clipboard text both ways with a real Windows host:
