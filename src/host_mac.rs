@@ -280,8 +280,8 @@ fn write_clipboard_text(board: &NSPasteboard, text: &str) {
 #[test]
 fn clipboard_writes_keep_the_latest_unicode_text() {
     let board = NSPasteboard::pasteboardWithUniqueName();
-    write_clipboard_text(&board, "이전 텍스트");
-    let latest = "최근 텍스트 🌍\n둘째 줄";
+    write_clipboard_text(&board, "\u{c774}\u{c804} \u{d14d}\u{c2a4}\u{d2b8}");
+    let latest = "\u{cd5c}\u{adfc} \u{d14d}\u{c2a4}\u{d2b8} \u{1f30d}\n\u{b458}\u{c9f8} \u{c904}";
     write_clipboard_text(&board, latest);
     let actual = unsafe { board.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
     write_clipboard_text(&board, "");
