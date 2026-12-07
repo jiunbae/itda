@@ -3,7 +3,7 @@
 //! logs in with the saved password; noVNC shows the screen).
 
 use super::{drain, home, is_dark, send, Event, QUEUE};
-use crate::store::{self, Host, Settings};
+use crate::store::{self, Host, HostOpts, Settings};
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event as TaoEvent, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
@@ -40,6 +40,7 @@ enum Wake {
     Quit,
     /// This Mac's pasteboard changed (checked while a connection window is in front).
     Pasteboard,
+    SshClipboard { id: String, token: Arc<()>, text: String },
 }
 
 static PROXY: OnceLock<Mutex<EventLoopProxy<Wake>>> = OnceLock::new();
@@ -89,18 +90,16 @@ thread_local! {
     static MONITOR_CLOSE: RefCell<Vec<(String, Option<u32>)>> = const { RefCell::new(Vec::new()) };
     static MONITOR_FULL: RefCell<Vec<(String, u32)>> = const { RefCell::new(Vec::new()) };
     static SESSIONS: RefCell<HashMap<String, Pane>> = RefCell::new(HashMap::new());
-    /// Windows to open (id, URL, title, full screen) and to close, once the current event is handled.
-    static TO_OPEN: RefCell<Vec<(String, String, String, bool)>> = const { RefCell::new(Vec::new()) };
+    /// Windows to open (id, URL, title, options) and to close once the current event is handled.
+    static TO_OPEN: RefCell<Vec<(String, String, String, HostOpts)>> = const { RefCell::new(Vec::new()) };
     static TO_CLOSE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static TO_FULL: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// Each Mac connection's clipboard over SSH (see clip_ssh), while its window is open.
-    static CLIP_BRIDGES: RefCell<HashMap<String, crate::clip_ssh::Bridge>> = RefCell::new(HashMap::new());
+    /// Open sessions with clipboard sharing enabled.
+    static CLIP_SESSIONS: RefCell<HashMap<String, SessionClipboard>> = RefCell::new(HashMap::new());
 }
-/// The connection window in front, if any: copying here while it's in front goes there too,
-/// and only its Mac's copies come here (read by the clipboard bridges' threads as well).
+/// The focused connection receives the local clipboard and may deliver SSH clipboard text.
 static FRONT_SESSION: Mutex<Option<String>> = Mutex::new(None);
-/// The pasteboard text last handed to a connection, or brought from one (set from the
-/// clipboard bridges' threads too).
+/// The pasteboard text last handed to a connection or brought from one.
 static LAST_CLIP: Mutex<String> = Mutex::new(String::new());
 
 /// A connection: its window, opened and closed on the UI thread. Dropping it closes it.
@@ -308,7 +307,7 @@ pub fn pick_file(field: String) {
 pub fn spawn_session(host: &Host, _login: &store::Login, pass: String, _settings: &Settings, _hp: Option<&Host>) -> Result<Proc, String> {
     crate::gateway::set_typed(&host.id, Some(pass));
     let url = crate::gateway::local_url(&host.id).map_err(|e| e.to_string())?;
-    TO_OPEN.with(|o| o.borrow_mut().push((host.id.clone(), url, host.label().to_string(), host.opts.fullscreen)));
+    TO_OPEN.with(|o| o.borrow_mut().push((host.id.clone(), url, host.label().to_string(), host.opts)));
     wake();
     Ok(Proc { id: host.id.clone() })
 }
@@ -355,10 +354,10 @@ pub fn reap(p: Proc) -> bool {
     false
 }
 
-fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, title: String, full: bool) {
+fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, title: String, opts: HostOpts) {
     let window = match WindowBuilder::new()
         .with_title(&title)
-        .with_fullscreen(full.then_some(Fullscreen::Borderless(None)))
+        .with_fullscreen(opts.fullscreen.then_some(Fullscreen::Borderless(None)))
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .build(target)
@@ -367,6 +366,7 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
         Err(e) => return super::post(Event::Session(id, json!({"ev": "error", "kind": "other", "msg": tr!("app.window.openFailed", error = e)}))),
     };
     let sid = id.clone();
+    let window_id = window.id();
     let popup_id = id.clone();
     let popup_target = (*target).clone();
     let popup_origin = url.parse::<http::Uri>().ok().and_then(|u| u.authority().map(|a| a.to_string())).unwrap_or_default();
@@ -415,6 +415,18 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
                 std::thread::spawn(move || pbcopy(&text));
                 return;
             }
+            if v["ev"] == "opts" {
+                let current = SESSIONS.with(|s| {
+                    s.borrow().get(&sid).is_some_and(|pane| pane.window.id() == window_id)
+                });
+                if !current {
+                    return;
+                }
+                if let Ok(opts) = serde_json::from_value(v["opts"].clone()) {
+                    // The live policy takes effect here even if saving the options later fails.
+                    set_session_clipboard(&sid, opts);
+                }
+            }
             super::post(Event::Session(sid.clone(), v));
         })
         .with_navigation_handler(|u| u.starts_with("http://127.0.0.1:") || u.starts_with("about:"))
@@ -441,18 +453,7 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
             // Only the strict same-origin mirror handler above can create popups.
             unsafe { view.webview().configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(true); }
             s.borrow_mut().insert(id.clone(), Pane { window, view });
-            // Text copied on that Mac lands on this Mac's pasteboard.
-            let from = id.clone();
-            if let Some(bridge) = crate::clip_ssh::start(&id, move |text| {
-                // (A Mac whose window is behind mustn't replace what the one in use works with.)
-                if FRONT_SESSION.lock().unwrap().as_deref() != Some(from.as_str()) {
-                    return;
-                }
-                *LAST_CLIP.lock().unwrap() = text.clone();
-                pbcopy(&text);
-            }) {
-                CLIP_BRIDGES.with(|b| b.borrow_mut().insert(id, bridge));
-            }
+            set_session_clipboard(&id, opts);
         }),
         Err(e) => super::post(Event::Session(id, json!({"ev": "error", "kind": "other", "msg": tr!("app.window.viewFailed", error = e)}))),
     }
@@ -556,6 +557,99 @@ pub(super) fn session_eval(id: &str, js: &str) {
     });
 }
 
+struct SessionClipboard {
+    // Identifies this enable period, including across a close and reopen of the same host.
+    token: Arc<()>,
+    bridge: Option<crate::clip_ssh::Bridge>,
+}
+
+fn update_session_clipboard(
+    sessions: &mut HashMap<String, SessionClipboard>,
+    id: &str,
+    opts: HostOpts,
+    start_bridge: impl FnOnce(Arc<()>) -> Option<crate::clip_ssh::Bridge>,
+) {
+    if opts.view_only || !opts.clipboard {
+        sessions.remove(id);
+    } else if !sessions.contains_key(id) {
+        let token = Arc::new(());
+        let bridge = start_bridge(token.clone());
+        sessions.insert(id.to_owned(), SessionClipboard { token, bridge });
+    }
+}
+
+fn set_session_clipboard(id: &str, opts: HostOpts) {
+    CLIP_SESSIONS.with(|sessions| {
+        update_session_clipboard(&mut sessions.borrow_mut(), id, opts, |token| {
+            let session = id.to_owned();
+            crate::clip_ssh::start(id, move |text| {
+                if !is_front_session(&session) {
+                    return;
+                }
+                if let Some(proxy) = PROXY.get() {
+                    let _ = proxy.lock().unwrap().send_event(Wake::SshClipboard {
+                        id: session.clone(), token: token.clone(), text,
+                    });
+                }
+            })
+        });
+    });
+}
+
+fn is_front_session(id: &str) -> bool {
+    FRONT_SESSION.lock().unwrap().as_deref() == Some(id)
+}
+
+fn accept_ssh_clipboard(id: &str, token: &Arc<()>) -> bool {
+    is_front_session(id)
+        && CLIP_SESSIONS.with(|s| s.borrow().get(id).is_some_and(|c| Arc::ptr_eq(&c.token, token)))
+}
+
+#[cfg(test)]
+mod session_clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn ssh_clipboard_revocation_discards_the_old_session_token() {
+        let id = "clipboard-test-session";
+        let enabled = HostOpts::default();
+        let disabled = [
+            HostOpts { view_only: true, ..enabled },
+            HostOpts { clipboard: false, ..enabled },
+        ];
+        *FRONT_SESSION.lock().unwrap() = Some(id.to_owned());
+        let starts = std::cell::Cell::new(0);
+        let update = |opts| {
+            CLIP_SESSIONS.with(|sessions| {
+                let mut sessions = sessions.borrow_mut();
+                update_session_clipboard(&mut sessions, id, opts, |_| {
+                    starts.set(starts.get() + 1);
+                    None
+                });
+                sessions.get(id).map(|session| session.token.clone())
+            })
+        };
+        for opts in disabled {
+            assert!(update(opts).is_none(), "a restricted session has no SSH bridge");
+            let old = update(enabled).unwrap();
+            assert!(accept_ssh_clipboard(id, &old));
+            assert!(Arc::ptr_eq(&old, &update(HostOpts { stats: true, ..enabled }).unwrap()));
+            assert!(update(opts).is_none(), "turning sharing off removes its bridge");
+            assert!(!accept_ssh_clipboard(id, &old));
+            let current = update(enabled).unwrap();
+            assert!(!accept_ssh_clipboard(id, &old), "a queued copy cannot survive re-enabling");
+            assert!(accept_ssh_clipboard(id, &current));
+            *FRONT_SESSION.lock().unwrap() = Some("other-device".into());
+            assert!(!accept_ssh_clipboard(id, &current));
+            *FRONT_SESSION.lock().unwrap() = Some(id.to_owned());
+            CLIP_SESSIONS.with(|sessions| sessions.borrow_mut().remove(id));
+            assert!(!accept_ssh_clipboard(id, &current));
+        }
+        *FRONT_SESSION.lock().unwrap() = None;
+        assert_eq!(starts.get(), 4, "only initial enables and re-enables start a bridge");
+    }
+}
+
 /// Text copied on this Mac goes to the connection when its window comes forward.
 fn offer_clipboard(id: &str) {
     // (Read natively: pbpaste decodes by the locale, and one opened from the Finder has none.)
@@ -570,7 +664,11 @@ fn offer_clipboard(id: &str) {
         }
     });
     // A Mac whose screen comes from Screen Sharing gets it over SSH as well.
-    CLIP_BRIDGES.with(|b| if let Some(b) = b.borrow().get(id) { b.send(&text) });
+    CLIP_SESSIONS.with(|sessions| {
+        if let Some(bridge) = sessions.borrow().get(id).and_then(|c| c.bridge.as_ref()) {
+            bridge.send(&text);
+        }
+    });
 }
 
 /// Open and close the windows asked for while handling the last event.
@@ -613,7 +711,7 @@ fn flush(target: &EventLoopWindowTarget<Wake>) {
         HIDDEN_OWNERS.with(|h| {h.borrow_mut().remove(&id);});
         MONITOR_AUTO_FULL.with(|h| {h.borrow_mut().remove(&id);});
         MONITOR_PANES.with(|p| p.borrow_mut().retain(|(owner,_),_| owner!=&id));
-        CLIP_BRIDGES.with(|b| b.borrow_mut().remove(&id));
+        CLIP_SESSIONS.with(|s| s.borrow_mut().remove(&id));
         {
             let mut front = FRONT_SESSION.lock().unwrap();
             if front.as_deref() == Some(id.as_str()) {
@@ -632,8 +730,8 @@ fn flush(target: &EventLoopWindowTarget<Wake>) {
             }
         });
     }
-    for (id, url, title, full) in TO_OPEN.with(|o| std::mem::take(&mut *o.borrow_mut())) {
-        open_window(target, id, url, title, full);
+    for (id, url, title, opts) in TO_OPEN.with(|o| std::mem::take(&mut *o.borrow_mut())) {
+        open_window(target, id, url, title, opts);
     }
 }
 
@@ -915,7 +1013,7 @@ pub fn run(quick: Option<String>) {
     #[cfg(debug_assertions)]
     if let Ok(url) = std::env::var("ITDA_NATIVE_VIEWER_TEST") {
         if url.parse::<http::Uri>().ok().is_some_and(|u| u.scheme_str()==Some("http") && u.host()==Some("127.0.0.1")) {
-            open_window(&event_loop, "monitors-fixture".into(), url, "Itda monitor fixture".into(), false);
+            open_window(&event_loop, "monitors-fixture".into(), url, "Itda monitor fixture".into(), HostOpts::default());
         }
     }
 
@@ -931,6 +1029,7 @@ pub fn run(quick: Option<String>) {
                 permission_guide::shutdown();
                 crate::files::shutdown();
                 native_files::shutdown();
+                CLIP_SESSIONS.with(|s| s.borrow_mut().clear());
                 // Drop related views while all thread locals are still available.
                 SESSIONS.with(|p| {for id in p.borrow().keys(){crate::gateway::close_local(id);}});
                 let mirrors=MONITOR_PANES.with(|p| std::mem::take(&mut *p.borrow_mut()));drop(mirrors);
@@ -945,6 +1044,13 @@ pub fn run(quick: Option<String>) {
             TaoEvent::UserEvent(Wake::Pasteboard) => {
                 if let Some(id) = FRONT_SESSION.lock().unwrap().clone() {
                     offer_clipboard(&id);
+                }
+            }
+            TaoEvent::UserEvent(Wake::SshClipboard { id, token, text }) => {
+                // The watcher may have posted just before this session was disabled or closed.
+                if accept_ssh_clipboard(&id, &token) {
+                    *LAST_CLIP.lock().unwrap() = text.clone();
+                    crate::host_mac::clipboard_set(&text);
                 }
             }
             TaoEvent::UserEvent(Wake::Quit) => {
