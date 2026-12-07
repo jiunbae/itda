@@ -15,7 +15,7 @@ md-5 = "0.10"
 num-bigint = "0.4"
 getrandom = { version = "0.2", features = ["std"] }
 wry = "0.57.0"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2 = "0.10"
 zeroize = "1.9"
 serde = { version = "1.0.229", features = ["derive"] }
