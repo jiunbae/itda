@@ -40,9 +40,10 @@ export class MonitorController {
     attach(rfb) {
         this.connection=rfb; this.last=''; this.selected=null;
         rfb._itdaDisableResize=!!this.opts.monitor_layout || this.opts.monitor_mode===2;
-        rfb.addEventListener('screens',()=>this.refresh());
-        rfb.addEventListener('desktopresize',()=>queueMicrotask(()=>this.refresh()));
-        rfb.addEventListener('connect',()=>this.refresh());
+        const refresh = () => { if (this.connection === rfb) this.refresh(); };
+        rfb.addEventListener('screens', refresh);
+        rfb.addEventListener('desktopresize', () => queueMicrotask(refresh));
+        rfb.addEventListener('connect', refresh);
     }
     get opts() { return this.e.S.host?.opts || {}; }
     /// Monitor window `id` became visible or hidden (or closed): the owner decides whether
