@@ -46,7 +46,7 @@ const audioData=d=>Buffer.concat([Buffer.from([255,1,0,2]),u32(d.length),d]);
 server.on('upgrade',(req,socket)=>{
  const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\nSec-WebSocket-Protocol: binary\r\n\r\n');
- const peer={encodings:[],qemu:[],requests:0,confirmed:false,send:d=>socket.write(frame(d))};peers.push(peer);
+ const peer={url:req.url,encodings:[],qemu:[],requests:0,confirmed:false,send:d=>socket.write(frame(d))};peers.push(peer);
  peer.send(Buffer.from('RFB 003.008\n'));
  let wire=Buffer.alloc(0),input=Buffer.alloc(0),phase=0;
  const consume=()=>{for(;;){
@@ -62,7 +62,8 @@ server.on('upgrade',(req,socket)=>{
    if(input.length<n)return;const m=input.subarray(0,n);input=input.subarray(n);
    if(t===2){const e=[];for(let i=4;i<n;i+=4)e.push(m.readInt32BE(i));peer.encodings.push(e);
     // Like Itda's server: confirm -259 in the next update.
-    if(e.includes(-259)&&!peer.confirmed){peer.confirmed=true;peer.send(update([rect(0,0,0,0,-259)]));}}
+    // (A Remote Desktop opened without sound has none to confirm.)
+    if(e.includes(-259)&&!peer.confirmed&&!peer.url.includes('audio=0')){peer.confirmed=true;peer.send(update([rect(0,0,0,0,-259)]));}}
    if(t===3&&!peer.requests++)peer.send(update([rect(0,0,64,48,0,solid(64,48,40))]));
    if(t===255)peer.qemu.push([...m]);
   }
@@ -134,7 +135,27 @@ try{
  await page.mouse.click(450,400);
  q.send(audioData(pcm(480,16384,16384)));
  await page.waitForFunction(()=>window.played.length===1);
+ // A Remote Desktop: opened with sound off it says so (the bridge then asks the PC for no
+ // sound at all); turning sound on opens it again with sound, asked for from the start.
+ Object.assign(host,{kind:'rdp',opts:{clipboard:true,audio:false}});
+ await page.reload();
+ await until('rdp connected',()=>peers.length===3&&peers[2].requests>0);
+ assert.match(peers[2].url,/[?&]audio=0&/,'opened with sound off');
+ await page.waitForSelector('[data-t="audio"]');
+ await page.click('[data-t="audio"]');
+ await until('reopened with sound',()=>peers.length===4&&peers[3].requests>0,10000);
+ const v=peers[3];
+ assert.match(v.url,/[?&]audio=1&/,'reopened with sound on');
+ assert(v.encodings[0].includes(-259),'sound asked for from the start');
+ await until('rdp enable',()=>v.qemu.length>=2);
+ assert.deepEqual(v.qemu.slice(0,2),[FORMAT,ENABLE]);
+ assert.equal(await page.getAttribute('[data-t="audio"]','aria-pressed'),'true');
+ // Off again: no reconnect (the link quiets at the next one).
+ await page.click('[data-t="audio"]');
+ await until('rdp disable',()=>v.qemu.length===3);
+ await page.waitForTimeout(300);
+ assert.equal(peers.length,4,'turning sound off keeps the connection');
  assert.deepEqual(errors,[]);
- console.log('PASS: sound off by default, -259 only when on, format+enable after confirmation, fragmented PCM played in order, saved per connection, disable, remembered choice waits for a click');
+ console.log('PASS: sound off by default, -259 only when on, format+enable after confirmation, fragmented PCM played in order, saved per connection, disable, remembered choice waits for a click, a Remote Desktop opened without sound reconnects with it');
 }catch(e){console.error(e);console.error(peers.map(p=>({encodings:p.encodings.map(e=>e.includes(-259)),qemu:p.qemu})));process.exitCode=1;}
 finally{if(browser)await browser.close();for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));}

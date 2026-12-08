@@ -77,16 +77,20 @@ const FRAME: Duration = Duration::from_millis(16);
 /// no auth left to do).
 /// `verify` must authorize the server's public-key fingerprint before CredSSP sends a login.
 /// `clipboard`: carry clipboard text (the connection's clipboard option).
+/// `sound`: take the host's sound (the viewer has sound on). Without it the host is asked to
+/// play none, so no sound crosses the RDP link at all; RDP can't start it mid-session, so a
+/// viewer that turns sound on reconnects.
 pub fn open(
     host: &str,
     user: &str,
     pass: &str,
     size: Option<(u32, u32)>,
     clipboard: bool,
+    sound: bool,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
-    crate::log!("rdp open {host} {size:?}");
-    let r = connect(host, user, pass, size, clipboard, verify);
+    crate::log!("rdp open {host} {size:?}{}", if sound { " with sound" } else { "" });
+    let r = connect(host, user, pass, size, clipboard, sound, verify);
     if let Err(e) = &r {
         crate::log!("rdp failed: {e} [{}]", rfb::classify(e));
     }
@@ -99,6 +103,7 @@ fn connect(
     pass: &str,
     size: Option<(u32, u32)>,
     clipboard: bool,
+    sound: bool,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
     let (name, port) = split_endpoint(host);
@@ -159,8 +164,8 @@ fn connect(
         pointer_software_rendering: false,
         request_data: None,
         autologon: false,
-        // The host's sound comes over RDPSND (and goes to a viewer only if it turns sound on).
-        enable_audio_playback: true,
+        // The host's sound comes over RDPSND when asked for; else the host plays none.
+        enable_audio_playback: sound,
         compression_type: None,
         multitransport_flags: None,
         performance_flags: PerformanceFlags::DISABLE_FULLWINDOWDRAG | PerformanceFlags::DISABLE_MENUANIMATIONS | PerformanceFlags::ENABLE_FONT_SMOOTHING,
@@ -180,9 +185,11 @@ fn connect(
     // Sound: RDPSND, and RDPDR with no devices (Windows sends sound over RDPSND only to a
     // client that has RDPDR too).
     let sound_events = SoundEvents::default();
-    connector = connector
-        .with_static_channel(Rdpdr::new(Box::new(NoopRdpdrBackend), client_name))
-        .with_static_channel(Rdpsnd::new(Box::new(SoundBackend { formats: [host_pcm()], events: sound_events.clone() })));
+    if sound {
+        connector = connector
+            .with_static_channel(Rdpdr::new(Box::new(NoopRdpdrBackend), client_name))
+            .with_static_channel(Rdpsnd::new(Box::new(SoundBackend { formats: [host_pcm()], events: sound_events.clone() })));
+    }
     let clip_events = clipboard.then(ClipEvents::default);
     if let Some(events) = &clip_events {
         connector = connector.with_static_channel(CliprdrClient::new(Box::new(ClipBackend(events.clone()))));
@@ -1595,7 +1602,7 @@ mod tests {
             let _ = c.read_to_end(&mut next);
             (offered, next)
         });
-        let e = open(&format!("127.0.0.1:{port}"), "me", "secret", None, true, |_| panic!("TLS-only negotiation reached key verification")).err().expect("a TLS-only server must be refused");
+        let e = open(&format!("127.0.0.1:{port}"), "me", "secret", None, true, false, |_| panic!("TLS-only negotiation reached key verification")).err().expect("a TLS-only server must be refused");
         assert!(e.to_string().contains("NLA"), "{e}");
         let (offered, next) = server.join().unwrap();
         assert_eq!(offered & 1, 0, "plain TLS offered: {offered:#x}");
@@ -1667,21 +1674,21 @@ mod tests {
         let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
         crate::log::init("rdptest");
 
-        let e = open(host, user, "wrong-password", None, true, |_| Ok(())).err().expect("bad password must fail");
+        let e = open(host, user, "wrong-password", None, true, false, |_| Ok(())).err().expect("bad password must fail");
         assert_eq!(rfb::classify(&e), "auth", "{e}");
         // Another server key than the one expected: refused before the login.
-        let e = open(host, user, pass, None, true, |_| Err(rfb::denied(tr!("rdp.keyChanged"))))
+        let e = open(host, user, pass, None, true, false, |_| Err(rfb::denied(tr!("rdp.keyChanged"))))
             .err().expect("a different server key must fail");
         assert!(e.to_string().contains("서버 키"), "{e}");
 
         let mut key = String::new();
-        let raw = open(host, user, pass, None, true, |fingerprint| {
+        let raw = open(host, user, pass, None, true, false, |fingerprint| {
             key = fingerprint.into();
             Ok(())
         }).expect("open");
         assert_eq!(key.len(), 64);
         drop(raw);
-        let raw = open(host, user, pass, None, true, |fingerprint| {
+        let raw = open(host, user, pass, None, true, false, |fingerprint| {
             assert_eq!(fingerprint, key);
             Ok(())
         }).expect("open with its own key");
@@ -1764,7 +1771,7 @@ mod tests {
         crate::log::init("rdptest");
 
         // (Windows starts at the size asked for here; the IronRDP test server keeps its own.)
-        let raw = open(host, user, pass, Some((1001, 701)), true, |_| Ok(())).expect("open");
+        let raw = open(host, user, pass, Some((1001, 701)), true, false, |_| Ok(())).expect("open");
         let (w0, h0) = (raw.width as usize, raw.height as usize);
         let (mut r, mut w) = (raw.reader, raw.writer);
         let mut m = vec![2, 0, 0, 3];
@@ -2120,7 +2127,7 @@ mod tests {
             pass
         };
         crate::log::init("rdptest");
-        let raw = open(host, user, pass, Some((800, 600)), false, |key| match std::env::var("ITDA_RDP_KEY") {
+        let raw = open(host, user, pass, Some((800, 600)), false, true, |key| match std::env::var("ITDA_RDP_KEY") {
             Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
             _ => Ok(()),
         })
@@ -2243,7 +2250,7 @@ mod tests {
         crate::log::init("rdptest");
         // ITDA_RDP_KEY: the host's key fingerprint, read on the PC; refused before the login
         // (the password) if the server shows another key.
-        let raw = open(host, user, pass, Some((1280, 800)), true, |key| match std::env::var("ITDA_RDP_KEY") {
+        let raw = open(host, user, pass, Some((1280, 800)), true, false, |key| match std::env::var("ITDA_RDP_KEY") {
             Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
             _ => Ok(()),
         })

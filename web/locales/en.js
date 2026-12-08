@@ -944,6 +944,7 @@ I18N.add('en', {
   'viewer.toast.noFullscreen': 'This browser doesn’t support full screen. Add it to your Home Screen to open it full screen.',
   'viewer.toast.fullscreenHome': 'Add it to your Home Screen to open it full screen',
   'viewer.toast.noSound': 'This browser can’t play sound',
+  'viewer.toast.rdpSoundReconnect': 'Sound on. Reconnecting to get the PC’s sound…',
   'viewer.toast.soundOn': 'Sound on',
   'viewer.toast.soundOff': 'Sound off',
   'viewer.toast.noRemoteSound.mac': 'This connection can’t carry the Mac’s sound',

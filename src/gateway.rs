@@ -872,6 +872,9 @@ thread_local! {
     /// The viewer couldn't show this device's high-performance video (?nohp=1): this attempt
     /// uses Screen Sharing whatever the saved choice.
     static NO_HP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The viewer's sound for this attempt (?audio=1 or 0; None: the saved choice). A Remote
+    /// Desktop takes the host's sound only when it's on.
+    static AUDIO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// This connection is to the Mac's high-performance sharing (not Screen Sharing).
     static HP_LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1215,6 +1218,11 @@ fn handle(
             LOCKED_FALLBACK.with(|l| l.set(false));
             HP_LIVE.with(|l| l.set(false));
             NO_HP.with(|n| n.set(req.query.split('&').any(|kv| kv == "nohp=1")));
+            AUDIO.with(|a| a.set(req.query.split('&').find_map(|kv| match kv {
+                "audio=1" => Some(true),
+                "audio=0" => Some(false),
+                _ => None,
+            })));
             let approved_key = req.query.split('&').find_map(|kv| kv.strip_prefix("rdp_key="))
                 .filter(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()));
             let rdp_trust = if can_edit { RdpTrust::CanConfirm(approved_key) } else { RdpTrust::KnownOnly };
@@ -1316,7 +1324,8 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
         if at_lan && store::try_rdp_key(&host.id)?.is_none() {
             return Err(rfb::denied(tr!("gw.lanUnverified")));
         }
-        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, |key| {
+        let sound = AUDIO.with(|a| a.get()).unwrap_or(host.opts.audio);
+        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, sound, |key| {
             verify_rdp_key(&host.id, key, if at_lan { RdpTrust::KnownOnly } else { rdp_trust })
         });
     }

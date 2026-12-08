@@ -715,7 +715,11 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   S.hpFallback = null; S.hpFallbackSetup = false; S.hpActual = false; S.hpActions = false; S.hpQuality = null; S.hpStatusReq = null; S.hpMode = null; S.hpModeContext = null; S.hpCurtain = undefined; S.hpCurtainAsked = false; S.hpQualityFailed = false; S.hpQualityPending = false; renderTools();
   const nohp = S.hpNoDecode === h.id ? 'nohp=1&' : '';
   const approved = rdpKey ? `rdp_key=${encodeURIComponent(rdpKey)}&` : '';
-  const ws = new WebSocket(`${proto}//${location.host}/ws/${encodeURIComponent(h.id)}?${size}${nohp}${approved}attempt=${attempt}`, ['binary']);
+  // A Remote Desktop sends its sound only to a connection opened with sound on (no sound
+  // crosses the link otherwise); turning it on later reconnects (audioToggle).
+  S.rdpSound = h.kind === 'rdp' && S.audio;
+  const audio = h.kind === 'rdp' ? `audio=${S.audio ? 1 : 0}&` : '';
+  const ws = new WebSocket(`${proto}//${location.host}/ws/${encodeURIComponent(h.id)}?${size}${nohp}${approved}${audio}attempt=${attempt}`, ['binary']);
   let closeInfo = null;
   ws.addEventListener('close', (e) => { closeInfo = e; });
   S.ws = ws;
@@ -1526,10 +1530,15 @@ function audioToggle() {
     return toast(T('viewer.toast.noSound'));
   }
   monitors.persist({ audio: S.audio });
-  toast(T(S.audio ? 'viewer.toast.soundOn' : 'viewer.toast.soundOff'));
   clearTimeout(S.audioCheck);
-  // No confirmation from the server: it isn't Itda's sharing (Screen Sharing, Remote Desktop).
-  if (S.audio && r) S.audioCheck = setTimeout(() => { if (S.rfb === r && S.audio && !r._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, 4000);
+  // A Remote Desktop opened with sound off has no sound to give: open it again with sound.
+  const reopen = S.audio && r && S.host?.kind === 'rdp' && !S.rdpSound;
+  if (reopen) open(S.host);
+  toast(T(reopen ? 'viewer.toast.rdpSoundReconnect' : S.audio ? 'viewer.toast.soundOn' : 'viewer.toast.soundOff'));
+  // No confirmation from the server: it isn't Itda's sharing (Screen Sharing), or a Remote
+  // Desktop without sound (given the time a Remote Desktop login takes).
+  const c = S.rfb;
+  if (S.audio && c) S.audioCheck = setTimeout(() => { if (S.rfb === c && S.audio && !c._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, reopen ? 15000 : 4000);
   renderTools();
 }
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (S.audio) S.rfb?.itdaAudioResume?.(); }, true);
