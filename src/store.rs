@@ -92,6 +92,8 @@ pub struct HostOpts {
     pub monitor_fullscreen: bool,
     /// Play the remote machine's sound (web viewer; Itda's own servers).
     pub audio: bool,
+    /// Remote Desktop through Itda on a Mac: that Mac's ~/Itda folder is a drive on the PC.
+    pub drive: bool,
 }
 
 impl Default for HostOpts {
@@ -111,6 +113,7 @@ impl Default for HostOpts {
             monitor_id: None,
             monitor_fullscreen: false,
             audio: false,
+            drive: false,
         }
     }
 }

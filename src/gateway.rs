@@ -875,6 +875,8 @@ thread_local! {
     /// The viewer's sound for this attempt (?audio=1 or 0; None: the saved choice). A Remote
     /// Desktop takes the host's sound only when it's on.
     static AUDIO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// The viewer of this request is this machine's own app (not a browser elsewhere).
+    static LOCAL_VIEWER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// This connection is to the Mac's high-performance sharing (not Screen Sharing).
     static HP_LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1000,7 +1002,8 @@ fn edit(c: &mut TcpStream, req: &Req) -> io::Result<()> {
             let Ok(opts) = serde_json::from_value::<store::HostOpts>(v["opts"].clone()) else {
                 return json_resp(c, "400 Bad Request", api_error("srv.badViewOpts", tr!("gw.badViewOpts")));
             };
-            h.opts = opts;
+            // (Sharing this Mac's folder is this Mac's choice, never a browser's.)
+            h.opts = store::HostOpts { drive: h.opts.drive, ..opts };
             json!({"cmd":"save_host","host":h})
         }
         Some("save_host") => {
@@ -1218,6 +1221,7 @@ fn handle(
             LOCKED_FALLBACK.with(|l| l.set(false));
             HP_LIVE.with(|l| l.set(false));
             NO_HP.with(|n| n.set(req.query.split('&').any(|kv| kv == "nohp=1")));
+            LOCAL_VIEWER.with(|l| l.set(local));
             AUDIO.with(|a| a.set(req.query.split('&').find_map(|kv| match kv {
                 "audio=1" => Some(true),
                 "audio=0" => Some(false),
@@ -1317,6 +1321,20 @@ fn check_rdp_key(saved: Option<&str>, observed: &str, approval: RdpTrust<'_>, pi
     }
 }
 
+/// The folder a Remote Desktop gets as a drive: this Mac's ~/Itda, when the connection allows
+/// it and the viewer is this Mac's own (a folder here is no use to a viewer elsewhere).
+fn rdp_drive(allowed: bool) -> Option<std::path::PathBuf> {
+    if !allowed || !LOCAL_VIEWER.with(|l| l.get()) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    match crate::rdp_drive::folder() {
+        Ok(dir) => return Some(dir),
+        Err(e) => crate::log!("rdp drive: no shared folder: {e}"),
+    }
+    None
+}
+
 fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login, pass: String, tunnel: &mut Option<Arc<Tunnel>>, size: Option<(u32, u32)>, rdp_trust: RdpTrust<'_>) -> io::Result<rfb::Raw> {
     let host = &profile.reachable();
     let at_lan = !host.key_alias.is_empty();
@@ -1325,7 +1343,8 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
             return Err(rfb::denied(tr!("gw.lanUnverified")));
         }
         let sound = AUDIO.with(|a| a.get()).unwrap_or(host.opts.audio);
-        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, sound, |key| {
+        let drive = rdp_drive(host.opts.drive);
+        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, sound, drive, |key| {
             verify_rdp_key(&host.id, key, if at_lan { RdpTrust::KnownOnly } else { rdp_trust })
         });
     }

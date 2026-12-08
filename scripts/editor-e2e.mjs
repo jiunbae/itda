@@ -425,7 +425,15 @@ try {
   await page.evaluate(() => openEdit({ os: "windows", kind: "rdp", host: "office.local" }));
   await settled();
   assert((await page.locator("#kind-hint").innerText()).includes("가상 화면 하나"), `RDP kind hint: ${await page.locator("#kind-hint").innerText()}`);
+  // On a Mac, a Remote Desktop can get this Mac's Itda folder as a drive (off unless chosen);
+  // other kinds don't offer it.
+  await page.locator('[data-tab="conn"]').click();
+  const driveRow = page.locator('.rdp-drive');
+  assert(await driveRow.isVisible() && (await driveRow.innerText()).includes("Itda 폴더 공유"), "RDP on a Mac doesn't offer the Itda folder");
+  assert(!(await page.locator('[data-opt="drive"]').isChecked()), "the Itda folder is shared by default");
+  await page.locator('[data-tab="general"]').click();
   await page.locator('.kind-seg [data-kind="windows"]').click();
+  assert(await driveRow.isHidden(), "Itda sharing offers the RDP drive");
   assert((await page.locator("#kind-hint").innerText()).includes("모니터마다"), "Itda sharing hint lacks the monitors note");
   await page.evaluate(() => closeModal());
   await page.evaluate((h) => { itda.recv({ type: "hosts", hosts: [...S.hosts, h] }); go("all"); }, { id: "office", name: "Office", host: "office.local", user: "a", kind: "rdp", os: "windows", group: "", groups: [], opts: {}, hp: { on: false, port: 0 }, ssh: { on: false, user: "", port: 0 } });

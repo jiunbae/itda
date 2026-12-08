@@ -48,6 +48,8 @@ mod img;
 mod log;
 mod mdns;
 mod rdp;
+#[cfg(target_os = "macos")]
+mod rdp_drive;
 mod rfb;
 mod store;
 mod tailscale;

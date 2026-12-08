@@ -80,6 +80,8 @@ const FRAME: Duration = Duration::from_millis(16);
 /// `sound`: take the host's sound (the viewer has sound on). Without it the host is asked to
 /// play none, so no sound crosses the RDP link at all; RDP can't start it mid-session, so a
 /// viewer that turns sound on reconnects.
+/// `drive`: a folder of this machine the PC gets as a drive (macOS; see rdp_drive.rs).
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     host: &str,
     user: &str,
@@ -87,16 +89,18 @@ pub fn open(
     size: Option<(u32, u32)>,
     clipboard: bool,
     sound: bool,
+    drive: Option<std::path::PathBuf>,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
-    crate::log!("rdp open {host} {size:?}{}", if sound { " with sound" } else { "" });
-    let r = connect(host, user, pass, size, clipboard, sound, verify);
+    crate::log!("rdp open {host} {size:?}{}{}", if sound { " with sound" } else { "" }, if drive.is_some() { " with a drive" } else { "" });
+    let r = connect(host, user, pass, size, clipboard, sound, drive, verify);
     if let Err(e) = &r {
         crate::log!("rdp failed: {e} [{}]", rfb::classify(e));
     }
     r
 }
 
+#[allow(clippy::too_many_arguments)]
 fn connect(
     host: &str,
     user: &str,
@@ -104,6 +108,7 @@ fn connect(
     size: Option<(u32, u32)>,
     clipboard: bool,
     sound: bool,
+    drive: Option<std::path::PathBuf>,
     verify: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<Raw> {
     let (name, port) = split_endpoint(host);
@@ -182,13 +187,29 @@ fn connect(
     // Display Control: lets the desktop follow the viewer's size.
     let dvc = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     let mut connector = ClientConnector::new(config, local).with_static_channel(dvc);
-    // Sound: RDPSND, and RDPDR with no devices (Windows sends sound over RDPSND only to a
-    // client that has RDPDR too).
+    // Devices (RDPDR): the shared folder as a drive, and for sound (Windows sends sound over
+    // RDPSND only to a client that has RDPDR too) none.
     let sound_events = SoundEvents::default();
-    if sound {
-        connector = connector
-            .with_static_channel(Rdpdr::new(Box::new(NoopRdpdrBackend), client_name))
-            .with_static_channel(Rdpsnd::new(Box::new(SoundBackend { formats: [host_pcm()], events: sound_events.clone() })));
+    #[cfg(target_os = "macos")]
+    let drive_backend = drive.map(crate::rdp_drive::Confined::new);
+    #[cfg(not(target_os = "macos"))]
+    let drive_backend: Option<NoopRdpdrBackend> = drive.and(None);
+    let has_drive = drive_backend.is_some();
+    if sound || has_drive {
+        let backend: Box<dyn ironrdp_rdpdr::RdpdrBackend> = match drive_backend {
+            Some(b) => Box::new(b),
+            None => Box::new(NoopRdpdrBackend),
+        };
+        let mut rdpdr = Rdpdr::new(backend, client_name);
+        if has_drive {
+            rdpdr = rdpdr.with_drives(Some(vec![(1, DRIVE_NAME.into())]));
+        }
+        connector = connector.with_static_channel(rdpdr);
+    }
+    // (Windows starts device redirection only for a client that has RDPSND too, even one
+    // that asked for no sound.)
+    if sound || has_drive {
+        connector = connector.with_static_channel(Rdpsnd::new(Box::new(SoundBackend { formats: [host_pcm()], events: sound.then(|| sound_events.clone()) })));
     }
     let clip_events = clipboard.then(ClipEvents::default);
     if let Some(events) = &clip_events {
@@ -229,7 +250,7 @@ fn connect(
     framed.get_inner_mut().0.sock.set_read_timeout(Some(POLL))?;
     let host = host.to_string();
     std::thread::spawn(move || {
-        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events, sound_events)).and_then(Bridge::run);
+        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events, sound.then_some(sound_events))).and_then(Bridge::run);
         let _ = theirs.shutdown(Shutdown::Both);
         let _ = sock.shutdown(Shutdown::Both);
         match r {
@@ -474,14 +495,18 @@ struct Bridge {
     clip_guard: ChanGuard,
     /// The host's sound (None after it failed), and the channels it uses.
     sound: Option<Sound>,
-    sound_channels: Vec<(u16, ChanGuard)>,
+    /// The device channels (sound's RDPSND, RDPDR for sound and the drive), each with its
+    /// guard and limit, and whether they still work (a failure turns them off together).
+    sound_channels: Vec<(u16, ChanGuard, u64)>,
+    devices_on: bool,
     /// The share's I/O channel: the only one the deactivation-reactivation sequence reads.
     io_channel: u16,
 }
 
 
 impl Bridge {
-    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>, sound: SoundEvents) -> io::Result<Bridge> {
+    /// `sound`: the host's sound, when it was asked for (RDPSND may be there for the drive only).
+    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>, sound: Option<SoundEvents>) -> io::Result<Bridge> {
         let (tx, rx) = channel();
         let reader = BufReader::new(client.try_clone()?);
         std::thread::spawn(move || {
@@ -489,9 +514,12 @@ impl Bridge {
         });
         let image = DecodedImage::new(RdpPixelFormat::BgrX32, r.desktop_size.width, r.desktop_size.height);
         let clip_channel = r.static_channels.get_channel_id_by_type::<CliprdrClient>();
-        let sound_channels: Vec<(u16, ChanGuard)> = [r.static_channels.get_channel_id_by_type::<Rdpsnd>(), r.static_channels.get_channel_id_by_type::<Rdpdr>()].into_iter().flatten().map(|c| (c, ChanGuard::default())).collect();
+        let sound_channels: Vec<(u16, ChanGuard, u64)> = [(r.static_channels.get_channel_id_by_type::<Rdpsnd>(), SOUND_PDU_MAX), (r.static_channels.get_channel_id_by_type::<Rdpdr>(), RDPDR_PDU_MAX)]
+            .into_iter()
+            .filter_map(|(c, max)| Some((c?, ChanGuard::default(), max)))
+            .collect();
         // No sound channel joined (the host has none): no sound to confirm to the viewer.
-        let sound = r.static_channels.get_channel_id_by_type::<Rdpsnd>().is_some().then(|| Sound::new(sound));
+        let sound = sound.filter(|_| r.static_channels.get_channel_id_by_type::<Rdpsnd>().is_some()).map(Sound::new);
         let io_channel = r.io_channel_id;
         let stage = ActiveStageBuilder {
             static_channels: r.static_channels,
@@ -533,6 +561,7 @@ impl Bridge {
             clip_guard: ChanGuard::default(),
             sound,
             sound_channels,
+            devices_on: true,
             io_channel,
         })
     }
@@ -581,8 +610,8 @@ impl Bridge {
 
     /// One PDU from the host; false = the host ended the session.
     fn host_pdu(&mut self, action: ironrdp_pdu::Action, payload: &[u8]) -> io::Result<bool> {
-        // Sound's channels: their failures only turn sound off.
-        let chunk = sound_chunk(&mut self.sound_channels, self.sound.is_some(), action, payload);
+        // The device channels: their failures only turn sound and the drive off.
+        let chunk = sound_chunk(&mut self.sound_channels, self.devices_on, action, payload);
         let sound_pdu = chunk != ClipChunk::Other;
         let chunk = match sound_pdu {
             true => chunk,
@@ -598,7 +627,8 @@ impl Bridge {
             }
             Processed::Skipped => {}
             Processed::ChannelFailed(e) if sound_pdu => {
-                crate::log!("rdp sound: {e}; sound off for this session");
+                crate::log!("rdp devices: {e}; sound and drive off for this session");
+                self.devices_on = false;
                 self.sound_off()?;
             }
             Processed::ChannelFailed(e) => {
@@ -937,7 +967,8 @@ type SoundEvents = Arc<Mutex<Vec<SoundEvent>>>;
 #[derive(Debug)]
 struct SoundBackend {
     formats: [AudioFormat; 1],
-    events: SoundEvents,
+    /// None: RDPSND only for the drive's sake (sound wasn't asked for); anything is dropped.
+    events: Option<SoundEvents>,
 }
 
 impl RdpsndClientHandler for SoundBackend {
@@ -945,12 +976,16 @@ impl RdpsndClientHandler for SoundBackend {
         &self.formats
     }
     fn wave(&mut self, _format_no: usize, _ts: u32, data: std::borrow::Cow<'_, [u8]>) {
-        self.events.lock().unwrap().push(SoundEvent::Wave(data.into_owned()));
+        if let Some(events) = &self.events {
+            events.lock().unwrap().push(SoundEvent::Wave(data.into_owned()));
+        }
     }
     fn set_volume(&mut self, _: VolumePdu) {}
     fn set_pitch(&mut self, _: PitchPdu) {}
     fn close(&mut self) {
-        self.events.lock().unwrap().push(SoundEvent::Close);
+        if let Some(events) = &self.events {
+            events.lock().unwrap().push(SoundEvent::Close);
+        }
     }
 }
 
@@ -1136,6 +1171,11 @@ const CHANNEL_FLAG_LAST: u32 = 2;
 /// The largest sound channel message taken in (RDPSND waves and format lists, RDPDR's
 /// device messages are a few KB).
 const SOUND_PDU_MAX: u64 = 1 << 20;
+/// The largest RDPDR message taken in: the drive's writes (Windows writes a file in pieces
+/// far smaller), and its other requests.
+const RDPDR_PDU_MAX: u64 = 16 << 20;
+/// The name the PC shows the shared folder under.
+const DRIVE_NAME: &str = "Itda";
 
 /// Sort a host PDU before the session sees it. A clipboard message comes in chunks; the
 /// first one gives its whole length, so one too big is skipped from that chunk to its last.
@@ -1154,16 +1194,16 @@ fn clip_chunk(channel: Option<u16>, on: bool, guard: &mut ChanGuard, action: iro
 
 /// The same for the sound channels (`guards`: theirs, by channel id); Other when the PDU
 /// isn't on one.
-fn sound_chunk(guards: &mut [(u16, ChanGuard)], on: bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
+fn sound_chunk(guards: &mut [(u16, ChanGuard, u64)], on: bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
     if guards.is_empty() || action != ironrdp_pdu::Action::X224 {
         return ClipChunk::Other;
     }
     let Ok(data) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else { return ClipChunk::Other };
-    let Some((_, guard)) = guards.iter_mut().find(|(c, _)| *c == data.channel_id) else { return ClipChunk::Other };
+    let Some((_, guard, max)) = guards.iter_mut().find(|(c, _, _)| *c == data.channel_id) else { return ClipChunk::Other };
     if !on {
         return ClipChunk::Skip;
     }
-    guard.sort(SOUND_PDU_MAX, &data.user_data, "sound")
+    guard.sort(*max, &data.user_data, "device")
 }
 
 #[derive(Debug)]
@@ -1602,7 +1642,7 @@ mod tests {
             let _ = c.read_to_end(&mut next);
             (offered, next)
         });
-        let e = open(&format!("127.0.0.1:{port}"), "me", "secret", None, true, false, |_| panic!("TLS-only negotiation reached key verification")).err().expect("a TLS-only server must be refused");
+        let e = open(&format!("127.0.0.1:{port}"), "me", "secret", None, true, false, None, |_| panic!("TLS-only negotiation reached key verification")).err().expect("a TLS-only server must be refused");
         assert!(e.to_string().contains("NLA"), "{e}");
         let (offered, next) = server.join().unwrap();
         assert_eq!(offered & 1, 0, "plain TLS offered: {offered:#x}");
@@ -1674,21 +1714,21 @@ mod tests {
         let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
         crate::log::init("rdptest");
 
-        let e = open(host, user, "wrong-password", None, true, false, |_| Ok(())).err().expect("bad password must fail");
+        let e = open(host, user, "wrong-password", None, true, false, None, |_| Ok(())).err().expect("bad password must fail");
         assert_eq!(rfb::classify(&e), "auth", "{e}");
         // Another server key than the one expected: refused before the login.
-        let e = open(host, user, pass, None, true, false, |_| Err(rfb::denied(tr!("rdp.keyChanged"))))
+        let e = open(host, user, pass, None, true, false, None, |_| Err(rfb::denied(tr!("rdp.keyChanged"))))
             .err().expect("a different server key must fail");
         assert!(e.to_string().contains("서버 키"), "{e}");
 
         let mut key = String::new();
-        let raw = open(host, user, pass, None, true, false, |fingerprint| {
+        let raw = open(host, user, pass, None, true, false, None, |fingerprint| {
             key = fingerprint.into();
             Ok(())
         }).expect("open");
         assert_eq!(key.len(), 64);
         drop(raw);
-        let raw = open(host, user, pass, None, true, false, |fingerprint| {
+        let raw = open(host, user, pass, None, true, false, None, |fingerprint| {
             assert_eq!(fingerprint, key);
             Ok(())
         }).expect("open with its own key");
@@ -1771,7 +1811,7 @@ mod tests {
         crate::log::init("rdptest");
 
         // (Windows starts at the size asked for here; the IronRDP test server keeps its own.)
-        let raw = open(host, user, pass, Some((1001, 701)), true, false, |_| Ok(())).expect("open");
+        let raw = open(host, user, pass, Some((1001, 701)), true, false, None, |_| Ok(())).expect("open");
         let (w0, h0) = (raw.width as usize, raw.height as usize);
         let (mut r, mut w) = (raw.reader, raw.writer);
         let mut m = vec![2, 0, 0, 3];
@@ -2029,7 +2069,7 @@ mod tests {
         assert!(matches!(out, Processed::ChannelFailed(_)), "{out:?}");
         // Sound's channels are sorted the same way, by their own ids.
         use ironrdp_svc::{server_encode_svc_messages, SvcMessage};
-        let mut guards = vec![(1005u16, ChanGuard::default()), (1006, ChanGuard::default())];
+        let mut guards = vec![(1005u16, ChanGuard::default(), SOUND_PDU_MAX), (1006, ChanGuard::default(), RDPDR_PDU_MAX)];
         let wave = server_encode_svc_messages(vec![SvcMessage::from(vec![1u8; 40])], 1005, 1007).unwrap();
         assert_eq!(sound_chunk(&mut guards, true, ironrdp_pdu::Action::X224, &wave), ClipChunk::Clip);
         assert_eq!(sound_chunk(&mut guards, false, ironrdp_pdu::Action::X224, &wave), ClipChunk::Skip);
@@ -2126,7 +2166,7 @@ mod tests {
             pass
         };
         crate::log::init("rdptest");
-        let raw = open(host, user, pass, Some((800, 600)), false, false, |key| match std::env::var("ITDA_RDP_KEY") {
+        let raw = open(host, user, pass, Some((800, 600)), false, false, None, |key| match std::env::var("ITDA_RDP_KEY") {
             Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
             _ => Ok(()),
         })
@@ -2172,6 +2212,70 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
     }
 
+    /// This Mac's folder as a drive on a real Windows host: `ITDA_RDP_TEST="host:port|user|-"`
+    /// (the password on stdin; ITDA_RDP_KEY its key), and on that PC, in the session this user
+    /// gets, scripts/fixtures/rdp-drive.ps1. The PC reads a text and a 3 MiB file from the
+    /// drive, answers the text, copies the file back and writes the hash it read.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn bridge_drive() {
+        use sha2::{Digest, Sha256};
+        let cfg = std::env::var("ITDA_RDP_TEST").expect("ITDA_RDP_TEST");
+        let mut it = cfg.split('|');
+        let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let mut stdin_pass = String::new();
+        let pass = if pass == "-" {
+            io::stdin().read_line(&mut stdin_pass).unwrap();
+            stdin_pass.trim_end_matches(['\r', '\n'])
+        } else {
+            pass
+        };
+        crate::log::init("rdptest");
+        let dir = std::env::temp_dir().join(format!("itda-drive-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let nonce = format!("{:x}", Instant::now().elapsed().as_nanos() ^ std::process::id() as u128);
+        std::fs::write(dir.join("to-pc.txt"), format!("ITDA-TO-PC {nonce} 한글")).unwrap();
+        let big: Vec<u8> = (0..3u32 << 20).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        std::fs::write(dir.join("big.bin"), &big).unwrap();
+        let raw = open(host, user, pass, Some((800, 600)), false, false, Some(dir.clone()), |key| match std::env::var("ITDA_RDP_KEY") {
+            Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
+            _ => Ok(()),
+        })
+        .expect("open");
+        let (mut r, mut w) = (raw.reader, raw.writer);
+        r.get_ref().0.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        w.write_all(&[2, 0, 0, 1, 0, 0, 0, 0]).unwrap();
+        println!("connected with the drive at {}", dir.display());
+        let deadline = Instant::now() + Duration::from_secs(150);
+        while !dir.join("hash.txt").exists() {
+            assert!(Instant::now() < deadline, "the PC didn't answer through the drive");
+            w.write_all(&[3, 0, 0, 0, 0, 0, 3, 32, 2, 88]).unwrap();
+            assert_eq!(rfb::rd_u8(&mut r).unwrap(), 0);
+            rfb::rd_u8(&mut r).unwrap();
+            for _ in 0..rfb::rd_u16(&mut r).unwrap() {
+                let (_, _, rw, rh) = (rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap() as usize, rfb::rd_u16(&mut r).unwrap() as usize);
+                assert_eq!(rfb::rd_u32(&mut r).unwrap(), 0);
+                rfb::rd_vec(&mut r, rw * rh * 4).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let answer = std::fs::read_to_string(dir.join("from-pc.txt")).unwrap();
+        assert_eq!(answer, format!("PC-TO-ITDA {nonce} 한글"));
+        let hash: String = Sha256::digest(&big).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(std::fs::read_to_string(dir.join("hash.txt")).unwrap(), hash, "what the PC read");
+        assert!(std::fs::read(dir.join("back.bin")).unwrap() == big, "what the PC wrote back");
+        assert!(!dir.join("made").exists(), "a folder the PC deleted");
+        assert_eq!(std::fs::read_to_string(dir.join("kept").join("k.txt")).unwrap(), "kept");
+        println!("text both ways; 3 MiB read by the PC (hash {}) and written back; folders made and deleted", &hash[..12]);
+        w.shutdown(Shutdown::Both).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The host's sound with a real Windows host: `ITDA_RDP_TEST="host:port|user|-"` (the
     /// password on stdin; ITDA_RDP_KEY its key), and on that PC, in the session this user
     /// gets, a 440 Hz tone playing (scripts/fixtures/rdp-tone.ps1). Asks for 48 kHz stereo S16
@@ -2191,7 +2295,7 @@ mod tests {
             pass
         };
         crate::log::init("rdptest");
-        let raw = open(host, user, pass, Some((800, 600)), false, true, |key| match std::env::var("ITDA_RDP_KEY") {
+        let raw = open(host, user, pass, Some((800, 600)), false, true, None, |key| match std::env::var("ITDA_RDP_KEY") {
             Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
             _ => Ok(()),
         })
@@ -2321,7 +2425,7 @@ mod tests {
         crate::log::init("rdptest");
         // ITDA_RDP_KEY: the host's key fingerprint, read on the PC; refused before the login
         // (the password) if the server shows another key.
-        let raw = open(host, user, pass, Some((1280, 800)), true, false, |key| match std::env::var("ITDA_RDP_KEY") {
+        let raw = open(host, user, pass, Some((1280, 800)), true, false, None, |key| match std::env::var("ITDA_RDP_KEY") {
             Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
             _ => Ok(()),
         })

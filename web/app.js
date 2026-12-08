@@ -1578,6 +1578,7 @@ ${quick ? sshBox : ''}
       <div class="field"><label>${T('editor.lan')}</label><input class="input" id="f-lan" value="${esc(h.lan || '')}" placeholder="${T('editor.lan.ph')}">
         <span class="hint">${T('editor.lan.hint')}</span></div>
       ${optRow('clipboard', T('settings.clipboard'), T('editor.opt.clipboard.desc'), o.clipboard)}
+      ${MAC ? `<div class="rdp-drive" ${K0 === 'rdp' ? '' : 'hidden'}>${optRow('drive', T('editor.opt.drive'), T('editor.opt.drive.desc'), o.drive)}</div>` : ''}
       ${optRow('reconnect', T('settings.reconnect'), T('editor.opt.reconnect.desc'), o.reconnect)}
     </div>`;
   const foot = quick
@@ -1756,6 +1757,8 @@ ${quick ? sshBox : ''}
     m.querySelector('#f-host').placeholder = d.hostPh;
     const hpb = m.querySelector('.hp-box');
     if (hpb) hpb.hidden = d.kind === 'rdp' || d.os !== 'mac';
+    const rdpDrive = m.querySelector('.rdp-drive');
+    if (rdpDrive) rdpDrive.hidden = d.kind !== 'rdp';
     screenParts(d);
   }));
   m.querySelector('.kind-seg')?.addEventListener('keydown', (e) => {
