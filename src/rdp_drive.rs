@@ -1,15 +1,18 @@
 //! A folder of this Mac as a drive on the Remote Desktop PC (RDPDR drive redirection), for
 //! the RDP bridge. IronRDP's native backend serves the files; it joins whatever path the PC
-//! sends to the folder, so every path is checked here first: no `.`/`..` components, no
-//! alternate data streams, and nothing that resolves (through a symlink) outside the folder.
-//! The PC's reads are capped, so it can't make this side allocate what it likes.
+//! sends to the folder, so every path is checked here first: rooted (`\…`), no `.`/`..`
+//! components, no alternate data streams, a directory query's pattern only `*`, and nothing
+//! that resolves (through a symlink) outside the folder. The PC's reads and open handles are
+//! capped, so it can't make this side allocate (or open) what it likes. Deleting follows the
+//! PC's "delete pending" flag (and removes empty folders), and "supersede" replaces a file.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ironrdp_core::impl_as_any;
 use ironrdp_pdu::PduResult;
 use ironrdp_rdpdr::pdu::efs::{
-    ClientDriveQueryDirectoryResponse, ClientDriveSetInformationResponse, DeviceControlRequest, DeviceCreateResponse, DeviceIoResponse, FileInformationClass, Information, NtStatus,
+    ClientDriveQueryDirectoryResponse, ClientDriveSetInformationResponse, CreateDisposition, DeviceControlRequest, DeviceCreateResponse, DeviceIoResponse, FileInformationClass, Information, NtStatus,
     ServerDeviceAnnounceResponse, ServerDriveIoRequest,
 };
 use ironrdp_rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
@@ -21,6 +24,8 @@ use ironrdp_svc::SvcMessage;
 
 /// The most one read may ask for (Windows asks for far less; past this a read returns less).
 const READ_MAX: u32 = 8 << 20;
+/// The most files and folders the PC may hold open at once (Explorer holds a handful).
+const OPEN_MAX: usize = 128;
 
 /// The folder shared: `~/Itda`, made if missing.
 pub fn folder() -> std::io::Result<PathBuf> {
@@ -34,22 +39,38 @@ pub fn folder() -> std::io::Result<PathBuf> {
 pub struct Confined {
     inner: NixRdpdrBackend,
     base: PathBuf,
+    /// What the PC holds open, by file id (as the backend numbered them).
+    open: HashMap<u32, PathBuf>,
 }
 impl_as_any!(Confined);
 
 impl Confined {
     /// `base`: the shared folder, canonical.
     pub fn new(base: PathBuf) -> Confined {
-        Confined { inner: NixRdpdrBackend::new(base.to_string_lossy().into_owned()), base }
+        // (The backend appends the PC's path to this string: ending it with '/' keeps even a
+        // path the checks missed inside.)
+        let root = format!("{}/", base.to_string_lossy().trim_end_matches('/'));
+        Confined { inner: NixRdpdrBackend::new(root), base, open: HashMap::new() }
     }
+}
+
+/// A create's answer: (status, file id) from its encoded DR_CREATE_RSP.
+fn create_result(msgs: &[SvcMessage]) -> Option<(u32, u32)> {
+    let b = msgs.first()?.encode_unframed_pdu().ok()?;
+    let word = |at: usize| b.get(at..at + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    Some((word(12)?, word(16)?))
 }
 
 /// Whether the PC's `path` ("\dir\file", or a directory query "\dir\*") stays in `base`.
 pub fn inside(base: &Path, path: &str) -> bool {
+    // Rooted, as Windows sends them (the backend joins it to the folder as is).
+    if !(path.is_empty() || path.starts_with('\\')) {
+        return false;
+    }
     let rel = path.replace('\\', "/");
     let mut parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
-    // A directory query's pattern: only its folder is opened.
-    if parts.last().is_some_and(|p| p.contains(['*', '?'])) {
+    // A directory query's pattern: only "*" (the backend lists the folder before it).
+    if parts.last() == Some(&"*") {
         parts.pop();
     }
     if parts.iter().any(|p| *p == "." || *p == ".." || p.contains([':', '\0', '*', '?'])) {
@@ -71,14 +92,19 @@ pub fn inside(base: &Path, path: &str) -> bool {
     }
 }
 
-fn denied(req: &ServerDriveIoRequest) -> Option<RdpdrPdu> {
-    let no = |io| DeviceIoResponse::new(io, NtStatus::ACCESS_DENIED);
-    match req {
-        ServerDriveIoRequest::ServerCreateDriveRequest(r) => Some(RdpdrPdu::DeviceCreateResponse(DeviceCreateResponse { device_io_reply: no(r.device_io_request.clone()), file_id: 0, information: Information::empty() })),
-        ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => Some(RdpdrPdu::ClientDriveQueryDirectoryResponse(ClientDriveQueryDirectoryResponse { device_io_reply: no(r.device_io_request.clone()), buffer: None })),
-        ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => ClientDriveSetInformationResponse::new(r, NtStatus::ACCESS_DENIED).ok().map(RdpdrPdu::ClientDriveSetInformationResponse),
-        _ => None,
-    }
+/// The answer to `req` with `status` (for the requests this side answers itself).
+fn answer(req: &ServerDriveIoRequest, status: NtStatus) -> PduResult<Vec<SvcMessage>> {
+    let io = |r: &ironrdp_rdpdr::pdu::efs::DeviceIoRequest| DeviceIoResponse::new(r.clone(), status);
+    let pdu = match req {
+        ServerDriveIoRequest::ServerCreateDriveRequest(r) => RdpdrPdu::DeviceCreateResponse(DeviceCreateResponse { device_io_reply: io(&r.device_io_request), file_id: 0, information: Information::empty() }),
+        ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => RdpdrPdu::ClientDriveQueryDirectoryResponse(ClientDriveQueryDirectoryResponse { device_io_reply: io(&r.device_io_request), buffer: None }),
+        ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => {
+            RdpdrPdu::ClientDriveSetInformationResponse(ClientDriveSetInformationResponse::new(r, status).map_err(|e| ironrdp_pdu::encode_err!(e))?)
+        }
+        // (Only the three above are answered here.)
+        _ => return Err(ironrdp_pdu::pdu_other_err!("rdp drive", "no answer for this request")),
+    };
+    Ok(vec![SvcMessage::from(pdu)])
 }
 
 impl RdpdrBackend for Confined {
@@ -107,12 +133,42 @@ impl RdpdrBackend for Confined {
         };
         if let Some(path) = path.filter(|p| !inside(&self.base, p)) {
             crate::log!("rdp drive: refused a path outside the shared folder: {path:?}");
-            if let Some(pdu) = denied(&req) {
-                return Ok(vec![SvcMessage::from(pdu)]);
-            }
+            return answer(&req, NtStatus::ACCESS_DENIED);
         }
-        if let ServerDriveIoRequest::DeviceReadRequest(r) = &mut req {
-            r.length = r.length.min(READ_MAX);
+        match &mut req {
+            ServerDriveIoRequest::ServerCreateDriveRequest(r) => {
+                if self.open.len() >= OPEN_MAX {
+                    crate::log!("rdp drive: refused an open past {OPEN_MAX} at once");
+                    return answer(&req, NtStatus::ACCESS_DENIED);
+                }
+                // Supersede is replace-or-create (the backend would append).
+                if r.create_disposition == CreateDisposition::FILE_SUPERSEDE {
+                    r.create_disposition = CreateDisposition::FILE_OVERWRITE_IF;
+                }
+                let path = self.base.join(r.path.trim_start_matches('\\').replace('\\', "/"));
+                let out = self.inner.handle_drive_io_request(req)?;
+                if let Some((0, id)) = create_result(&out) {
+                    self.open.insert(id, path);
+                }
+                return Ok(out);
+            }
+            ServerDriveIoRequest::DeviceCloseRequest(r) => {
+                self.open.remove(&r.device_io_request.file_id);
+            }
+            ServerDriveIoRequest::DeviceReadRequest(r) => r.length = r.length.min(READ_MAX),
+            ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => {
+                if let FileInformationClass::Disposition(d) = &r.set_buffer {
+                    // Not pending (the PC took a delete back): nothing to do. A folder: removed
+                    // if empty (the backend only removes files).
+                    let dir = self.open.get(&r.device_io_request.file_id).filter(|p| p.is_dir()).cloned();
+                    match (d.delete_pending, dir) {
+                        (0, _) => return answer(&req, NtStatus::SUCCESS),
+                        (_, Some(dir)) => return answer(&req, if std::fs::remove_dir(dir).is_ok() { NtStatus::SUCCESS } else { NtStatus::UNSUCCESSFUL }),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
         self.inner.handle_drive_io_request(req)
     }
@@ -136,9 +192,73 @@ mod tests {
         for ok in ["", "\\", "\\sub", "\\sub\\a.txt", "\\sub\\*", "\\new.txt", "\\sub\\new\\deeper.txt", "\\in\\a.txt", "\\*"] {
             assert!(inside(&base, ok), "{ok:?} is inside");
         }
-        for bad in ["\\..\\secret.txt", "\\sub\\..\\..\\secret.txt", "\\.", "\\out\\secret.txt", "\\out", "\\out\\*", "\\sub\\a.txt:Zone.Identifier", "\\a\0b", "\\sub\\..\\*", "\\x*\\y"] {
+        for bad in ["-evil\\x", ".command", "sub\\a.txt", "\\sub*", "\\in*", "\\*.txt", "\\..\\secret.txt", "\\sub\\..\\..\\secret.txt", "\\.", "\\out\\secret.txt", "\\out", "\\out\\*", "\\sub\\a.txt:Zone.Identifier", "\\a\0b", "\\sub\\..\\*", "\\x*\\y"] {
             assert!(!inside(&base, bad), "{bad:?} is outside");
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn handles_deletes_and_supersede() {
+        use ironrdp_rdpdr::pdu::efs::*;
+        let root = std::env::temp_dir().join(format!("itda-drive-h-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("f.txt"), b"old contents").unwrap();
+        let base = root.canonicalize().unwrap();
+        let mut d = Confined::new(base.clone());
+        let io = |major, file_id| DeviceIoRequest { device_id: 1, file_id, completion_id: 7, major_function: major, minor_function: MinorFunction::from(0) };
+        let create = |path: &str, disposition, options| {
+            ServerDriveIoRequest::ServerCreateDriveRequest(DeviceCreateRequest {
+                device_io_request: io(MajorFunction::Create, 0),
+                desired_access: DesiredAccess::empty(),
+                allocation_size: 0,
+                file_attributes: FileAttributes::empty(),
+                shared_access: SharedAccess::empty(),
+                create_disposition: disposition,
+                create_options: options,
+                path: path.into(),
+            })
+        };
+        let status = |out: &[SvcMessage]| create_result(out).unwrap().0;
+        // Opens are counted until closed, and capped.
+        let mut ids = Vec::new();
+        for _ in 0..OPEN_MAX {
+            let out = d.handle_drive_io_request(create("\\f.txt", CreateDisposition::FILE_OPEN, CreateOptions::empty())).unwrap();
+            let (st, id) = create_result(&out).unwrap();
+            assert_eq!(st, 0);
+            ids.push(id);
+        }
+        let out = d.handle_drive_io_request(create("\\f.txt", CreateDisposition::FILE_OPEN, CreateOptions::empty())).unwrap();
+        assert_eq!(status(&out), 0xC000_0022, "past the cap");
+        // A failed open isn't counted.
+        assert_eq!(d.open.len(), OPEN_MAX);
+        d.handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(DeviceCloseRequest { device_io_request: io(MajorFunction::Close, ids[0]) })).unwrap();
+        let out = d.handle_drive_io_request(create("\\missing.txt", CreateDisposition::FILE_OPEN, CreateOptions::empty())).unwrap();
+        assert_ne!(status(&out), 0);
+        assert_eq!(d.open.len(), OPEN_MAX - 1, "a failed open isn't held");
+        for id in &ids[1..] {
+            d.handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(DeviceCloseRequest { device_io_request: io(MajorFunction::Close, *id) })).unwrap();
+        }
+        assert!(d.open.is_empty());
+        // Supersede replaces what was there.
+        let out = d.handle_drive_io_request(create("\\f.txt", CreateDisposition::FILE_SUPERSEDE, CreateOptions::empty())).unwrap();
+        assert_eq!(status(&out), 0);
+        assert_eq!(std::fs::read(base.join("f.txt")).unwrap(), b"", "superseded, not appended to");
+        // Delete taken back: the file stays; a folder is removed when deleted.
+        let (_, f) = create_result(&d.handle_drive_io_request(create("\\f.txt", CreateDisposition::FILE_OPEN, CreateOptions::empty())).unwrap()).unwrap();
+        let set = |file_id, pending| ServerDriveIoRequest::ServerDriveSetInformationRequest(ServerDriveSetInformationRequest { device_io_request: io(MajorFunction::SetInformation, file_id), set_buffer: FileInformationClass::Disposition(FileDispositionInformation { delete_pending: pending }) });
+        d.handle_drive_io_request(set(f, 0)).unwrap();
+        assert!(base.join("f.txt").exists(), "a delete taken back keeps the file");
+        d.handle_drive_io_request(set(f, 1)).unwrap();
+        assert!(!base.join("f.txt").exists());
+        let (_, dir) = create_result(&d.handle_drive_io_request(create("\\dir", CreateDisposition::FILE_OPEN, CreateOptions::FILE_DIRECTORY_FILE)).unwrap()).unwrap();
+        d.handle_drive_io_request(set(dir, 1)).unwrap();
+        assert!(!base.join("dir").exists(), "an empty folder is deleted");
+        // A path outside: refused before the backend sees it.
+        let out = d.handle_drive_io_request(create("-evil\\x", CreateDisposition::FILE_OPEN_IF, CreateOptions::empty())).unwrap();
+        assert_eq!(status(&out), 0xC000_0022);
+        assert!(!root.with_file_name(format!("{}-evil", root.file_name().unwrap().to_string_lossy())).exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

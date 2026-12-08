@@ -2268,7 +2268,9 @@ mod tests {
         let hash: String = Sha256::digest(&big).iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(std::fs::read_to_string(dir.join("hash.txt")).unwrap(), hash, "what the PC read");
         assert!(std::fs::read(dir.join("back.bin")).unwrap() == big, "what the PC wrote back");
-        println!("text both ways; 3 MiB read by the PC (hash {}) and written back", &hash[..12]);
+        assert!(!dir.join("made").exists(), "a folder the PC deleted");
+        assert_eq!(std::fs::read_to_string(dir.join("kept").join("k.txt")).unwrap(), "kept");
+        println!("text both ways; 3 MiB read by the PC (hash {}) and written back; folders made and deleted", &hash[..12]);
         w.shutdown(Shutdown::Both).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         std::fs::remove_dir_all(&dir).unwrap();

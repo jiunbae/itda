@@ -1002,7 +1002,8 @@ fn edit(c: &mut TcpStream, req: &Req) -> io::Result<()> {
             let Ok(opts) = serde_json::from_value::<store::HostOpts>(v["opts"].clone()) else {
                 return json_resp(c, "400 Bad Request", api_error("srv.badViewOpts", tr!("gw.badViewOpts")));
             };
-            h.opts = opts;
+            // (Sharing this Mac's folder is this Mac's choice, never a browser's.)
+            h.opts = store::HostOpts { drive: h.opts.drive, ..opts };
             json!({"cmd":"save_host","host":h})
         }
         Some("save_host") => {
