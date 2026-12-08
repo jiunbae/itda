@@ -26,12 +26,13 @@ const pw=await import(process.env.PLAYWRIGHT?pathToFileURL(process.env.PLAYWRIGH
 const host={id:'audio-fixture',label:'Sound',name:'Sound',kind:'vnc',os:'windows',opts:{clipboard:true}};
 const peers=[],sockets=new Set();
 // Set: the next connection's ServerInit waits for peer.release() (a login still going on).
-let holdNext=false;
+let holdNext=false,modeDrive=false;
 const server=http.createServer((req,res)=>{
  const url=new URL(req.url,'http://localhost');
  const json=v=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(v));};
  if(url.pathname==='/api/me')return json({local:true});
  if(url.pathname==='/api/hosts')return json([host]);
+ if(url.pathname.startsWith('/api/mode/'))return json(modeDrive?{drive:true}:null);
  const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
  if(!['index.html','viewer.js','viewer.css','monitors.js','interaction.js','novnc.min.js','manifest.webmanifest'].includes(name)&&!/^(i18n\.js|locales\/[\w.-]+\.js)$/.test(name)){res.writeHead(404);return res.end();}
  res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,/^(i18n\.js|locales\/[\w.-]+\.js)$/.test(name)?'web':'web/viewer',name)));
@@ -49,7 +50,7 @@ server.on('upgrade',(req,socket)=>{
  const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\nSec-WebSocket-Protocol: binary\r\n\r\n');
  const hold=holdNext;holdNext=false;
- const peer={hold,url:req.url,encodings:[],qemu:[],requests:0,confirmed:false,send:d=>socket.write(frame(d))};peers.push(peer);
+ const peer={hold,url:req.url,encodings:[],qemu:[],requests:0,confirmed:false,send:d=>socket.write(frame(d)),drop:()=>socket.destroy()};peers.push(peer);
  peer.send(Buffer.from('RFB 003.008\n'));
  let wire=Buffer.alloc(0),input=Buffer.alloc(0),phase=0;
  const consume=()=>{for(;;){
@@ -178,17 +179,27 @@ try{
  const macContext=await browser.newContext({locale:'ko-KR',viewport:{width:900,height:640}});
  await macContext.addInitScript(()=>{Object.defineProperty(navigator,'platform',{get:()=>'MacIntel'});window.ipc={postMessage:m=>(window.ipcEvents||=[]).push(JSON.parse(m))};});
  const macPage=await macContext.newPage();macPage.on('pageerror',e=>errors.push(e.message));
- for(const drive of [true,false]){
-  Object.assign(host,{kind:'rdp',opts:{clipboard:true,audio:false,drive}});
+ // The saved option alone isn't enough: only what the gateway says this attempt shared.
+ const driveToast=()=>macPage.locator('.toast:not([hidden]),#toast:not([hidden])').filter({hasText:'PC의 Itda 드라이브가 이 Mac의 Itda 폴더입니다'});
+ const button=macPage.locator('[data-t="drive-folder"]');
+ for(const shared of [true,false]){
+  Object.assign(host,{kind:'rdp',opts:{clipboard:true,audio:false,drive:true}});modeDrive=shared;
   const before=peers.length;
   await macPage.goto(`http://127.0.0.1:${port}/?open=audio-fixture`);
   await until('mac rdp connected',()=>peers.length>before&&peers.at(-1).requests>0,10000);
   await macPage.waitForSelector('[data-t="audio"]');
-  const button=macPage.locator('[data-t="drive-folder"]');
-  if(!drive){assert.equal(await button.count(),0,'no Itda folder without the drive');continue;}
-  await macPage.locator('.toast:not([hidden]),#toast:not([hidden])').filter({hasText:'PC의 Itda 드라이브가 이 Mac의 Itda 폴더입니다'}).first().waitFor();
+  if(!shared){await macPage.waitForTimeout(800);assert.equal(await button.count(),0,'no Itda folder when this connection did not share it');continue;}
+  await driveToast().first().waitFor();
   await button.click();
   await macPage.waitForFunction(()=>window.ipcEvents?.some(e=>e.ev==='open-drive-folder'));
+  // A reconnect of the same window keeps the button but doesn't repeat the notice.
+  await macPage.waitForFunction(()=>![...document.querySelectorAll('.toast,#toast')].some(t=>!t.hidden&&/Itda 폴더/.test(t.textContent)),null,{timeout:15000});
+  const again=peers.length;
+  peers.at(-1).drop();
+  await until('mac rdp reconnected',()=>peers.length>again&&peers.at(-1).requests>0,20000);
+  await button.waitFor();
+  await macPage.waitForTimeout(800);
+  assert.equal(await driveToast().count(),0,'the drive notice once a window');
  }
  await macContext.close();
  assert.deepEqual(errors,[]);

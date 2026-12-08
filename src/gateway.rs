@@ -1344,9 +1344,15 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
         }
         let sound = AUDIO.with(|a| a.get()).unwrap_or(host.opts.audio);
         let drive = rdp_drive(host.opts.drive);
-        return crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, sound, drive, |key| {
+        let shared = drive.is_some();
+        let raw = crate::rdp::open(&host.host, &login.user, &pass, size.filter(|_| host.opts.resize), host.opts.clipboard, sound, drive, |key| {
             verify_rdp_key(&host.id, key, if at_lan { RdpTrust::KnownOnly } else { rdp_trust })
-        });
+        })?;
+        // The viewer offers the folder only for a connection that really shares it.
+        if shared {
+            record_mode(&host.id, json!({"drive": true}));
+        }
+        return Ok(raw);
     }
     // Itda's high-performance sharing on this Mac: through SSH to its loopback port. If it
     // can't be reached (Itda not running there, SSH refused), fall back to the usual way.

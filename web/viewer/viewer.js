@@ -700,6 +700,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   S.host = h;
   if (!canShareClipboard()) clearPendingPaste();
   S.rdpFingerprint = '';
+  S.driveOn = false;
   S.audio = !!opt('audio', false);
   show('view');
   renderTools();
@@ -755,7 +756,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
       S.rdpSoundReopen = false;
       if (S.audio && !S.rdpSound) return open(h);
     }
-    if (driveShared()) toast(T('viewer.toast.driveReady'));
+    checkDrive(h, rfb, attempt);
     if (S.audioCheckOnConnect) {
       S.audioCheckOnConnect = false;
       if (S.audio) audioCheckSoon(rfb);
@@ -1439,7 +1440,26 @@ const toolName = (t) => (typeof TOOL_NAME[t] === 'function' ? T(TOOL_NAME[t]()) 
 
 // A Remote Desktop opened from Itda on this Mac with its Itda folder shared: the PC's Itda drive
 // is that folder (the bridge shares it only with this app's own viewer).
-const driveShared = () => APP && /Mac/.test(navigator.platform) && !IOS && S.host?.kind === 'rdp' && !!opt('drive', false);
+// The gateway says per attempt whether that connection shares it (the saved option may have
+// changed since this window opened, or the folder may be missing); the notice shows once a window.
+const driveCandidate = () => APP && /Mac/.test(navigator.platform) && !IOS && S.host?.kind === 'rdp';
+const driveShared = () => driveCandidate() && S.driveOn;
+async function checkDrive(h, rfb, attempt) {
+  if (!driveCandidate()) return;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(`/api/mode/${encodeURIComponent(h.id)}?attempt=${attempt}`, { signal: controller.signal });
+    const mode = response.ok ? await response.json() : null;
+    if (S.rfb !== rfb || !mode?.drive) return;
+    S.driveOn = true;
+    renderTools();
+    if (S.driveToldFor !== h.id) {
+      S.driveToldFor = h.id;
+      toast(T('viewer.toast.driveReady'));
+    }
+  } catch {} finally { clearTimeout(timeout); }
+}
 
 function renderTools() {
   const t = $('#tools');
