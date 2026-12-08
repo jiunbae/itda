@@ -404,6 +404,19 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
                 }});
                 return;
             }
+            // The viewer's "Itda folder" (a Remote Desktop with this Mac's Itda folder as its
+            // drive): that folder, in Finder. Only ever ~/Itda.
+            if v["ev"] == "open-drive-folder" {
+                match crate::rdp_drive::folder() {
+                    Ok(dir) => {
+                        if let Err(e) = Command::new("/usr/bin/open").arg(&dir).spawn().map(crate::tunnel::reap_detached) {
+                            crate::log!("open the Itda folder: {e}");
+                        }
+                    }
+                    Err(e) => crate::log!("the Itda folder: {e}"),
+                }
+                return;
+            }
             if v["ev"] == "fullscreen" {
                 TO_FULL.with(|f| f.borrow_mut().push(sid.clone()));
                 return wake();
