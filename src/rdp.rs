@@ -15,7 +15,9 @@
 //! other (UTF-8 with the viewer's Extended Clipboard, else Latin-1). Opened only when the
 //! connection allows clipboard sharing; View Only is the viewer's to enforce, as with VNC.
 //! A clipboard failure turns the clipboard off for the session, never ends it, and a host
-//! clipboard too big to pass on is skipped as it arrives (`clip_chunk`).
+//! clipboard too big to pass on is skipped as it arrives (`clip_chunk`). A host whose
+//! chunks run past what it may send in one message loses the channel (`ChanGuard`): the
+//! session assembles chunks until the last one, so nothing else bounds them.
 //!
 //! Sound: the host's sound (RDPSND, with the device channel RDPDR it needs, offering no
 //! devices) as PCM, given to a viewer that turned sound on through the QEMU Audio extension,
@@ -462,10 +464,10 @@ struct Bridge {
     clip: Option<Clip>,
     /// The clipboard channel's id, and whether the message arriving on it is being skipped.
     clip_channel: Option<u16>,
-    clip_skip: bool,
+    clip_guard: ChanGuard,
     /// The host's sound (None after it failed), and the channels it uses.
     sound: Option<Sound>,
-    sound_channels: Vec<u16>,
+    sound_channels: Vec<(u16, ChanGuard)>,
     /// The share's I/O channel: the only one the deactivation-reactivation sequence reads.
     io_channel: u16,
 }
@@ -480,7 +482,7 @@ impl Bridge {
         });
         let image = DecodedImage::new(RdpPixelFormat::BgrX32, r.desktop_size.width, r.desktop_size.height);
         let clip_channel = r.static_channels.get_channel_id_by_type::<CliprdrClient>();
-        let sound_channels: Vec<u16> = [r.static_channels.get_channel_id_by_type::<Rdpsnd>(), r.static_channels.get_channel_id_by_type::<Rdpdr>()].into_iter().flatten().collect();
+        let sound_channels: Vec<(u16, ChanGuard)> = [r.static_channels.get_channel_id_by_type::<Rdpsnd>(), r.static_channels.get_channel_id_by_type::<Rdpdr>()].into_iter().flatten().map(|c| (c, ChanGuard::default())).collect();
         // No sound channel joined (the host has none): no sound to confirm to the viewer.
         let sound = r.static_channels.get_channel_id_by_type::<Rdpsnd>().is_some().then(|| Sound::new(sound));
         let io_channel = r.io_channel_id;
@@ -521,7 +523,7 @@ impl Bridge {
             pos: (0, 0),
             clip: clip.map(Clip::new),
             clip_channel,
-            clip_skip: false,
+            clip_guard: ChanGuard::default(),
             sound,
             sound_channels,
             io_channel,
@@ -572,12 +574,12 @@ impl Bridge {
 
     /// One PDU from the host; false = the host ended the session.
     fn host_pdu(&mut self, action: ironrdp_pdu::Action, payload: &[u8]) -> io::Result<bool> {
-        let sound_pdu = !self.sound_channels.is_empty() && host_channel(action, payload).is_some_and(|c| self.sound_channels.contains(&c));
+        // Sound's channels: their failures only turn sound off.
+        let chunk = sound_chunk(&mut self.sound_channels, self.sound.is_some(), action, payload);
+        let sound_pdu = chunk != ClipChunk::Other;
         let chunk = match sound_pdu {
-            // Sound's channels: their failures only turn sound off.
-            true if self.sound.is_some() => ClipChunk::Clip,
-            true => ClipChunk::Skip,
-            false => clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_skip, action, payload),
+            true => chunk,
+            false => clip_chunk(self.clip_channel, self.clip.is_some(), &mut self.clip_guard, action, payload),
         };
         match process_pdu(&mut self.stage, &mut self.image, chunk, action, payload)? {
             Processed::Outputs(outs) => {
@@ -1073,6 +1075,46 @@ enum ClipChunk {
     /// Part of a clipboard message too big to pass on (or the clipboard is off): dropped
     /// unread, so it is never assembled in memory.
     Skip,
+    /// The host's chunks ran past the channel's limit: the channel fails (dropped unread).
+    Overflow,
+}
+
+/// One channel's chunks on their way to the session, which assembles a message until its
+/// last chunk (whatever its first one said, and ignoring later first chunks).
+#[derive(Debug, Default)]
+struct ChanGuard {
+    /// Bytes passed since the last chunk that ended a message.
+    passed: u64,
+    /// The message arriving is being skipped (declared too big).
+    skipping: bool,
+}
+
+impl ChanGuard {
+    /// Sort a chunk (an MCS data indication's user data) of a channel taking messages of up
+    /// to `max` bytes: one declared bigger is skipped from its first chunk to its last, and
+    /// chunks passed beyond `max` without a last one fail the channel.
+    fn sort(&mut self, max: u64, user_data: &[u8], what: &str) -> ClipChunk {
+        let Some(h) = user_data.get(..8) else { return ClipChunk::Clip };
+        let (len, flags) = (u32::from_le_bytes([h[0], h[1], h[2], h[3]]), u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
+        if flags & CHANNEL_FLAG_FIRST != 0 && !self.skipping && u64::from(len) > max {
+            crate::log!("rdp {what}: skipping a {len}-byte message from the host (too big to pass on)");
+            self.skipping = true;
+        }
+        if self.skipping {
+            if flags & CHANNEL_FLAG_LAST != 0 {
+                self.skipping = false;
+            }
+            return ClipChunk::Skip;
+        }
+        self.passed += (user_data.len() - 8) as u64;
+        if self.passed > max {
+            return ClipChunk::Overflow;
+        }
+        if flags & CHANNEL_FLAG_LAST != 0 {
+            self.passed = 0;
+        }
+        ClipChunk::Clip
+    }
 }
 
 /// The largest clipboard channel message taken in: the text the viewer can get (CLIP_MAX
@@ -1084,10 +1126,14 @@ const CLIP_PDU_MAX: u64 = 4 * CLIP_MAX as u64 + 64;
 const CHANNEL_FLAG_FIRST: u32 = 1;
 const CHANNEL_FLAG_LAST: u32 = 2;
 
+/// The largest sound channel message taken in (RDPSND waves and format lists, RDPDR's
+/// device messages are a few KB).
+const SOUND_PDU_MAX: u64 = 1 << 20;
+
 /// Sort a host PDU before the session sees it. A clipboard message comes in chunks; the
 /// first one gives its whole length, so one too big is skipped from that chunk to its last.
 /// `on`: the clipboard still works (after a failure its channel is dropped unread).
-fn clip_chunk(channel: Option<u16>, on: bool, skipping: &mut bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
+fn clip_chunk(channel: Option<u16>, on: bool, guard: &mut ChanGuard, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
     let Some(channel) = channel.filter(|_| action == ironrdp_pdu::Action::X224) else { return ClipChunk::Other };
     let Ok(data) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else { return ClipChunk::Other };
     if data.channel_id != channel {
@@ -1096,21 +1142,21 @@ fn clip_chunk(channel: Option<u16>, on: bool, skipping: &mut bool, action: ironr
     if !on {
         return ClipChunk::Skip;
     }
-    let Some(h) = data.user_data.get(..8) else { return ClipChunk::Clip };
-    let (len, flags) = (u32::from_le_bytes([h[0], h[1], h[2], h[3]]), u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
-    if flags & CHANNEL_FLAG_FIRST != 0 {
-        *skipping = u64::from(len) > CLIP_PDU_MAX;
-        if *skipping {
-            crate::log!("rdp clipboard: skipping a {len}-byte message from the host (too big to pass on)");
-        }
+    guard.sort(CLIP_PDU_MAX, &data.user_data, "clipboard")
+}
+
+/// The same for the sound channels (`guards`: theirs, by channel id); Other when the PDU
+/// isn't on one.
+fn sound_chunk(guards: &mut [(u16, ChanGuard)], on: bool, action: ironrdp_pdu::Action, frame: &[u8]) -> ClipChunk {
+    if guards.is_empty() || action != ironrdp_pdu::Action::X224 {
+        return ClipChunk::Other;
     }
-    if *skipping {
-        if flags & CHANNEL_FLAG_LAST != 0 {
-            *skipping = false;
-        }
+    let Ok(data) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else { return ClipChunk::Other };
+    let Some((_, guard)) = guards.iter_mut().find(|(c, _)| *c == data.channel_id) else { return ClipChunk::Other };
+    if !on {
         return ClipChunk::Skip;
     }
-    ClipChunk::Clip
+    guard.sort(SOUND_PDU_MAX, &data.user_data, "sound")
 }
 
 #[derive(Debug)]
@@ -1123,8 +1169,10 @@ enum Processed {
 
 /// Run one host PDU through the session.
 fn process_pdu(stage: &mut ActiveStage, image: &mut DecodedImage, chunk: ClipChunk, action: ironrdp_pdu::Action, frame: &[u8]) -> io::Result<Processed> {
-    if chunk == ClipChunk::Skip {
-        return Ok(Processed::Skipped);
+    match chunk {
+        ClipChunk::Skip => return Ok(Processed::Skipped),
+        ClipChunk::Overflow => return Ok(Processed::ChannelFailed("the host's message ran past its limit".into())),
+        _ => {}
     }
     match stage.process(image, action, frame) {
         Ok(outs) => Ok(Processed::Outputs(outs)),
@@ -1874,14 +1922,14 @@ mod tests {
             out
         };
         // As pump does: sort, process, and turn the clipboard off when it fails.
-        let (mut skip, mut on) = (false, true);
+        let (mut guard, mut on) = (ChanGuard::default(), true);
         let mut run = |f: &[u8]| {
-            let chunk = clip_chunk(channel, on, &mut skip, Action::X224, f);
+            let chunk = clip_chunk(channel, on, &mut guard, Action::X224, f);
             let out = process_pdu(&mut stage, &mut image, chunk, Action::X224, f).expect("the session goes on");
             if matches!(out, Processed::ChannelFailed(_)) {
                 on = false;
             }
-            (chunk, out, skip)
+            (chunk, out, guard.skipping)
         };
         // CB_MONITOR_READY: the channel answers by asking for our format list.
         let monitor_ready = frames(vec![1u8, 0, 0, 0, 0, 0, 0, 0], CLIP_ID);
@@ -1914,7 +1962,7 @@ mod tests {
 
         // Other channels and fast-path PDUs aren't the clipboard's.
         let other = frames(vec![1u8, 0, 0, 0, 0, 0, 0, 0], 1005);
-        let mut skip = false;
+        let mut skip = ChanGuard::default();
         assert_eq!(clip_chunk(channel, true, &mut skip, Action::X224, &other[0]), ClipChunk::Other);
         assert_eq!(clip_chunk(channel, false, &mut skip, Action::X224, &other[0]), ClipChunk::Other);
         assert_eq!(clip_chunk(channel, true, &mut skip, Action::FastPath, &broken[0]), ClipChunk::Other);
@@ -1930,6 +1978,57 @@ mod tests {
         let left: Vec<i16> = pcm.chunks_exact(4).map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
         let ups = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
         ups as f64 * rate as f64 / left.len() as f64
+    }
+
+    #[test]
+    fn channel_chunks_stay_within_the_limit() {
+        let chunk = |len: u32, flags: u32, n: usize| [&len.to_le_bytes()[..], &flags.to_le_bytes(), &vec![0u8; n]].concat();
+        const MAX: u64 = 100;
+        let (first, last) = (CHANNEL_FLAG_FIRST, CHANNEL_FLAG_LAST);
+        // Honest messages, one chunk or several, as many as come.
+        let mut g = ChanGuard::default();
+        for _ in 0..5 {
+            assert_eq!(g.sort(MAX, &chunk(60, first | last, 60), "test"), ClipChunk::Clip);
+            assert_eq!(g.sort(MAX, &chunk(100, first, 50), "test"), ClipChunk::Clip);
+            assert_eq!(g.sort(MAX, &chunk(100, last, 50), "test"), ClipChunk::Clip);
+        }
+        // Declared too big: skipped to its last chunk, then the channel goes on.
+        assert_eq!(g.sort(MAX, &chunk(500, first, 50), "test"), ClipChunk::Skip);
+        assert_eq!(g.sort(MAX, &chunk(500, first, 50), "test"), ClipChunk::Skip, "a first chunk inside it doesn't end the skip");
+        assert_eq!(g.sort(MAX, &chunk(500, last, 50), "test"), ClipChunk::Skip);
+        assert_eq!(g.sort(MAX, &chunk(60, first | last, 60), "test"), ClipChunk::Clip);
+        // A host that says 10 bytes and goes on sending: the channel fails at the limit…
+        let mut g = ChanGuard::default();
+        assert_eq!(g.sort(MAX, &chunk(10, first, 60), "test"), ClipChunk::Clip);
+        assert_eq!(g.sort(MAX, &chunk(10, 0, 41), "test"), ClipChunk::Overflow);
+        // …and new first chunks don't start the count over (the session keeps assembling).
+        let mut g = ChanGuard::default();
+        assert_eq!(g.sort(MAX, &chunk(60, first, 60), "test"), ClipChunk::Clip);
+        assert_eq!(g.sort(MAX, &chunk(60, first, 60), "test"), ClipChunk::Overflow);
+        // An overflow fails the channel without the session seeing the chunk.
+        let mut stage = ActiveStageBuilder {
+            static_channels: ironrdp_svc::StaticChannelSet::new(),
+            user_channel_id: 1007,
+            io_channel_id: 1003,
+            message_channel_id: None,
+            share_id: 0,
+            compression_type: None,
+            enable_server_pointer: true,
+            pointer_software_rendering: false,
+        }
+        .build();
+        let mut image = DecodedImage::new(RdpPixelFormat::BgrX32, 8, 8);
+        let out = process_pdu(&mut stage, &mut image, ClipChunk::Overflow, ironrdp_pdu::Action::X224, &[0xff]).unwrap();
+        assert!(matches!(out, Processed::ChannelFailed(_)), "{out:?}");
+        // Sound's channels are sorted the same way, by their own ids.
+        use ironrdp_svc::{server_encode_svc_messages, SvcMessage};
+        let mut guards = vec![(1005u16, ChanGuard::default()), (1006, ChanGuard::default())];
+        let wave = server_encode_svc_messages(vec![SvcMessage::from(vec![1u8; 40])], 1005, 1007).unwrap();
+        assert_eq!(sound_chunk(&mut guards, true, ironrdp_pdu::Action::X224, &wave), ClipChunk::Clip);
+        assert_eq!(sound_chunk(&mut guards, false, ironrdp_pdu::Action::X224, &wave), ClipChunk::Skip);
+        let other = server_encode_svc_messages(vec![SvcMessage::from(vec![1u8; 40])], 1004, 1007).unwrap();
+        assert_eq!(sound_chunk(&mut guards, true, ironrdp_pdu::Action::X224, &other), ClipChunk::Other);
+        assert_eq!(sound_chunk(&mut [], true, ironrdp_pdu::Action::X224, &wave), ClipChunk::Other);
     }
 
     #[test]
