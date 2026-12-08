@@ -596,6 +596,8 @@ I18N.add('en', {
   'editor.lan.ph': 'e.g. 192.168.0.10',
   'editor.lan.hint': 'Used when the address doesn’t connect (for example, when that device’s Tailscale is off). Filled in automatically when Tailscale connects directly on the same network.',
   'editor.opt.clipboard.desc': 'Paste copied text on either side',
+  'editor.opt.drive': 'Share the Itda folder',
+  'editor.opt.drive.desc': 'The Itda folder in your home folder on this Mac shows up on the PC as a drive named Itda. Only when you connect from Itda on this Mac.',
   'editor.opt.reconnect.desc': 'Reconnects when the network drops',
   'common.connect': 'Connect',
   'editor.saveConnect': 'Save and connect',

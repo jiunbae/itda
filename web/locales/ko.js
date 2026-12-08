@@ -596,6 +596,8 @@ I18N.add('ko', {
   'editor.lan.ph': '예: 192.168.0.10',
   'editor.lan.hint': '주소로 연결되지 않을 때(예: 그 기기의 Tailscale이 꺼져 있을 때) 이 주소로 연결합니다. 같은 네트워크에서 Tailscale이 직접 연결되면 자동으로 채워지기도 합니다.',
   'editor.opt.clipboard.desc': '복사한 텍스트를 양쪽에서 붙여 넣을 수 있습니다',
+  'editor.opt.drive': 'Itda 폴더 공유',
+  'editor.opt.drive.desc': '이 Mac의 홈 폴더에 있는 Itda 폴더가 PC에 Itda 드라이브로 나타납니다. 이 Mac의 Itda에서 연결할 때만 적용됩니다.',
   'editor.opt.reconnect.desc': '네트워크가 끊기면 다시 연결합니다',
   'common.connect': '연결',
   'editor.saveConnect': '저장 후 연결',
