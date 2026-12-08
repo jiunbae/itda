@@ -2108,6 +2108,70 @@ mod tests {
         assert!(matches!(rx.recv().unwrap(), Msg::Audio(Op::Disable)));
     }
 
+    /// A Remote Desktop opened without sound, with the same tone playing as `bridge_audio`:
+    /// the viewer asks for sound but gets no confirmation and no sound for 20 s, and the
+    /// session works (updates keep coming). (Measure the PC's sent bytes meanwhile to see
+    /// that no sound crosses the link.)
+    #[test]
+    #[ignore]
+    fn bridge_no_sound() {
+        let cfg = std::env::var("ITDA_RDP_TEST").expect("ITDA_RDP_TEST");
+        let mut it = cfg.split('|');
+        let (host, user, pass) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let mut stdin_pass = String::new();
+        let pass = if pass == "-" {
+            io::stdin().read_line(&mut stdin_pass).unwrap();
+            stdin_pass.trim_end_matches(['\r', '\n'])
+        } else {
+            pass
+        };
+        crate::log::init("rdptest");
+        let raw = open(host, user, pass, Some((800, 600)), false, false, |key| match std::env::var("ITDA_RDP_KEY") {
+            Ok(want) if want != key => Err(rfb::denied(format!("server key {key}, expected {want}"))),
+            _ => Ok(()),
+        })
+        .expect("open");
+        let (mut r, mut w) = (raw.reader, raw.writer);
+        r.get_ref().0.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let mut m = vec![2, 0, 0, 2];
+        for e in [0i32, crate::audio::ENC_QEMU_AUDIO] {
+            m.extend_from_slice(&e.to_be_bytes());
+        }
+        w.write_all(&m).unwrap();
+        w.write_all(&[3, 0, 0, 0, 0, 0, 3, 32, 2, 88]).unwrap();
+        w.write_all(&[255, 1, 0, 2, 3, 2, 0, 0, 0xbb, 0x80]).unwrap();
+        w.write_all(&[255, 1, 0, 0]).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut updates = 0;
+        println!("connected without sound");
+        while Instant::now() < end {
+            match rfb::rd_u8(&mut r).unwrap() {
+                0 => {
+                    rfb::rd_u8(&mut r).unwrap();
+                    for _ in 0..rfb::rd_u16(&mut r).unwrap() {
+                        let (_, _, rw, rh) = (rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap(), rfb::rd_u16(&mut r).unwrap() as usize, rfb::rd_u16(&mut r).unwrap() as usize);
+                        match rfb::rd_u32(&mut r).unwrap() as i32 {
+                            0 => drop(rfb::rd_vec(&mut r, rw * rh * 4).unwrap()),
+                            other => panic!("unexpected encoding {other} (no sound confirmation without sound)"),
+                        }
+                    }
+                    updates += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                    w.write_all(&[3, 0, 0, 0, 0, 0, 3, 32, 2, 88]).unwrap();
+                }
+                3 => {
+                    let b = rfb::rd_vec(&mut r, 7).unwrap();
+                    rfb::rd_vec(&mut r, i32::from_be_bytes([b[3], b[4], b[5], b[6]]).unsigned_abs() as usize).unwrap();
+                }
+                t => panic!("unexpected message {t}"),
+            }
+        }
+        println!("{updates} updates, no sound in 20 s");
+        assert!(updates > 0);
+        w.shutdown(Shutdown::Both).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
     /// The host's sound with a real Windows host: `ITDA_RDP_TEST="host:port|user|-"` (the
     /// password on stdin; ITDA_RDP_KEY its key), and on that PC, in the session this user
     /// gets, a 440 Hz tone playing (scripts/fixtures/rdp-tone.ps1). Asks for 48 kHz stereo S16
