@@ -25,6 +25,8 @@ console.log('PASS: player scheduling and decoding');
 const pw=await import(process.env.PLAYWRIGHT?pathToFileURL(process.env.PLAYWRIGHT).href:'playwright');
 const host={id:'audio-fixture',label:'Sound',name:'Sound',kind:'vnc',os:'windows',opts:{clipboard:true}};
 const peers=[],sockets=new Set();
+// Set: the next connection's ServerInit waits for peer.release() (a login still going on).
+let holdNext=false;
 const server=http.createServer((req,res)=>{
  const url=new URL(req.url,'http://localhost');
  const json=v=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(v));};
@@ -46,13 +48,14 @@ const audioData=d=>Buffer.concat([Buffer.from([255,1,0,2]),u32(d.length),d]);
 server.on('upgrade',(req,socket)=>{
  const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\nSec-WebSocket-Protocol: binary\r\n\r\n');
- const peer={url:req.url,encodings:[],qemu:[],requests:0,confirmed:false,send:d=>socket.write(frame(d))};peers.push(peer);
+ const hold=holdNext;holdNext=false;
+ const peer={hold,url:req.url,encodings:[],qemu:[],requests:0,confirmed:false,send:d=>socket.write(frame(d))};peers.push(peer);
  peer.send(Buffer.from('RFB 003.008\n'));
  let wire=Buffer.alloc(0),input=Buffer.alloc(0),phase=0;
  const consume=()=>{for(;;){
   if(phase===0){if(input.length<12)return;input=input.subarray(12);phase=1;peer.send(Buffer.from([1,1]));}
   else if(phase===1){if(input.length<1)return;input=input.subarray(1);phase=2;peer.send(u32(0));}
-  else if(phase===2){if(input.length<1)return;input=input.subarray(1);phase=3;const name=Buffer.from('Sound fixture');peer.send(Buffer.concat([u16(64),u16(48),Buffer.from([32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]),u32(name.length),name]));}
+  else if(phase===2){if(input.length<1)return;input=input.subarray(1);phase=3;const name=Buffer.from('Sound fixture');const init=()=>peer.send(Buffer.concat([u16(64),u16(48),Buffer.from([32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]),u32(name.length),name]));if(peer.hold)peer.release=init;else init();}
   else{
    if(!input.length)return;const t=input[0];let n=({0:20,3:10,4:8,5:6,150:10,248:9})[t];
    if(t===2){if(input.length<4)return;n=4+input.readUInt16BE(2)*4;}
@@ -155,6 +158,21 @@ try{
  await until('rdp disable',()=>v.qemu.length===3);
  await page.waitForTimeout(300);
  assert.equal(peers.length,4,'turning sound off keeps the connection');
+ // Turned on while the login is still going: one login at a time, then reopened with sound,
+ // and the "no sound" check counts from the new connection.
+ host.opts.audio=false;holdNext=true;
+ await page.reload();
+ await until('rdp logging in',()=>peers.length===5&&peers[4].release);
+ assert.match(peers[4].url,/[?&]audio=0&/);
+ await page.click('[data-t="audio"]');
+ await page.waitForTimeout(500);
+ assert.equal(peers.length,5,'no second login beside the first');
+ peers[4].release();
+ await until('reopened after the login',()=>peers.length===6&&peers[5].requests>0,10000);
+ assert.match(peers[5].url,/[?&]audio=1&/);
+ await until('enable after reopen',()=>peers[5].qemu.length>=2);
+ await page.waitForTimeout(4500);
+ assert.equal(await page.locator('.toast:not([hidden]),#toast:not([hidden])').filter({hasText:'PC의 소리를 받을 수 없습니다'}).count(),0,'no false "no sound" notice');
  assert.deepEqual(errors,[]);
  console.log('PASS: sound off by default, -259 only when on, format+enable after confirmation, fragmented PCM played in order, saved per connection, disable, remembered choice waits for a click, a Remote Desktop opened without sound reconnects with it');
 }catch(e){console.error(e);console.error(peers.map(p=>({encodings:p.encodings.map(e=>e.includes(-259)),qemu:p.qemu})));process.exitCode=1;}

@@ -749,6 +749,15 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   rfb.addEventListener('desktopname', (e) => { name = (e.detail && e.detail.name) || ''; });
   rfb.addEventListener('connect', () => {
     if (S.rfb !== rfb) return;
+    // Sound was turned on while this Remote Desktop (opened without it) was logging in.
+    if (S.rdpSoundReopen) {
+      S.rdpSoundReopen = false;
+      if (S.audio && !S.rdpSound) return open(h);
+    }
+    if (S.audioCheckOnConnect) {
+      S.audioCheckOnConnect = false;
+      if (S.audio) audioCheckSoon(rfb);
+    }
     syncViewScale();
     status(null);
     rfb.focus();
@@ -1531,15 +1540,22 @@ function audioToggle() {
   }
   monitors.persist({ audio: S.audio });
   clearTimeout(S.audioCheck);
-  // A Remote Desktop opened with sound off has no sound to give: open it again with sound.
+  // A Remote Desktop opened with sound off has no sound to give: open it again with sound,
+  // once this login is done (not a second one beside it).
   const reopen = S.audio && r && S.host?.kind === 'rdp' && !S.rdpSound;
-  if (reopen) open(S.host);
+  S.rdpSoundReopen = false;
+  if (reopen && r._rfbConnectionState === 'connected') open(S.host);
+  else if (reopen) S.rdpSoundReopen = true;
   toast(T(reopen ? 'viewer.toast.rdpSoundReconnect' : S.audio ? 'viewer.toast.soundOn' : 'viewer.toast.soundOff'));
-  // No confirmation from the server: it isn't Itda's sharing (Screen Sharing), or a Remote
-  // Desktop without sound (given the time a Remote Desktop login takes).
-  const c = S.rfb;
-  if (S.audio && c) S.audioCheck = setTimeout(() => { if (S.rfb === c && S.audio && !c._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, reopen ? 15000 : 4000);
+  // No confirmation from the server: it isn't Itda's sharing (Screen Sharing, a Remote Desktop
+  // without sound). After a reopen, counted from that connection's start.
+  S.audioCheckOnConnect = reopen;
+  if (S.audio && r && !reopen) audioCheckSoon(r);
   renderTools();
+}
+function audioCheckSoon(r) {
+  clearTimeout(S.audioCheck);
+  S.audioCheck = setTimeout(() => { if (S.rfb === r && S.audio && !r._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, 4000);
 }
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (S.audio) S.rfb?.itdaAudioResume?.(); }, true);
 

@@ -2222,8 +2222,15 @@ mod tests {
         assert!(began);
         // The steady middle of it (the tone starts and stops within the first data).
         for (when, pcm) in [("before", &pcm), ("after the resizes", &after)] {
-            let hz = tone_hz(&pcm[pcm.len() / 4..], crate::audio::RATE);
+            // (From a whole frame: 4 bytes each.)
+            let hz = tone_hz(&pcm[pcm.len() / 16 * 4..], crate::audio::RATE);
             println!("received {} ms of sound {when} at {hz:.1} Hz", pcm.len() / 4 / 48);
+            // Per 100 ms: the left channel's peak and rate (to tell silence or noise from a tone).
+            let seg: Vec<String> = pcm.chunks(4 * 4800).map(|c| {
+                let peak = c.chunks_exact(4).map(|f| i16::from_le_bytes([f[0], f[1]]).unsigned_abs()).max().unwrap_or(0);
+                format!("{peak}@{:.0}", tone_hz(c, crate::audio::RATE))
+            }).collect();
+            println!("  {}", seg.join(" "));
             assert!((hz - 440.0).abs() < 10.0, "{when}: {hz} Hz");
         }
         w.shutdown(Shutdown::Both).unwrap();
