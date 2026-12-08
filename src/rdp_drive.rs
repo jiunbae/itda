@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use ironrdp_core::impl_as_any;
 use ironrdp_pdu::PduResult;
 use ironrdp_rdpdr::pdu::efs::{
-    ClientDriveQueryDirectoryResponse, ClientDriveSetInformationResponse, CreateDisposition, DeviceControlRequest, DeviceCreateResponse, DeviceIoResponse, FileInformationClass, Information, NtStatus,
+    ClientDriveQueryDirectoryResponse, ClientDriveQueryInformationResponse, ClientDriveSetInformationResponse, CreateDisposition, DeviceControlRequest, DeviceCreateResponse, DeviceIoResponse, FileInformationClass, Information, NtStatus,
     ServerDeviceAnnounceResponse, ServerDriveIoRequest,
 };
 use ironrdp_rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
@@ -25,7 +25,7 @@ use ironrdp_svc::SvcMessage;
 /// The most one read may ask for (Windows asks for far less; past this a read returns less).
 const READ_MAX: u32 = 8 << 20;
 /// The most files and folders the PC may hold open at once (Explorer holds a handful).
-const OPEN_MAX: usize = 128;
+const OPEN_MAX: usize = 32;
 
 /// The folder shared: `~/Itda`, made if missing.
 pub fn folder() -> std::io::Result<PathBuf> {
@@ -39,7 +39,9 @@ pub fn folder() -> std::io::Result<PathBuf> {
 pub struct Confined {
     inner: NixRdpdrBackend,
     base: PathBuf,
-    /// What the PC holds open, by file id (as the backend numbered them).
+    /// What the PC holds open, by file id (as the backend numbered them), at the path it was opened
+    /// by: the backend deletes, renames and looks up by that path, so it is checked again before
+    /// each (renames since may have put a symlink on the way).
     open: HashMap<u32, PathBuf>,
 }
 impl_as_any!(Confined);
@@ -61,8 +63,9 @@ fn create_result(msgs: &[SvcMessage]) -> Option<(u32, u32)> {
     Some((word(12)?, word(16)?))
 }
 
-/// Whether the PC's `path` ("\dir\file", or a directory query "\dir\*") stays in `base`.
-pub fn inside(base: &Path, path: &str) -> bool {
+/// Whether the PC's `path` ("\dir\file"; with `pattern`, a directory query "\dir\*") stays
+/// in `base`.
+pub fn inside(base: &Path, path: &str, pattern: bool) -> bool {
     // Rooted, as Windows sends them (the backend joins it to the folder as is).
     if !(path.is_empty() || path.starts_with('\\')) {
         return false;
@@ -70,15 +73,18 @@ pub fn inside(base: &Path, path: &str) -> bool {
     let rel = path.replace('\\', "/");
     let mut parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
     // A directory query's pattern: only "*" (the backend lists the folder before it).
-    if parts.last() == Some(&"*") {
+    if pattern && parts.last() == Some(&"*") {
         parts.pop();
     }
     if parts.iter().any(|p| *p == "." || *p == ".." || p.contains([':', '\0', '*', '?'])) {
         return false;
     }
-    // The nearest part that exists, resolved, must be in the folder (a symlink in it may
-    // point anywhere).
-    let mut at = parts.iter().fold(base.to_path_buf(), |p, c| p.join(c));
+    resolves_inside(base, parts.iter().fold(base.to_path_buf(), |p, c| p.join(c)))
+}
+
+/// Whether `at` (under `base`) is in `base` once resolved: the nearest part of it that exists
+/// (a symlink in the folder may point anywhere).
+fn resolves_inside(base: &Path, mut at: PathBuf) -> bool {
     loop {
         match at.symlink_metadata() {
             Ok(_) => return at.canonicalize().is_ok_and(|real| real.starts_with(base)),
@@ -98,10 +104,11 @@ fn answer(req: &ServerDriveIoRequest, status: NtStatus) -> PduResult<Vec<SvcMess
     let pdu = match req {
         ServerDriveIoRequest::ServerCreateDriveRequest(r) => RdpdrPdu::DeviceCreateResponse(DeviceCreateResponse { device_io_reply: io(&r.device_io_request), file_id: 0, information: Information::empty() }),
         ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => RdpdrPdu::ClientDriveQueryDirectoryResponse(ClientDriveQueryDirectoryResponse { device_io_reply: io(&r.device_io_request), buffer: None }),
+        ServerDriveIoRequest::ServerDriveQueryInformationRequest(r) => RdpdrPdu::ClientDriveQueryInformationResponse(ClientDriveQueryInformationResponse { device_io_response: io(&r.device_io_request), buffer: None }),
         ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => {
             RdpdrPdu::ClientDriveSetInformationResponse(ClientDriveSetInformationResponse::new(r, status).map_err(|e| ironrdp_pdu::encode_err!(e))?)
         }
-        // (Only the three above are answered here.)
+        // (Only the four above are answered here.)
         _ => return Err(ironrdp_pdu::pdu_other_err!("rdp drive", "no answer for this request")),
     };
     Ok(vec![SvcMessage::from(pdu)])
@@ -123,16 +130,27 @@ impl RdpdrBackend for Confined {
 
     fn handle_drive_io_request(&mut self, mut req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
         let path = match &req {
-            ServerDriveIoRequest::ServerCreateDriveRequest(r) => Some(r.path.as_str()),
-            ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) if r.initial_query > 0 => Some(r.path.as_str()),
+            ServerDriveIoRequest::ServerCreateDriveRequest(r) => Some((r.path.as_str(), false)),
+            ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) if r.initial_query > 0 => Some((r.path.as_str(), true)),
             ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => match &r.set_buffer {
-                FileInformationClass::Rename(info) => Some(info.file_name.as_str()),
+                FileInformationClass::Rename(info) => Some((info.file_name.as_str(), false)),
                 _ => None,
             },
             _ => None,
         };
-        if let Some(path) = path.filter(|p| !inside(&self.base, p)) {
+        if let Some((path, _)) = path.filter(|(p, pattern)| !inside(&self.base, p, *pattern)) {
             crate::log!("rdp drive: refused a path outside the shared folder: {path:?}");
+            return answer(&req, NtStatus::ACCESS_DENIED);
+        }
+        // What works by an open file's path: that path must still lead into the folder.
+        let by_path = match &req {
+            ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => Some(r.device_io_request.file_id),
+            ServerDriveIoRequest::ServerDriveQueryInformationRequest(r) => Some(r.device_io_request.file_id),
+            ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => Some(r.device_io_request.file_id),
+            _ => None,
+        };
+        if let Some(p) = by_path.and_then(|id| self.open.get(&id)).filter(|p| !resolves_inside(&self.base, p.to_path_buf())) {
+            crate::log!("rdp drive: refused an open file now outside the shared folder: {}", p.display());
             return answer(&req, NtStatus::ACCESS_DENIED);
         }
         match &mut req {
@@ -190,11 +208,15 @@ mod tests {
         std::os::unix::fs::symlink(base.join("sub"), base.join("in")).unwrap();
         let base = base.canonicalize().unwrap();
         for ok in ["", "\\", "\\sub", "\\sub\\a.txt", "\\sub\\*", "\\new.txt", "\\sub\\new\\deeper.txt", "\\in\\a.txt", "\\*"] {
-            assert!(inside(&base, ok), "{ok:?} is inside");
+            assert!(inside(&base, ok, true), "{ok:?} is inside");
         }
         for bad in ["-evil\\x", ".command", "sub\\a.txt", "\\sub*", "\\in*", "\\*.txt", "\\..\\secret.txt", "\\sub\\..\\..\\secret.txt", "\\.", "\\out\\secret.txt", "\\out", "\\out\\*", "\\sub\\a.txt:Zone.Identifier", "\\a\0b", "\\sub\\..\\*", "\\x*\\y"] {
-            assert!(!inside(&base, bad), "{bad:?} is outside");
+            assert!(!inside(&base, bad, true), "{bad:?} is outside");
         }
+        // "*" is a pattern only in a directory query: as a name to open it's refused (a symlink
+        // named "*" may point anywhere).
+        std::os::unix::fs::symlink(root.join("secret.txt"), base.join("*")).unwrap();
+        assert!(!inside(&base, "\\*", false) && !inside(&base, "\\sub\\*", false));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -255,6 +277,31 @@ mod tests {
         let (_, dir) = create_result(&d.handle_drive_io_request(create("\\dir", CreateDisposition::FILE_OPEN, CreateOptions::FILE_DIRECTORY_FILE)).unwrap()).unwrap();
         d.handle_drive_io_request(set(dir, 1)).unwrap();
         assert!(!base.join("dir").exists(), "an empty folder is deleted");
+        // Renames after an open can't turn its path into a way out: with a symlink P\Y to a
+        // folder outside, X\Y\Z and X\Y\s.txt opened, then X moved aside and P put in its
+        // place, neither deleting Z nor renaming s.txt reaches outside.
+        let out_dir = root.with_file_name(format!("{}-outside", root.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&out_dir);
+        std::fs::create_dir_all(out_dir.join("Z")).unwrap();
+        std::fs::write(out_dir.join("s.txt"), b"secret").unwrap();
+        std::fs::create_dir_all(base.join("X").join("Y").join("Z")).unwrap();
+        std::fs::write(base.join("X").join("Y").join("s.txt"), b"mine").unwrap();
+        std::fs::create_dir_all(base.join("P")).unwrap();
+        std::os::unix::fs::symlink(&out_dir, base.join("P").join("Y")).unwrap();
+        let opened = |d: &mut Confined, path: &str, options| create_result(&d.handle_drive_io_request(create(path, CreateDisposition::FILE_OPEN, options)).unwrap()).unwrap().1;
+        let z = opened(&mut d, "\\X\\Y\\Z", CreateOptions::FILE_DIRECTORY_FILE);
+        let st = opened(&mut d, "\\X\\Y\\s.txt", CreateOptions::empty());
+        let rename = |file_id, to: &str| ServerDriveIoRequest::ServerDriveSetInformationRequest(ServerDriveSetInformationRequest { device_io_request: io(MajorFunction::SetInformation, file_id), set_buffer: FileInformationClass::Rename(FileRenameInformation { replace_if_exists: Boolean::False, file_name: to.into() }) });
+        let x = opened(&mut d, "\\X", CreateOptions::FILE_DIRECTORY_FILE);
+        d.handle_drive_io_request(rename(x, "\\X2")).unwrap();
+        let p = opened(&mut d, "\\P", CreateOptions::FILE_DIRECTORY_FILE);
+        d.handle_drive_io_request(rename(p, "\\X")).unwrap();
+        assert!(base.join("X").join("Y").canonicalize().unwrap().starts_with(&out_dir.canonicalize().unwrap()), "the trap is set");
+        d.handle_drive_io_request(set(z, 1)).unwrap();
+        assert!(out_dir.join("Z").exists(), "a folder outside deleted through a stale path");
+        d.handle_drive_io_request(rename(st, "\\got.txt")).unwrap();
+        assert!(out_dir.join("s.txt").exists() && !base.join("got.txt").exists(), "a file outside moved in through a stale path");
+        std::fs::remove_dir_all(&out_dir).unwrap();
         // A path outside: refused before the backend sees it.
         let out = d.handle_drive_io_request(create("-evil\\x", CreateDisposition::FILE_OPEN_IF, CreateOptions::empty())).unwrap();
         assert_eq!(status(&out), 0xC000_0022);
