@@ -386,7 +386,13 @@ fn cu_e2e() {
         assert!(cps < 1.2 / FRAME.as_secs_f64(), "a still screen must be captured at most once a FRAME");
     }
     let get = |m: Mode| &stats.iter().find(|s| s.0 == m).unwrap().1;
-    assert!(get(Mode::Continuous).acked as f64 > get(Mode::Classic).acked as f64 * 1.5, "continuous updates should beat request/answer over a {SERVER_DELAY:?} link");
+    // Continuous updates can't send faster than the screen is captured: on a machine too slow
+    // to capture much faster than request/answer gets through (a loaded CI runner captured 7/s
+    // against classic's 5/s), the bar is most of what capture allows, still above classic.
+    let (cont, classic) = (get(Mode::Continuous), get(Mode::Classic));
+    let capturable = cont.idle_captures as f64 / still * MOVING.as_secs_f64();
+    let bar = (classic.acked as f64 * 1.5).min(capturable * 0.9).max(classic.acked as f64);
+    assert!(cont.acked as f64 > bar, "continuous updates should beat request/answer over a {SERVER_DELAY:?} link ({} vs {} acked, bar {bar:.0})", cont.acked, classic.acked);
     // A link slower than the screen changes: updates keep coming, and none waits long.
     let slow = get(Mode::Slow);
     assert!(slow.acked >= 5, "updates still get through a slow link");
