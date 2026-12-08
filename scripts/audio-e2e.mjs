@@ -173,7 +173,25 @@ try{
  await until('enable after reopen',()=>peers[5].qemu.length>=2);
  await page.waitForTimeout(4500);
  assert.equal(await page.locator('.toast:not([hidden]),#toast:not([hidden])').filter({hasText:'PC의 소리를 받을 수 없습니다'}).count(),0,'no false "no sound" notice');
+ // From Itda on a Mac, a Remote Desktop with this Mac's Itda folder as its drive says so when
+ // it connects and offers the folder; without the drive, neither.
+ const macContext=await browser.newContext({locale:'ko-KR',viewport:{width:900,height:640}});
+ await macContext.addInitScript(()=>{Object.defineProperty(navigator,'platform',{get:()=>'MacIntel'});window.ipc={postMessage:m=>(window.ipcEvents||=[]).push(JSON.parse(m))};});
+ const macPage=await macContext.newPage();macPage.on('pageerror',e=>errors.push(e.message));
+ for(const drive of [true,false]){
+  Object.assign(host,{kind:'rdp',opts:{clipboard:true,audio:false,drive}});
+  const before=peers.length;
+  await macPage.goto(`http://127.0.0.1:${port}/?open=audio-fixture`);
+  await until('mac rdp connected',()=>peers.length>before&&peers.at(-1).requests>0,10000);
+  await macPage.waitForSelector('[data-t="audio"]');
+  const button=macPage.locator('[data-t="drive-folder"]');
+  if(!drive){assert.equal(await button.count(),0,'no Itda folder without the drive');continue;}
+  await macPage.locator('.toast:not([hidden]),#toast:not([hidden])').filter({hasText:'PC의 Itda 드라이브가 이 Mac의 Itda 폴더입니다'}).first().waitFor();
+  await button.click();
+  await macPage.waitForFunction(()=>window.ipcEvents?.some(e=>e.ev==='open-drive-folder'));
+ }
+ await macContext.close();
  assert.deepEqual(errors,[]);
- console.log('PASS: sound off by default, -259 only when on, format+enable after confirmation, fragmented PCM played in order, saved per connection, disable, remembered choice waits for a click, a Remote Desktop opened without sound reconnects with it');
+ console.log('PASS: sound off by default, -259 only when on, format+enable after confirmation, fragmented PCM played in order, saved per connection, disable, remembered choice waits for a click, a Remote Desktop opened without sound reconnects with it, the Itda folder offered with the drive');
 }catch(e){console.error(e);console.error(peers.map(p=>({encodings:p.encodings.map(e=>e.includes(-259)),qemu:p.qemu})));process.exitCode=1;}
 finally{if(browser)await browser.close();for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));}

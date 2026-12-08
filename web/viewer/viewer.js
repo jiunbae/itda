@@ -37,6 +37,7 @@ const P = {
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
   mute: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
+  folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
   pc: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20M3 13h18"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5z"/>',
 };
@@ -754,6 +755,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
       S.rdpSoundReopen = false;
       if (S.audio && !S.rdpSound) return open(h);
     }
+    if (driveShared()) toast(T('viewer.toast.driveReady'));
     if (S.audioCheckOnConnect) {
       S.audioCheckOnConnect = false;
       if (S.audio) audioCheckSoon(rfb);
@@ -1432,8 +1434,12 @@ const hpCurtainShown = () => S.hpCurtain === true;
 // Visible names under the toolbar icons (touch screens show no tooltips); the full
 // description stays the button's accessible name.
 const TOOL_NAME = { back: 'viewer.tool.back', keyboard: 'viewer.tool.keyboard', keys: 'viewer.tool.keys', 'mac-actions': 'viewer.tool.macActions', 'apple-screen-sharing': 'viewer.tool.appleScreenSharing',
-  'hp-quality': 'viewer.tool.hpQuality', 'hp-curtain': 'viewer.tool.hpCurtain', hp: 'viewer.tool.hp', 'hp-disable': 'viewer.tool.hpDisable', clip: 'viewer.tool.clip', 'mouse-lock': 'viewer.tool.mouseLock', audio: 'viewer.tool.audio', monitors: 'viewer.tool.monitors', scale: () => (S.fit ? 'viewer.tool.actual' : 'viewer.tool.fit'), viewonly: 'viewer.tool.viewonly', full: 'viewer.tool.full' };
+  'hp-quality': 'viewer.tool.hpQuality', 'hp-curtain': 'viewer.tool.hpCurtain', hp: 'viewer.tool.hp', 'hp-disable': 'viewer.tool.hpDisable', clip: 'viewer.tool.clip', 'mouse-lock': 'viewer.tool.mouseLock', audio: 'viewer.tool.audio', 'drive-folder': 'viewer.tool.driveFolder', monitors: 'viewer.tool.monitors', scale: () => (S.fit ? 'viewer.tool.actual' : 'viewer.tool.fit'), viewonly: 'viewer.tool.viewonly', full: 'viewer.tool.full' };
 const toolName = (t) => (typeof TOOL_NAME[t] === 'function' ? T(TOOL_NAME[t]()) : TOOL_NAME[t] ? T(TOOL_NAME[t]) : '');
+
+// A Remote Desktop opened from Itda on this Mac with its Itda folder shared: the PC's Itda drive
+// is that folder (the bridge shares it only with this app's own viewer).
+const driveShared = () => APP && /Mac/.test(navigator.platform) && !IOS && S.host?.kind === 'rdp' && !!opt('drive', false);
 
 function renderTools() {
   const t = $('#tools');
@@ -1451,6 +1457,7 @@ function renderTools() {
     ...(hpCapable() && S.host.hp?.on && ['unknown', 'checking'].includes(S.hpMode) ? [['hp-disable', 'bolt', T('viewer.tip.hpDisable')]] : []),
     ...(APP || S.viewOnly || !opt('clipboard', true) ? [] : [['clip', 'clip', T('viewer.tool.clip')]]),
     ['audio', S.audio ? 'sound' : 'mute', T(S.audio ? 'viewer.tip.soundOff' : 'viewer.tip.soundOn'), S.audio],
+    ...(driveShared() ? [['drive-folder', 'folder', T('viewer.tip.driveFolder')]] : []),
     'sep',
     ...(relAvailable() ? [['mouse-lock', 'mouse', T(relLocked() ? 'viewer.tip.mouseUnlock' : 'viewer.tip.mouseLock'), relLocked()]] : []),
     ['monitors', 'monitor', T('viewer.tip.monitors')],
@@ -1501,6 +1508,7 @@ $('#tools').addEventListener('click', (e) => {
       S.hpCurtainBusy = true; renderTools();
       return post({ ev: 'hp-curtain', on: !hpCurtainShown() });
     case 'audio': return audioToggle();
+    case 'drive-folder': return post({ ev: 'open-drive-folder' });
     case 'monitors': return toggleSheet('monitors');
     case 'clip': return toggleSheet('clip');
     case 'scale':
