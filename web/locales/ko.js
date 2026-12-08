@@ -944,6 +944,7 @@ I18N.add('ko', {
   'viewer.toast.noFullscreen': '이 브라우저는 전체 화면을 지원하지 않습니다. 홈 화면에 추가하면 전체 화면으로 열립니다.',
   'viewer.toast.fullscreenHome': '홈 화면에 추가하면 전체 화면으로 열립니다',
   'viewer.toast.noSound': '이 브라우저에서는 소리를 재생할 수 없습니다',
+  'viewer.toast.rdpSoundReconnect': '소리를 켰습니다. PC 소리를 받으려고 다시 연결합니다…',
   'viewer.toast.soundOn': '소리 켜짐',
   'viewer.toast.soundOff': '소리 꺼짐',
   'viewer.toast.noRemoteSound.mac': '이 연결에서는 Mac의 소리를 받을 수 없습니다',
