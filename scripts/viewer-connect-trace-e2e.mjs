@@ -1,6 +1,8 @@
 // The app viewer's connection trace (trace=1): a Remote Desktop that closes asking to confirm
 // its key reports every step to the app (open → close → drop → timer → card → painted), and
-// stays silent without trace=1. Deterministic fixtures: no gateway, no remote host.
+// stays silent without trace=1. A noVNC that finishes loading late (its H.264 check, on the
+// first viewer after a Mac starts) holds the connection until it's there, and the key card
+// still comes. Deterministic fixtures: no gateway, no remote host.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,10 +20,11 @@ const server=http.createServer((req,res)=>{
  if(url.pathname==='/novnc.min.js'){
   res.setHeader('Content-Type','text/javascript');
   // Like noVNC: the socket's close ends a connection still logging in with 'disconnect'.
-  return res.end(`window.RFB=class extends EventTarget {
+  // (late: defined only after 1.5 s, like noVNC still running its H.264 check.)
+  return res.end(`{const define=()=>{window.RFB=class extends EventTarget {
    constructor(target,ws){super();this._display={};ws.addEventListener('close',()=>this.dispatchEvent(new Event('disconnect')));}
    focus(){} disconnect(){}
-  };`);
+  };};new URLSearchParams(location.search).has('late')?setTimeout(define,1500):define();}`);
  }
  const name=url.pathname==='/'?'index.html':url.pathname.slice(1),file=path.resolve(root,/^(i18n\.js|locales\/[\w.-]+\.js)$/.test(name)?'web':'web/viewer',name);
  if(!file.startsWith(path.join(root,'web')+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end();}
@@ -30,13 +33,18 @@ const server=http.createServer((req,res)=>{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await pw.chromium.launch({headless:true,...(process.env.CHROMIUM?{executablePath:process.env.CHROMIUM}:{})});
 const assert=(v,m)=>{if(!v)throw Error(m);};
-const run=async(trace)=>{
+const run=async(trace,late=false)=>{
  const p=await browser.newPage({locale:'en-US'}),errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.addInitScript(()=>{
   window.ipcEvents=[];window.ipc={postMessage:m=>ipcEvents.push(JSON.parse(m))};
   window.WebSocket=class extends EventTarget {constructor(url){super();this.url=url;window.fixtureWs=this;}close(){}send(){}};
  });
- await p.goto(`http://127.0.0.1:${server.address().port}/?open=pc${trace?'&trace=1':''}`);
+ await p.goto(`http://127.0.0.1:${server.address().port}/?open=pc${trace?'&trace=1':''}${late?'&late=1':''}`);
+ if(late){
+  await p.waitForTimeout(300);
+  assert(await p.evaluate(()=>!window.fixtureWs),'connected before noVNC was there');
+  assert(await p.locator('#status .spin').count()===1,'no "Connecting…" while waiting for noVNC');
+ }
  await p.waitForFunction(()=>window.fixtureWs);
  await p.evaluate(()=>fixtureWs.dispatchEvent(new Event('open')));
  await p.evaluate((key)=>{const e=new Event('close');Object.assign(e,{code:4035,reason:key,wasClean:true});fixtureWs.dispatchEvent(e);},key);
@@ -58,6 +66,13 @@ try{
  }
  assert(lines.every(l=>/ gen=\d+ t=\d+ vis=\w+$/.test(l)),`unexpected trace format:\n${lines.join('\n')}`);
  assert(!lines.some(l=>l.includes(key)),'the trace carried the key itself');
+ const late=await run(true,true);
+ at=-1;
+ for(const step of ['life waiting for novnc ','life novnc ready after ','life open rdp ','life ws close 4035 ','life status painted error 4035 ']){
+  const i=late.findIndex((l,n)=>n>at&&l.startsWith(step));
+  assert(i>at,`late noVNC: missing or out of order: "${step.trim()}" in\n${late.join('\n')}`);
+  at=i;
+ }
  const quiet=await run(false);
  assert(quiet.length===0,`traced without trace=1: ${quiet.join('; ')}`);
  console.log('viewer connect trace e2e: ok');

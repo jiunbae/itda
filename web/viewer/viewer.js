@@ -707,6 +707,26 @@ function hpUndecodable(owner, e) {
   open(h);
 }
 
+// noVNC (novnc.min.js) finishes loading only after its H.264 decoder check, a top-level await.
+// The first viewer after the Mac starts up can get here before that check is done (WebKit
+// doesn't hold this module back for it): with no window.RFB the connection's socket opened with
+// nothing to answer it, and the window stayed on "Connecting…" even after the computer had
+// answered (asking to confirm its key, say). A connection waits for noVNC instead.
+const rfbLoaded = () => typeof window.RFB === 'function';
+let rfbWait = null;
+function whenRfbLoaded() {
+  rfbWait ??= new Promise((resolve) => {
+    const since = performance.now();
+    const check = () => {
+      if (!rfbLoaded()) return setTimeout(check, 25);
+      life(`novnc ready after ${Math.round(performance.now() - since)}ms`);
+      resolve();
+    };
+    check();
+  });
+  return rfbWait;
+}
+
 function open(h, { rdpKey = '', recovering = false } = {}) {
   if (!h || shuttingDown) return;
   // A fresh browser attempt owns its recovery check and starts at the first retry delay.
@@ -728,6 +748,12 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   renderTools();
   const tries = S.tries;
   status('busy', () => (tries ? T('viewer.status.reconnecting', { name: h.label, n: tries, max: RETRIES }) : T('viewer.status.connecting', { name: h.label })), () => (h.ssh ? T('viewer.status.openingSsh') : h.kind === 'rdp' ? T('viewer.status.rdpLogin') : ''));
+  if (!rfbLoaded()) {
+    life('waiting for novnc');
+    // (Unless something else has taken this window meanwhile.)
+    whenRfbLoaded().then(() => { if (S.gen === gen) open(h, { rdpKey, recovering }); });
+    return;
+  }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   // Remote Desktop follows this window's size (not on phones: a desktop that small is no use).
   const follow = h.kind === 'rdp' && opt('resize', true) && !opt('monitor_layout', 0) && opt('monitor_mode',0)!==2 && (APP || matchMedia('(pointer: fine)').matches);
