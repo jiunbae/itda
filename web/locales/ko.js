@@ -900,7 +900,7 @@ I18N.add('ko', {
   'viewer.err.lost.text': '네트워크 상태를 확인하고 다시 연결하세요.',
   'viewer.app.lost': '원격 기기와의 연결이 끊겼습니다',
   'viewer.err.load.title': '화면 표시 준비가 아직 끝나지 않았습니다',
-  'viewer.err.load.text': '준비되면 바로 연결합니다. 계속 기다리면 다시 연결하거나 Itda를 종료했다가 다시 여세요.',
+  'viewer.err.load.text': '준비되면 바로 연결합니다. 계속 기다리면 다시 연결해 보세요.',
 
   'viewer.status.sharedAccount': { other: '이 기기는 저장된 계정 ‘{name}’으로 로그인합니다. 그 계정을 고치면 이 계정을 쓰는 기기 {count}대에 모두 적용됩니다.' },
   'viewer.status.fixAccount': '계정 고치기',
