@@ -84,7 +84,11 @@ const life = (what) => {
 };
 if (TRACE) {
   addEventListener('error', (e) => life(`script error: ${e.message} @${e.lineno}:${e.colno}`));
-  addEventListener('unhandledrejection', (e) => life(`unhandled rejection: ${e.reason?.message || e.reason}`));
+  addEventListener('unhandledrejection', (e) => {
+    let why = '?';
+    try { why = String(e.reason?.message ?? e.reason); } catch (_) {}
+    life(`unhandled rejection: ${why}`);
+  });
 }
 
 // Where an H.264 frame spends its time in this viewer (TRACE only), p50/p95 in ms every 5 s:
@@ -637,7 +641,8 @@ function status(kind, title, text, code = 0) {
   const st = $('#status');
   if (TRACE) {
     life(`status ${kind || 'none'} ${code}`);
-    requestAnimationFrame(() => life(`status painted ${kind || 'none'} ${code}`));
+    // (The task after the next frame: that frame, with the card, has been rendered.)
+    requestAnimationFrame(() => setTimeout(() => life(`status painted ${kind || 'none'} ${code}`), 0));
   }
   S.status = kind ? [kind, title, text, code] : null;
   if (!kind) { st.hidden = true; return; }

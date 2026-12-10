@@ -41,7 +41,7 @@ const run=async(trace)=>{
  await p.evaluate(()=>fixtureWs.dispatchEvent(new Event('open')));
  await p.evaluate((key)=>{const e=new Event('close');Object.assign(e,{code:4035,reason:key,wasClean:true});fixtureWs.dispatchEvent(e);},key);
  await p.waitForSelector('[data-a=confirm-rdp-key]');
- await p.waitForTimeout(100);
+ await p.waitForFunction(()=>ipcEvents.some(m=>m.ev==='trace'&&m.text.startsWith('life status painted error 4035'))||!new URLSearchParams(location.search).has('trace'));
  const lines=await p.evaluate(()=>ipcEvents.filter(m=>m.ev==='trace').map(m=>m.text));
  assert(!errors.length,`page errors: ${errors.join('; ')}`);
  await p.close();
