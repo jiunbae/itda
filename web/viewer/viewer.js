@@ -221,7 +221,18 @@ const ownHosts = (list) => (list || []).map((h) => (h.this && h.host ? { ...h, l
 const vaultText = () => T(S.local ? 'viewer.vault.local' : 'viewer.vault.remote');
 
 async function boot() {
-  if (MIRROR !== null) { document.body.classList.add('mirror', ...(APP ? ['app'] : [])); return startMirror({S,app:APP,post},Number(MIRROR)); }
+  if (MIRROR !== null) {
+    document.body.classList.add('mirror', ...(APP ? ['app'] : []));
+    if (!rfbLoaded()) {
+      life('mirror waiting for novnc');
+      const st = $('#status');
+      const slow = setTimeout(() => { st.hidden = false; st.textContent = T('viewer.err.load.title'); }, RFB_SLOW);
+      await whenRfbLoaded();
+      clearTimeout(slow);
+      st.hidden = true;
+    }
+    return startMirror({S,app:APP,post},Number(MIRROR));
+  }
   const me = await api('/api/me');
   // Local mode: this page is the Mac app's own window (no PIN, nothing to install).
   S.local = !!(me.data && me.data.local);
@@ -711,8 +722,12 @@ function hpUndecodable(owner, e) {
 // The first viewer after the Mac starts up can get here before that check is done (WebKit
 // doesn't hold this module back for it): with no window.RFB the connection's socket opened with
 // nothing to answer it, and the window stayed on "Connecting…" even after the computer had
-// answered (asking to confirm its key, say). A connection waits for noVNC instead.
-const rfbLoaded = () => typeof window.RFB === 'function';
+// answered (asking to confirm its key, say). A connection (and a monitor window, which needs its
+// keyboard) waits for noVNC instead; past RFB_SLOW the window says so, and still goes on once
+// noVNC is there.
+// (noVNC's bundle sets both at once: a connection needs RFB, a monitor window its keyboard.)
+const rfbLoaded = () => typeof (MIRROR !== null ? window.ItdaKeyboard : window.RFB) === 'function';
+const RFB_SLOW = 20000;
 let rfbWait = null;
 function whenRfbLoaded() {
   rfbWait ??= new Promise((resolve) => {
@@ -752,6 +767,9 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     life('waiting for novnc');
     // (Unless something else has taken this window meanwhile.)
     whenRfbLoaded().then(() => { if (S.gen === gen) open(h, { rdpKey, recovering }); });
+    setTimeout(() => {
+      if (S.gen === gen && !rfbLoaded()) status('error', () => T('viewer.err.load.title'), () => T('viewer.err.load.text'));
+    }, RFB_SLOW);
     return;
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

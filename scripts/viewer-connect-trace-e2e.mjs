@@ -24,7 +24,8 @@ const server=http.createServer((req,res)=>{
   return res.end(`{const define=()=>{window.RFB=class extends EventTarget {
    constructor(target,ws){super();this._display={};ws.addEventListener('close',()=>this.dispatchEvent(new Event('disconnect')));}
    focus(){} disconnect(){}
-  };};new URLSearchParams(location.search).has('late')?setTimeout(define,1500):define();}`);
+  };window.ItdaKeyboard=class{};};const q=new URLSearchParams(location.search);
+  q.has('stuck')?(window.defineRfb=define):q.has('late')?setTimeout(define,1500):define();}`);
  }
  const name=url.pathname==='/'?'index.html':url.pathname.slice(1),file=path.resolve(root,/^(i18n\.js|locales\/[\w.-]+\.js)$/.test(name)?'web':'web/viewer',name);
  if(!file.startsWith(path.join(root,'web')+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end();}
@@ -72,6 +73,26 @@ try{
   const i=late.findIndex((l,n)=>n>at&&l.startsWith(step));
   assert(i>at,`late noVNC: missing or out of order: "${step.trim()}" in\n${late.join('\n')}`);
   at=i;
+ }
+ // noVNC still not there after 20 s: the window says so, and connects once it is.
+ {
+  const p=await browser.newPage({locale:'en-US'});
+  await p.addInitScript(()=>{
+   window.ipcEvents=[];window.ipc={postMessage:m=>ipcEvents.push(JSON.parse(m))};
+   window.WebSocket=class extends EventTarget {constructor(url){super();this.url=url;window.fixtureWs=this;}close(){}send(){}};
+  });
+  await p.clock.install();
+  await p.goto(`http://127.0.0.1:${server.address().port}/?open=pc&trace=1&stuck=1`);
+  await p.clock.runFor(1000);
+  assert(await p.locator('#status .spin').count()===1,'stuck noVNC: no "Connecting…"');
+  await p.clock.runFor(20000);
+  await p.waitForFunction(()=>document.querySelector('#status h2')?.textContent.includes("hasn't finished loading"));
+  assert(await p.evaluate(()=>!window.fixtureWs),'stuck noVNC: connected without it');
+  await p.evaluate(()=>defineRfb());
+  await p.clock.runFor(100);
+  await p.waitForFunction(()=>window.fixtureWs);
+  assert(await p.locator('#status .spin').count()===1,'late noVNC: the connection did not go on');
+  await p.close();
  }
  const quiet=await run(false);
  assert(quiet.length===0,`traced without trace=1: ${quiet.join('; ')}`);
