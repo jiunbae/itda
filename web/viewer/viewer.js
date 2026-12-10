@@ -73,6 +73,19 @@ const relLocked = () => !!S.rfb?._canvas && document.pointerLockElement === S.rf
 const TRACE = new URLSearchParams(location.search).get('trace') === '1';
 const APP = !!(OPEN && window.ipc);
 const post = (m) => { try { window.ipc.postMessage(JSON.stringify(m)); } catch (_) {} };
+// A connection's way to its first screen or its failure card, step by step (TRACE only): the
+// app logs these, so a window left on "Connecting…" shows which step never came (the close,
+// the drop, the timer after it, the card's paint), with any script error on the way.
+const life = (what) => {
+  if (!TRACE) return;
+  const text = `life ${what} gen=${S.gen} t=${Math.round(performance.now())} vis=${document.visibilityState}`;
+  console.log('viewer trace:', text);
+  post({ ev: 'trace', text });
+};
+if (TRACE) {
+  addEventListener('error', (e) => life(`script error: ${e.message} @${e.lineno}:${e.colno}`));
+  addEventListener('unhandledrejection', (e) => life(`unhandled rejection: ${e.reason?.message || e.reason}`));
+}
 
 // Where an H.264 frame spends its time in this viewer (TRACE only), p50/p95 in ms every 5 s:
 //   decode  — handed to its VideoDecoder → that frame out (matched by the chunk's timestamp)
@@ -622,6 +635,10 @@ const FIX_LOGIN = new Set([4001, 4010, 4011, 4020]);
 // `title` and `text` may be functions (the card follows a language change).
 function status(kind, title, text, code = 0) {
   const st = $('#status');
+  if (TRACE) {
+    life(`status ${kind || 'none'} ${code}`);
+    requestAnimationFrame(() => life(`status painted ${kind || 'none'} ${code}`));
+  }
   S.status = kind ? [kind, title, text, code] : null;
   if (!kind) { st.hidden = true; return; }
   st.hidden = false;
@@ -723,7 +740,9 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   const audio = h.kind === 'rdp' ? `audio=${S.audio ? 1 : 0}&` : '';
   const ws = new WebSocket(`${proto}//${location.host}/ws/${encodeURIComponent(h.id)}?${size}${nohp}${approved}${audio}attempt=${attempt}`, ['binary']);
   let closeInfo = null;
-  ws.addEventListener('close', (e) => { closeInfo = e; });
+  life(`open ${h.kind || 'vnc'}${rdpKey ? ' key-approved' : ''}`);
+  ws.addEventListener('open', () => life('ws open'));
+  ws.addEventListener('close', (e) => { closeInfo = e; life(`ws close ${e.code} reason=${(e.reason || '').length}B clean=${e.wasClean}`); });
   S.ws = ws;
   const rfb = new window.RFB($('#screen'), ws, { shared: true });
   S.rfb = rfb;
@@ -792,6 +811,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     renderTools();
   });
   rfb.addEventListener('disconnect', () => {
+    life(`rfb disconnect current=${S.rfb === rfb} attempt=${gen}`);
     if (S.rfb !== rfb) return;
     resetRelativePointer();
     S.hpModeContext?.stopWatching?.();
@@ -800,6 +820,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // Only for the attempt still current: a replacement opened meanwhile (the HP toggle, a
     // quality change) owns the window now.
     if (APP) return setTimeout(() => {
+      life(`drop timer attempt=${gen} close=${closeInfo ? closeInfo.code : 'none'}`);
       if (S.gen === gen && !showRdpTrust(closeInfo) && !lockedDrop(h, closeInfo)) appDropped(h, closeInfo, gen);
     }, 50);
     setTimeout(async () => {
