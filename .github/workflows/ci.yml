@@ -206,6 +206,8 @@ jobs:
         run: node scripts/viewer-hidden-pacing-e2e.mjs
       - name: Viewer mode diagnostics and drop/reconnect ownership
         run: node scripts/viewer-mode-e2e.mjs
+      - name: App viewer connection trace (trace=1) up to the key card
+        run: node scripts/viewer-connect-trace-e2e.mjs
       - name: A Mac saved twice opens through its high-performance connection
         run: node scripts/viewer-hp-via-e2e.mjs
       - name: Undecodable high-performance video falls back at once

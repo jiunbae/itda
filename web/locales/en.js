@@ -899,6 +899,8 @@ I18N.add('en', {
   'viewer.err.lost.title': 'Disconnected',
   'viewer.err.lost.text': 'Check your network and reconnect.',
   'viewer.app.lost': 'Lost the connection to the remote device',
+  'viewer.err.load.title': "The viewer hasn't finished loading",
+  'viewer.err.load.text': "It connects as soon as it's ready. If it keeps waiting, reconnect.",
 
   'viewer.status.sharedAccount': { one: 'This device logs in with the saved account “{name}”. Changes to that account apply to the {count} device that uses it.', other: 'This device logs in with the saved account “{name}”. Changes to that account apply to all {count} devices that use it.' },
   'viewer.status.fixAccount': 'Fix account',

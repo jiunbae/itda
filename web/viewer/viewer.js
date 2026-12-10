@@ -73,6 +73,23 @@ const relLocked = () => !!S.rfb?._canvas && document.pointerLockElement === S.rf
 const TRACE = new URLSearchParams(location.search).get('trace') === '1';
 const APP = !!(OPEN && window.ipc);
 const post = (m) => { try { window.ipc.postMessage(JSON.stringify(m)); } catch (_) {} };
+// A connection's way to its first screen or its failure card, step by step (TRACE only): the
+// app logs these, so a window left on "Connecting…" shows which step never came (the close,
+// the drop, the timer after it, the card's paint), with any script error on the way.
+const life = (what) => {
+  if (!TRACE) return;
+  const text = `life ${what} gen=${S.gen} t=${Math.round(performance.now())} vis=${document.visibilityState}`;
+  console.log('viewer trace:', text);
+  post({ ev: 'trace', text });
+};
+if (TRACE) {
+  addEventListener('error', (e) => life(`script error: ${e.message} @${e.lineno}:${e.colno}`));
+  addEventListener('unhandledrejection', (e) => {
+    let why = '?';
+    try { why = String(e.reason?.message ?? e.reason); } catch (_) {}
+    life(`unhandled rejection: ${why}`);
+  });
+}
 
 // Where an H.264 frame spends its time in this viewer (TRACE only), p50/p95 in ms every 5 s:
 //   decode  — handed to its VideoDecoder → that frame out (matched by the chunk's timestamp)
@@ -204,7 +221,18 @@ const ownHosts = (list) => (list || []).map((h) => (h.this && h.host ? { ...h, l
 const vaultText = () => T(S.local ? 'viewer.vault.local' : 'viewer.vault.remote');
 
 async function boot() {
-  if (MIRROR !== null) { document.body.classList.add('mirror', ...(APP ? ['app'] : [])); return startMirror({S,app:APP,post},Number(MIRROR)); }
+  if (MIRROR !== null) {
+    document.body.classList.add('mirror', ...(APP ? ['app'] : []));
+    if (!rfbLoaded()) {
+      life('mirror waiting for novnc');
+      const st = $('#status');
+      const slow = setTimeout(() => { st.hidden = false; st.textContent = T('viewer.err.load.title'); }, RFB_SLOW);
+      await whenRfbLoaded();
+      clearTimeout(slow);
+      st.hidden = true;
+    }
+    return startMirror({S,app:APP,post},Number(MIRROR));
+  }
   const me = await api('/api/me');
   // Local mode: this page is the Mac app's own window (no PIN, nothing to install).
   S.local = !!(me.data && me.data.local);
@@ -622,6 +650,11 @@ const FIX_LOGIN = new Set([4001, 4010, 4011, 4020]);
 // `title` and `text` may be functions (the card follows a language change).
 function status(kind, title, text, code = 0) {
   const st = $('#status');
+  if (TRACE) {
+    life(`status ${kind || 'none'} ${code}`);
+    // (The task after the next frame: that frame, with the card, has been rendered.)
+    requestAnimationFrame(() => setTimeout(() => life(`status painted ${kind || 'none'} ${code}`), 0));
+  }
   S.status = kind ? [kind, title, text, code] : null;
   if (!kind) { st.hidden = true; return; }
   st.hidden = false;
@@ -685,6 +718,30 @@ function hpUndecodable(owner, e) {
   open(h);
 }
 
+// noVNC (novnc.min.js) finishes loading only after its H.264 decoder check, a top-level await.
+// The first viewer after the Mac starts up can get here before that check is done (WebKit
+// doesn't hold this module back for it): with no window.RFB the connection's socket opened with
+// nothing to answer it, and the window stayed on "Connecting…" even after the computer had
+// answered (asking to confirm its key, say). A connection (and a monitor window, which needs its
+// keyboard) waits for noVNC instead; past RFB_SLOW the window says so, and still goes on once
+// noVNC is there.
+// (noVNC's bundle sets both at once: a connection needs RFB, a monitor window its keyboard.)
+const rfbLoaded = () => typeof (MIRROR !== null ? window.ItdaKeyboard : window.RFB) === 'function';
+const RFB_SLOW = 20000;
+let rfbWait = null;
+function whenRfbLoaded() {
+  rfbWait ??= new Promise((resolve) => {
+    const since = performance.now();
+    const check = () => {
+      if (!rfbLoaded()) return setTimeout(check, 25);
+      life(`novnc ready after ${Math.round(performance.now() - since)}ms`);
+      resolve();
+    };
+    check();
+  });
+  return rfbWait;
+}
+
 function open(h, { rdpKey = '', recovering = false } = {}) {
   if (!h || shuttingDown) return;
   // A fresh browser attempt owns its recovery check and starts at the first retry delay.
@@ -706,6 +763,15 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   renderTools();
   const tries = S.tries;
   status('busy', () => (tries ? T('viewer.status.reconnecting', { name: h.label, n: tries, max: RETRIES }) : T('viewer.status.connecting', { name: h.label })), () => (h.ssh ? T('viewer.status.openingSsh') : h.kind === 'rdp' ? T('viewer.status.rdpLogin') : ''));
+  if (!rfbLoaded()) {
+    life('waiting for novnc');
+    // (Unless something else has taken this window meanwhile.)
+    whenRfbLoaded().then(() => { if (S.gen === gen) open(h, { rdpKey, recovering }); });
+    setTimeout(() => {
+      if (S.gen === gen && !rfbLoaded()) status('error', () => T('viewer.err.load.title'), () => T('viewer.err.load.text'));
+    }, RFB_SLOW);
+    return;
+  }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   // Remote Desktop follows this window's size (not on phones: a desktop that small is no use).
   const follow = h.kind === 'rdp' && opt('resize', true) && !opt('monitor_layout', 0) && opt('monitor_mode',0)!==2 && (APP || matchMedia('(pointer: fine)').matches);
@@ -723,7 +789,9 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   const audio = h.kind === 'rdp' ? `audio=${S.audio ? 1 : 0}&` : '';
   const ws = new WebSocket(`${proto}//${location.host}/ws/${encodeURIComponent(h.id)}?${size}${nohp}${approved}${audio}attempt=${attempt}`, ['binary']);
   let closeInfo = null;
-  ws.addEventListener('close', (e) => { closeInfo = e; });
+  life(`open ${h.kind || 'vnc'}${rdpKey ? ' key-approved' : ''}`);
+  ws.addEventListener('open', () => life('ws open'));
+  ws.addEventListener('close', (e) => { closeInfo = e; life(`ws close ${e.code} reason=${(e.reason || '').length}B clean=${e.wasClean}`); });
   S.ws = ws;
   const rfb = new window.RFB($('#screen'), ws, { shared: true });
   S.rfb = rfb;
@@ -792,6 +860,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     renderTools();
   });
   rfb.addEventListener('disconnect', () => {
+    life(`rfb disconnect current=${S.rfb === rfb} attempt=${gen}`);
     if (S.rfb !== rfb) return;
     resetRelativePointer();
     S.hpModeContext?.stopWatching?.();
@@ -800,6 +869,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // Only for the attempt still current: a replacement opened meanwhile (the HP toggle, a
     // quality change) owns the window now.
     if (APP) return setTimeout(() => {
+      life(`drop timer attempt=${gen} close=${closeInfo ? closeInfo.code : 'none'}`);
       if (S.gen === gen && !showRdpTrust(closeInfo) && !lockedDrop(h, closeInfo)) appDropped(h, closeInfo, gen);
     }, 50);
     setTimeout(async () => {
