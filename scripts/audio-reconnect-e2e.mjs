@@ -7,7 +7,9 @@
 // sample with the order the server sent. Checked: every sample once, in order, on its channel;
 // a stream that ends and begins again while earlier sound is still queued plays after it, not
 // over it; nothing of the old connection plays after the drop; and the reconnected stream plays
-// without another click. The fake AudioContext models a browser that unlocks each context with
+// without another click. Then two more connections, A and B: A turning off, resuming or
+// dropping after B took the player leaves B's sound alone, and the player keeps no ended
+// connection. The fake AudioContext models a browser that unlocks each context with
 // a click or key and lets it resume later (WebKit); AUDIO_POLICY=sticky models Chromium's
 // sticky activation instead. Time is the fake's currentTime, set by the test.
 import http from 'node:http';
@@ -149,9 +151,38 @@ try{
  await now(3.0);
  let frame1=0;const stream5=[BEGIN];for(let k=0;k<5;k++){stream5.push(tone('B',660,1500,frame1,CHUNK));frame1+=CHUNK;}
  await split(q,Buffer.concat(stream5));
+ await wait('stream 5','window.played.length===30');
+ // 5. Two more connections in this page, A then B, each turning sound on (B last, so B's).
+ // A's late turn-off, resume, waiting and drop must leave B's sound alone, and once B ends
+ // the page's player holds none of them.
+ await now(3.5);
+ const url=`ws://127.0.0.1:${port}/ws/audio-fixture?attempt=`;
+ await js(`(()=>{const mk=n=>{const d=document.createElement('div');d.style.cssText='position:fixed;left:-999px;width:64px;height:48px';document.body.append(d);const r=new window.RFB(d,new WebSocket('${url}'+n,['binary']),{shared:true});r.itdaAudio(true);return r;};window.connA=mk('a');})()`);
+ await until('A connected',()=>peers.length===3&&peers[2].qemu.length>=2,5000).catch(async e=>{console.error(JSON.stringify(peers.map(p=>({url:p.url,req:p.requests,enc:p.encodings.length,q:p.qemu.length}))),await js('typeof window.RFB+" "+(window.connA&&window.connA._rfbConnectionState)'));throw e;});
+ await js(`window.connB=(()=>{const d=document.createElement('div');d.style.cssText='position:fixed;left:-999px;width:64px;height:48px';document.body.append(d);const r=new window.RFB(d,new WebSocket('${url}b',['binary']),{shared:true});r.itdaAudio(true);window.pagePlayer=r._itdaPlayer;return r;})(),0`);
+ await until('B connected',()=>peers.length===4&&peers[3].qemu.length>=2);
+ // With the context held (as a browser does in a hidden page): only B says it waits for a
+ // click, and only B's resume starts it again.
+ const owners=await js(`(()=>{pagePlayer.ctx.suspend();const a=connA.itdaAudioWaiting(),b=connB.itdaAudioWaiting();connA.itdaAudioResume();const afterA=pagePlayer.ctx.state;connB.itdaAudioResume();return JSON.stringify({a,b,afterA,afterB:pagePlayer.ctx.state});})()`);
+ const lateWaiting=JSON.parse(owners).a;
+ await js('connA.itdaAudio(false)');
+ let frame2=0;const stream6=[BEGIN];for(let k=0;k<3;k++){stream6.push(tone('C',770,1250,frame2,CHUNK));frame2+=CHUNK;}
+ await split(peers[3],Buffer.concat(stream6));
+ await sleep(200);
+ await now(3.6);
+ peers[2].drop();
+ await wait('A dropped',"connA._rfbConnectionState==='disconnected'");
+ const stream7=[];for(let k=0;k<2;k++){stream7.push(tone('C',770,1250,frame2,CHUNK));frame2+=CHUNK;}
+ await split(peers[3],Buffer.concat(stream7));
+ await sleep(200);
+ await now(3.7);
+ await js('connB.disconnect(),0');
+ await wait('B ended',"connB._rfbConnectionState==='disconnected'");
+ const late=await js('({owner:window.pagePlayer?.owner===undefined?"none":window.pagePlayer?.owner===null?"none":window.pagePlayer.owner===connA?"A":window.pagePlayer.owner===connB?"B":"other",bState:window.pagePlayer?.ctx.state})');
+ console.log(`after B ended: player owner=${late.owner} context=${late.bState}`);
  await sleep(300);
  assert.equal(await js('navigator.userActivation.isActive'),false,'no click or key since long before the drop');
- const state=await js('({played:window.played,contexts:window.audioContexts.map(c=>({state:c.state,closedAt:c.closedAt,suspends:c.suspends}))})');
+ const state=JSON.parse(await js('JSON.stringify({played:window.played,contexts:window.audioContexts.map(c=>({state:c.state,closedAt:c.closedAt,suspends:c.suspends}))})'));
  console.log(`policy=${POLICY} messages=${pieces} contexts=${JSON.stringify(state.contexts)} scheduled=${state.played.length}`);
 
  // Each scheduled buffer is the next sent chunk, sample for sample.
@@ -161,7 +192,7 @@ try{
  assert.equal(maxErr,0,'decoded samples');
 
  // When each buffer is heard: from its start to its end, its stop, or its context's close.
- const T0=1.0,T1=3.3,N=Math.round((T1-T0)*RATE);
+ const T0=1.0,T1=3.8,N=Math.round((T1-T0)*RATE);
  const heard=state.played.map(x=>{const c=state.contexts[x.ctx];let end=x.at+x.frames/RATE;if(x.stop!=null)end=Math.min(end,Math.max(x.stop,x.at));if(c.closedAt!=null)end=Math.min(end,Math.max(c.closedAt,x.at));return{...x,end};});
  // Offline render of exactly that, in the browser's own Web Audio engine.
  const out=await page.evaluate(async({heard,T0,N,RATE})=>{
@@ -177,12 +208,13 @@ try{
  for(let i=0;i<10;i++)place(10+i,1.58+i*CHUNK/RATE);
  for(let i=0;i<5;i++)place(20+i,2.08+i*CHUNK/RATE,DROP);
  for(let i=0;i<5;i++)place(25+i,3.08+i*CHUNK/RATE);
+ for(let i=0;i<5;i++)place(30+i,3.58+i*CHUNK/RATE); // B's stream, unbroken by A
  const seg=(a,b)=>[Math.round((a-T0)*RATE),Math.round((b-T0)*RATE)];
  const err=([a,b])=>{let m=0;for(let ch=0;ch<2;ch++)for(let i=a;i<b;i++)m=Math.max(m,Math.abs(out[ch][i]-want[ch][i]));return m;};
  const energy=(ch,[a,b])=>{let e=0;for(let i=a;i<b;i++)e+=out[ch][i]**2;return e;};
  // Goertzel: the strongest of the four tones in a window of one channel.
  const goertzel=(x,f,[a,b])=>{const w=2*Math.PI*f/RATE,c=2*Math.cos(w);let s1=0,s2=0;for(let i=a;i<b;i++){const s=x[i]+c*s1-s2;s2=s1;s1=s;}return s1*s1+s2*s2-c*s1*s2;};
- const strongest=(ch,win)=>[440,1000,660,1500].map(f=>[f,goertzel(out[ch],f,win)]).sort((a,b)=>b[1]-a[1])[0][0];
+ const strongest=(ch,win)=>[440,1000,660,1500,770,1250].map(f=>[f,goertzel(out[ch],f,win)]).sort((a,b)=>b[1]-a[1])[0][0];
  const rows=[
   ['split stream',seg(1.08,1.28),[440,1000]],
   ['after a pause',seg(1.58,1.68),[440,1000]],
@@ -190,6 +222,7 @@ try{
   ['queued before the drop',seg(2.08,DROP),[440,1000]],
   ['after the drop, before the new stream',seg(DROP,3.08),null],
   ['after the reconnect',seg(3.08,3.18),[660,1500]],
+  ['B after A turned off and dropped late',seg(3.58,3.68),[770,1250]],
  ];
  let failed=[];
  for(const [name,win,f] of rows){
@@ -199,6 +232,9 @@ try{
   if(!ok)failed.push(name);
  }
  console.log(`whole render ${N} samples × 2: max |render-sent| ${err([0,N]).toExponential(2)}`);
+ console.log(`held context: waiting A ${JSON.parse(owners).a} B ${JSON.parse(owners).b}; after A's resume ${JSON.parse(owners).afterA}, after B's ${JSON.parse(owners).afterB}`);
+ if(owners!==JSON.stringify({a:false,b:true,afterA:'suspended',afterB:'running'}))failed.push('waiting/resume follow the owner');
+ if(late.owner!=='none')failed.push(`the page's player still holds connection ${late.owner}`);
  assert.deepEqual(failed,[],'every segment as sent');
  assert.deepEqual(errors,[]);
  console.log(`PASS: split, paused and reconnected sound plays every sample once, in order, on its channel (${POLICY})`);

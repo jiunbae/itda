@@ -114,8 +114,8 @@ RFB.prototype._handleMessage=function(){
 };
 RFB.prototype._disconnect=function(){
     clearTimeout(this._itdaResume);this._itdaResume=null;
-    if(this._itdaPlayer?.owner===this)this._itdaPlayer.stop(); // (kept for the next connection)
-    this._itdaPlayer=null;
+    const p=this._itdaPlayer;this._itdaPlayer=null;
+    if(p?.owner===this){p.stop();p.owner=null;} // (kept for the next connection, not this one)
     return disconnect.call(this);
 };
 
@@ -172,6 +172,7 @@ RFB.prototype._normalMsg=function(){
 let pagePlayer=null;
 RFB.prototype.itdaAudio=function(on){
     on=!!on;
+    if(this._itdaPlayer&&this._itdaPlayer.owner!==this)this._itdaPlayer=null; // (since taken by another)
     if(on&&!this._itdaPlayer){
         try{if(!pagePlayer||pagePlayer.ctx.state==='closed')pagePlayer=new Player();}catch(e){return false;}
         if(pagePlayer.owner&&pagePlayer.owner!==this)pagePlayer.stop(); // (another connection's sound)
@@ -180,15 +181,16 @@ RFB.prototype.itdaAudio=function(on){
     if(on)this._itdaPlayer.resume();
     const was=!!this._itdaAudioOn;
     this._itdaAudioOn=on;
-    if(!on&&this._itdaPlayer){this._itdaPlayer.close();if(pagePlayer===this._itdaPlayer)pagePlayer=null;this._itdaPlayer=null;}
+    if(!on&&this._itdaPlayer){this._itdaPlayer.owner=null;this._itdaPlayer.close();if(pagePlayer===this._itdaPlayer)pagePlayer=null;this._itdaPlayer=null;}
     if(this._rfbConnectionState==='connected'&&on!==was){
         if(this._itdaAudioServer)this._itdaAudioSend(on);
         else if(on)this._sendEncodings(); // (answered by the confirmation in the next update)
     }
     return true;
 };
-RFB.prototype.itdaAudioResume=function(){this._itdaPlayer?.resume();};
-RFB.prototype.itdaAudioWaiting=function(){return !!this._itdaPlayer&&!this._itdaPlayer.running;};
+const ownPlayer=rfb=>rfb._itdaPlayer?.owner===rfb?rfb._itdaPlayer:null;
+RFB.prototype.itdaAudioResume=function(){ownPlayer(this)?.resume();};
+RFB.prototype.itdaAudioWaiting=function(){const p=ownPlayer(this);return !!p&&!p.running;};
 const flip = Display.prototype.flip;
 Display.prototype.flip = function (queued) {
     const dirty = this._damageBounds.right > this._damageBounds.left && this._damageBounds.bottom > this._damageBounds.top;
