@@ -5,7 +5,8 @@
 // from now is dropped, so the sound never drifts behind the picture.
 export const RATE = 48000, LEAD = 0.08, MAX_AHEAD = 0.3;
 
-// When to start a chunk, given where the last one ends: null drops it.
+// When to start a chunk, given where the last one ends: null drops it. A stream that ends and
+// begins again keeps its place after what is still queued, so the two never overlap.
 export function schedule(next, now) {
     if (next < now + 0.005) return now + LEAD; // the first chunk, or ran dry: buffer again
     if (next - now > MAX_AHEAD) return null; // a backlog (a stalled link, a hidden tab)
@@ -25,12 +26,18 @@ export class Player {
     constructor(Ctx = globalThis.AudioContext || globalThis.webkitAudioContext) {
         this.ctx = new Ctx({ latencyHint: 'interactive' });
         this.next = 0;
+        this.sources = new Set();
     }
     // Browsers start sound only after a click or key: false while it waits for one.
     get running() { return this.ctx.state === 'running'; }
     resume() { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); }
-    begin() { this.next = 0; }
-    end() {}
+    // Silence what is queued (the connection is gone) and let the context rest until reused.
+    stop() {
+        for (const src of this.sources) try { src.stop(); } catch (_) {}
+        this.sources.clear();
+        this.next = 0;
+        if (this.ctx.state === 'running') this.ctx.suspend?.().catch(() => {});
+    }
     push(bytes) {
         const frames = bytes.byteLength >> 2;
         if (!frames || !this.running) return;
@@ -41,6 +48,8 @@ export class Player {
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
         src.connect(this.ctx.destination);
+        src.onended = () => this.sources.delete(src);
+        this.sources.add(src);
         src.start(at);
         this.next = at + frames / RATE;
     }

@@ -114,7 +114,8 @@ RFB.prototype._handleMessage=function(){
 };
 RFB.prototype._disconnect=function(){
     clearTimeout(this._itdaResume);this._itdaResume=null;
-    this._itdaPlayer?.close();this._itdaPlayer=null;
+    if(this._itdaPlayer?.owner===this)this._itdaPlayer.stop(); // (kept for the next connection)
+    this._itdaPlayer=null;
     return disconnect.call(this);
 };
 
@@ -158,22 +159,28 @@ RFB.prototype._normalMsg=function(){
         if(s.rQwait('QEMU audio',8+len))return false;
         s.rQskipBytes(8);
         const data=s.rQshiftBytes(len,false);
-        if(this._itdaAudioOn)this._itdaPlayer?.push(data);
+        if(this._itdaAudioOn&&this._itdaPlayer?.owner===this)this._itdaPlayer.push(data);
         return true;
     }
-    s.rQskipBytes(4);
-    if(op===1)this._itdaPlayer?.begin();
+    s.rQskipBytes(4); // begin (1), end (0): the player keeps its place either way
     return true;
 };
 // Turn sound on or off. The first time, call it from a click or key, or the browser keeps the
-// sound waiting (itdaAudioWaiting) until the next one (itdaAudioResume).
+// sound waiting (itdaAudioWaiting) until the next one (itdaAudioResume). One player serves the
+// page's connections in turn: a reconnect has no click of its own, and a browser that unlocks
+// each audio context separately (WebKit) would hold a new one's sound until the next click.
+let pagePlayer=null;
 RFB.prototype.itdaAudio=function(on){
     on=!!on;
-    if(on&&!this._itdaPlayer){try{this._itdaPlayer=new Player();}catch(e){return false;}}
+    if(on&&!this._itdaPlayer){
+        try{if(!pagePlayer||pagePlayer.ctx.state==='closed')pagePlayer=new Player();}catch(e){return false;}
+        if(pagePlayer.owner&&pagePlayer.owner!==this)pagePlayer.stop(); // (another connection's sound)
+        pagePlayer.owner=this;this._itdaPlayer=pagePlayer;
+    }
     if(on)this._itdaPlayer.resume();
     const was=!!this._itdaAudioOn;
     this._itdaAudioOn=on;
-    if(!on){this._itdaPlayer?.close();this._itdaPlayer=null;}
+    if(!on&&this._itdaPlayer){this._itdaPlayer.close();if(pagePlayer===this._itdaPlayer)pagePlayer=null;this._itdaPlayer=null;}
     if(this._rfbConnectionState==='connected'&&on!==was){
         if(this._itdaAudioServer)this._itdaAudioSend(on);
         else if(on)this._sendEncodings(); // (answered by the confirmation in the next update)

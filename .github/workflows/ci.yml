@@ -200,6 +200,8 @@ jobs:
         run: node scripts/monitors-e2e.mjs
       - name: Remote sound in the web viewer (QEMU Audio)
         run: node scripts/audio-e2e.mjs
+      - name: Remote sound across a split stream, a pause and a reconnect (offline render)
+        run: node scripts/audio-reconnect-e2e.mjs && AUDIO_POLICY=sticky node scripts/audio-reconnect-e2e.mjs
       - name: Relative pointer lock and the background hint
         run: node scripts/viewer-pointer-e2e.mjs
       - name: Hidden viewer paces servers without Continuous Updates
