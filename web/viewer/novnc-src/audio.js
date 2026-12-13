@@ -27,16 +27,33 @@ export class Player {
         this.ctx = new Ctx({ latencyHint: 'interactive' });
         this.next = 0;
         this.sources = new Set();
+        this.busy = 0; // suspend() / resume() calls not yet settled
     }
     // Browsers start sound only after a click or key: false while it waits for one.
     get running() { return this.ctx.state === 'running'; }
-    resume() { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); }
+    // Call it from the click itself (nothing awaited first), so the browser counts the click.
+    resume() { this.ask('running'); }
     // Silence what is queued (the connection is gone) and let the context rest until reused.
     stop() {
         for (const src of this.sources) try { src.stop(); } catch (_) {}
         this.sources.clear();
         this.next = 0;
-        if (this.ctx.state === 'running') this.ctx.suspend?.().catch(() => {});
+        this.ask('suspended');
+    }
+    // The last call wins. `state` alone can't tell whether one is needed: Chromium changes it
+    // when suspend() is called, WebKit only when it lands, so stop(); resume() in one turn left
+    // WebKit suspended and stop(); resume(); stop() left Chromium running. Both carry out the
+    // calls in order, so while one is in flight the next goes out too. Never retried: a browser
+    // that wants a click first waits for the next resume().
+    ask(want) {
+        const ctx = this.ctx;
+        if (ctx.state === 'closed' || (ctx.state === want && !this.busy)) return;
+        let p;
+        try { p = want === 'running' ? ctx.resume() : ctx.suspend?.(); } catch (_) {}
+        if (!p) return;
+        this.busy++;
+        const settled = () => { this.busy--; };
+        p.then(settled, settled); // (Chromium leaves a resume() overtaken by a suspend() pending)
     }
     push(bytes) {
         const frames = bytes.byteLength >> 2;

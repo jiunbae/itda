@@ -198,6 +198,8 @@ jobs:
         run: node scripts/files-only-connect-e2e.mjs
       - name: Monitors and pointer batching
         run: node scripts/monitors-e2e.mjs
+      - name: Remote sound player, last suspend/resume wins (Chromium and WebKit order)
+        run: node scripts/audio-player-test.mjs
       - name: Remote sound in the web viewer (QEMU Audio)
         run: node scripts/audio-e2e.mjs
       - name: Remote sound across a split stream, a pause and a reconnect (offline render)
