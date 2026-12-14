@@ -6,7 +6,7 @@ const source=fs.readFileSync(new URL('../web/viewer/interaction.js',import.meta.
 const {hpKeysym,hpKeys}=await import('data:text/javascript;base64,'+source.toString('base64'));
 // What the bundled noVNC sends on a Mac or iPad (Keyboard._handleKeyDown's Apple remap).
 const novnc=fs.readFileSync(new URL('../web/viewer/novnc.min.js',import.meta.url),'utf8');
-assert.match(novnc,/case f\.XK_Super_L:s=f\.XK_Alt_L;break;case f\.XK_Super_R:s=f\.XK_Super_L;break;case f\.XK_Alt_L:s=f\.XK_Mode_switch;break;case f\.XK_Alt_R:s=f\.XK_ISO_Level3_Shift/,
+assert.match(novnc,/case ([\w$]+)\.XK_Super_L:s=\1\.XK_Alt_L;break;case \1\.XK_Super_R:s=\1\.XK_Super_L;break;case \1\.XK_Alt_L:s=\1\.XK_Mode_switch;break;case \1\.XK_Alt_R:s=\1\.XK_ISO_Level3_Shift/,
     'noVNC Apple modifier remap changed: review hpKeysym');
 const Super_L=0xffeb,Super_R=0xffec,Alt_L=0xffe9,Alt_R=0xffea,Mode_switch=0xff7e,ISO_Level3_Shift=0xfe03,v=0x76;
 assert.equal(hpKeysym(Alt_L,'MetaLeft'),Super_L,'⌘ left is Command');
