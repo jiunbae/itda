@@ -24,6 +24,15 @@ const key = novnc.match(/[\w$]+\.decode\("([A-Za-z0-9+/=]+)"\)/)[1]; // (any min
 const probeCfg = novnc.match(/\{codec:"(avc1\.[0-9a-f]{6})",codedWidth:(\d+),codedHeight:(\d+),optimizeForLatency:!0\}/);
 assert(probeCfg, "noVNC's H.264 check config not found in novnc.min.js");
 const cfgOf = { codec: probeCfg[1], codedWidth: +probeCfg[2], codedHeight: +probeCfg[3], optimizeForLatency: true };
+// The check's declared size must fit its test frame's level (H.264 Table A-1, max frame size in
+// macroblocks): Chrome on macOS fails noVNC's 16x16 level 2.0 frame declared as 1920x1080 and then
+// never asks for H.264, which WebKit (where CI runs this) wouldn't show. Static, any browser.
+{
+  const probe = Buffer.from(key, "base64"), sps = probe.indexOf(Buffer.from([0, 0, 1, 0x67]));
+  const level = probe[sps + 6], maxFS = { 9: 99, 10: 99, 11: 396, 12: 396, 13: 396, 20: 396, 21: 792, 22: 1620, 30: 1620, 31: 3600, 32: 5120, 40: 8192, 41: 8192, 42: 8704, 50: 22080, 51: 36864, 52: 36864 }[level];
+  const mbs = Math.ceil(cfgOf.codedWidth / 16) * Math.ceil(cfgOf.codedHeight / 16);
+  assert(sps >= 0 && maxFS && mbs <= maxFS, `noVNC's H.264 check declares ${cfgOf.codedWidth}x${cfgOf.codedHeight} (${mbs} macroblocks) for a level ${level / 10} test frame (at most ${maxFS}): Chrome on macOS would never ask for H.264`);
+}
 const engine = process.env.ENGINE || "chromium";
 const exe = engine === "chromium" ? process.env.CHROMIUM : process.env.WEBKIT;
 const browser = await pw[engine].launch(exe ? { executablePath: exe } : {});
