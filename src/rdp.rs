@@ -633,7 +633,9 @@ impl Bridge {
             }
             Processed::ChannelFailed(e) => {
                 crate::log!("rdp clipboard: {e}; clipboard off for this session");
-                self.clip = None;
+                if let Some(m) = clip_off(&mut self.clip) {
+                    self.out.send(m)?;
+                }
             }
         }
         Ok(true)
@@ -1306,6 +1308,14 @@ impl Clip {
     }
 }
 
+/// Turn the clipboard off for the session; what the viewer is told, if anything. A viewer
+/// offered the Extended Clipboard gets capabilities with no formats in its place (noVNC
+/// takes new ones at any time), so it stops offering text into a channel that's gone;
+/// a classic CutText viewer has nothing to withdraw (its text is dropped from now on).
+fn clip_off(clip: &mut Option<Clip>) -> Option<Vec<u8>> {
+    clip.take().filter(|c| c.ext).map(|_| rfb::clip_msg(CLIP_CAPS, &[]))
+}
+
 /// Text for Windows' CF_UNICODETEXT: CRLF line ends.
 fn windows_text(t: &str) -> String {
     t.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -1929,6 +1939,21 @@ mod tests {
     fn clipboard_text_forms() {
         assert_eq!(windows_text("a\nb\r\nc"), "a\r\nb\r\nc");
         assert_eq!(rfb::cut_text_latin1("café\r\n안"), [&[3u8, 0, 0, 0, 0, 0, 0, 6][..], b"caf\xe9\n?"].concat());
+    }
+
+    /// The clipboard failing withdraws what the viewer was offered: capabilities with no
+    /// formats for an Extended Clipboard viewer, nothing for a classic one or none at all.
+    #[test]
+    fn clipboard_off_withdraws_the_viewer_offer() {
+        let mut clip = Some(Clip::new(ClipEvents::default()));
+        clip.as_mut().unwrap().ext = true;
+        let m = clip_off(&mut clip).expect("an Extended Clipboard viewer is told");
+        assert!(clip.is_none());
+        assert_eq!(m, [&[3u8, 0, 0, 0][..], &(-4i32).to_be_bytes(), &CLIP_CAPS.to_be_bytes()].concat());
+        let mut classic = Some(Clip::new(ClipEvents::default()));
+        assert_eq!(clip_off(&mut classic), None);
+        assert!(classic.is_none());
+        assert_eq!(clip_off(&mut None), None);
     }
 
     /// A real session with the clipboard channel, fed host PDUs as pump does: one too big is
