@@ -13,7 +13,7 @@ use ironrdp_core::impl_as_any;
 use ironrdp_pdu::PduResult;
 use ironrdp_rdpdr::pdu::efs::{
     ClientDriveQueryDirectoryResponse, ClientDriveQueryInformationResponse, ClientDriveSetInformationResponse, CreateDisposition, DeviceControlRequest, DeviceCreateResponse, DeviceIoResponse, FileInformationClass, Information, NtStatus,
-    ServerDeviceAnnounceResponse, ServerDriveIoRequest,
+    ServerDeviceAnnounceResponse, ServerDriveIoRequest, ServerDriveQueryDirectoryRequest,
 };
 use ironrdp_rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp_rdpdr::pdu::RdpdrPdu;
@@ -61,6 +61,23 @@ fn create_result(msgs: &[SvcMessage]) -> Option<(u32, u32)> {
     let b = msgs.first()?.encode_unframed_pdu().ok()?;
     let word = |at: usize| b.get(at..at + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
     Some((word(12)?, word(16)?))
+}
+
+/// A directory query's answer: the (name, size) of the entry it lists, from its encoded
+/// DR_DRIVE_QUERY_DIRECTORY_RSP (a FILE_BOTH_DIRECTORY_INFORMATION, the only class the backend
+/// answers), if it lists one.
+fn listed(msgs: &[SvcMessage]) -> Option<(String, i64)> {
+    let b = msgs.first()?.encode_unframed_pdu().ok()?;
+    let at = |i: usize, n: usize| b.get(i..i + n);
+    // Header, device id, completion id, status (12), buffer length (16), then the buffer (20):
+    // the size (EndOfFile) at +40, the name's length at +60 and the name (UTF-16) at +93.
+    if at(12, 4)? != [0; 4] {
+        return None;
+    }
+    let size = i64::from_le_bytes(at(60, 8)?.try_into().ok()?);
+    let len = u32::from_le_bytes(at(80, 4)?.try_into().ok()?) as usize;
+    let name: Vec<u16> = at(113, len)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    Some((String::from_utf16(&name).ok()?, size))
 }
 
 /// Whether the PC's `path` ("\dir\file"; with `pattern`, a directory query "\dir\*") stays
@@ -173,6 +190,26 @@ impl RdpdrBackend for Confined {
             ServerDriveIoRequest::DeviceCloseRequest(r) => {
                 self.open.remove(&r.device_io_request.file_id);
             }
+            // The backend lists each entry with the metadata of what it leads to: one that leads
+            // out of the folder (a symlink) is left out, as opening it is refused.
+            ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => {
+                let initial = r.initial_query > 0;
+                let dir = if initial { r.path.strip_suffix('*').map(|p| self.base.join(p.trim_start_matches('\\').replace('\\', "/"))) } else { self.open.get(&r.device_io_request.file_id).cloned() };
+                let next = ServerDriveQueryDirectoryRequest { initial_query: 0, ..r.clone() };
+                let mut out = self.inner.handle_drive_io_request(req.clone())?;
+                let Some(dir) = dir else { return Ok(out) };
+                let mut skipped = false;
+                while let Some((name, _)) = listed(&out).filter(|(n, _)| !resolves_inside(&self.base, dir.join(n))) {
+                    crate::log!("rdp drive: kept from a listing an entry leading outside the shared folder: {name:?}");
+                    skipped = true;
+                    out = self.inner.handle_drive_io_request(ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(next.clone()))?;
+                }
+                // A first ask that found only those: "no such file", as for an empty folder.
+                if initial && skipped && listed(&out).is_none() {
+                    return answer(&req, NtStatus::NO_SUCH_FILE);
+                }
+                return Ok(out);
+            }
             ServerDriveIoRequest::DeviceReadRequest(r) => r.length = r.length.min(READ_MAX),
             ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => {
                 if let FileInformationClass::Disposition(d) = &r.set_buffer {
@@ -217,6 +254,67 @@ mod tests {
         // named "*" may point anywhere).
         std::os::unix::fs::symlink(root.join("secret.txt"), base.join("*")).unwrap();
         assert!(!inside(&base, "\\*", false) && !inside(&base, "\\sub\\*", false));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn listings_omit_symlinks_out() {
+        use ironrdp_rdpdr::pdu::efs::*;
+        let root = std::env::temp_dir().join(format!("itda-drive-l-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shared = root.join("shared");
+        std::fs::create_dir_all(shared.join("sub")).unwrap();
+        std::fs::create_dir_all(shared.join("only")).unwrap();
+        std::fs::write(shared.join("sub").join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("secret.txt"), b"outside").unwrap();
+        std::os::unix::fs::symlink(root.join("secret.txt"), shared.join("out.txt")).unwrap();
+        std::os::unix::fs::symlink(&root, shared.join("outdir")).unwrap();
+        std::os::unix::fs::symlink(shared.join("sub").join("a.txt"), shared.join("in.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("secret.txt"), shared.join("only").join("out.txt")).unwrap();
+        let base = shared.canonicalize().unwrap();
+        let mut d = Confined::new(base.clone());
+        let io = |major, file_id| DeviceIoRequest { device_id: 1, file_id, completion_id: 7, major_function: major, minor_function: MinorFunction::from(0) };
+        let list = |d: &mut Confined, dir: &str| {
+            let create = ServerDriveIoRequest::ServerCreateDriveRequest(DeviceCreateRequest {
+                device_io_request: io(MajorFunction::Create, 0),
+                desired_access: DesiredAccess::empty(),
+                allocation_size: 0,
+                file_attributes: FileAttributes::empty(),
+                shared_access: SharedAccess::empty(),
+                create_disposition: CreateDisposition::FILE_OPEN,
+                create_options: CreateOptions::FILE_DIRECTORY_FILE,
+                path: dir.into(),
+            });
+            let (_, id) = create_result(&d.handle_drive_io_request(create).unwrap()).unwrap();
+            let mut names = Vec::new();
+            for initial in std::iter::once(1).chain(std::iter::repeat(0)) {
+                let q = ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(ServerDriveQueryDirectoryRequest {
+                    device_io_request: io(MajorFunction::DirectoryControl, id),
+                    file_info_class_lvl: FileInformationClassLevel::FILE_BOTH_DIRECTORY_INFORMATION,
+                    initial_query: initial,
+                    path: format!("{}\\*", dir.trim_end_matches('\\')),
+                });
+                let out = d.handle_drive_io_request(q).unwrap();
+                let status = create_result(&out).unwrap().0;
+                match listed(&out) {
+                    Some((name, size)) => names.push((name, size)),
+                    None => {
+                        // NO_SUCH_FILE on the first ask, NO_MORE_FILES after.
+                        assert_eq!(status, if initial == 1 { 0xC000_000F } else { 0x8000_0006 }, "how {dir:?} ends");
+                        break;
+                    }
+                }
+            }
+            d.handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(DeviceCloseRequest { device_io_request: io(MajorFunction::Close, id) })).unwrap();
+            names.sort();
+            names
+        };
+        let names = list(&mut d, "\\");
+        let only: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).filter(|n| !n.starts_with('.')).collect();
+        assert_eq!(only, ["in.txt", "only", "sub"], "symlinks out aren't listed (an in-folder one is)");
+        assert_eq!(names.iter().find(|(n, _)| n == "in.txt").unwrap().1, 1, "an in-folder symlink reports its target");
+        // A folder whose every entry leads out reads as empty, as an empty one does.
+        assert!(list(&mut d, "\\only").iter().all(|(n, _)| n.starts_with('.')));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
