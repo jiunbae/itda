@@ -17,7 +17,7 @@ const block = viewer.slice(viewer.indexOf("const viewerTrace = (() => {"), viewe
 assert(block.length > 200, "viewerTrace not found in viewer.js");
 // noVNC's own H.264 probe frame and config (1920x1080 key frame).
 const novnc = fs.readFileSync(path.join(root, "novnc.min.js"), "utf8");
-const key = novnc.match(/Ne\.decode\("([A-Za-z0-9+/=]+)"\)/)[1];
+const key = novnc.match(/[\w$]+\.decode\("([A-Za-z0-9+/=]+)"\)/)[1]; // (any minified name)
 const engine = process.env.ENGINE || "chromium";
 const exe = engine === "chromium" ? process.env.CHROMIUM : process.env.WEBKIT;
 const browser = await pw[engine].launch(exe ? { executablePath: exe } : {});
