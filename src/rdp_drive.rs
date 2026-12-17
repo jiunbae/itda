@@ -194,12 +194,22 @@ impl RdpdrBackend for Confined {
             // out of the folder (a symlink) is left out, as opening it is refused.
             ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => {
                 let initial = r.initial_query > 0;
-                let dir = if initial { r.path.strip_suffix('*').map(|p| self.base.join(p.trim_start_matches('\\').replace('\\', "/"))) } else { self.open.get(&r.device_io_request.file_id).cloned() };
+                // A first ask names its entry after the folder asked for, the later ones after the
+                // handle's path (as opened: the backend keeps it through renames, and so does
+                // `open`), so a first ask is only for the handle's own folder. (A first ask for one
+                // name, not "*", lists the path asked for, checked above.)
+                let asked = r.path.strip_suffix('*').filter(|_| initial).map(|p| self.base.join(p.trim_start_matches('\\').replace('\\', "/")));
+                let dir = self.open.get(&r.device_io_request.file_id).cloned();
+                if asked.is_some() && asked != dir {
+                    crate::log!("rdp drive: refused a listing of a folder other than the one open: {:?}", r.path);
+                    return answer(&req, NtStatus::ACCESS_DENIED);
+                }
                 let next = ServerDriveQueryDirectoryRequest { initial_query: 0, ..r.clone() };
                 let mut out = self.inner.handle_drive_io_request(req.clone())?;
-                let Some(dir) = dir else { return Ok(out) };
+                let Some(dir) = dir.filter(|_| asked.is_some() || !initial) else { return Ok(out) };
                 let mut skipped = false;
-                while let Some((name, _)) = listed(&out).filter(|(n, _)| !resolves_inside(&self.base, dir.join(n))) {
+                // (Fail closed: an entry that doesn't resolve at all counts as outside.)
+                while let Some((name, _)) = listed(&out).filter(|(n, _)| !dir.join(n).canonicalize().is_ok_and(|real| real.starts_with(&self.base))) {
                     crate::log!("rdp drive: kept from a listing an entry leading outside the shared folder: {name:?}");
                     skipped = true;
                     out = self.inner.handle_drive_io_request(ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(next.clone()))?;
@@ -315,6 +325,88 @@ mod tests {
         assert_eq!(names.iter().find(|(n, _)| n == "in.txt").unwrap().1, 1, "an in-folder symlink reports its target");
         // A folder whose every entry leads out reads as empty, as an empty one does.
         assert!(list(&mut d, "\\only").iter().all(|(n, _)| n.starts_with('.')));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Lists of one handle can't show what leads outside, however the PC mixes folders and
+    /// renames: the backend names later entries after the handle's path as opened.
+    #[test]
+    fn listings_follow_the_handle() {
+        use ironrdp_rdpdr::pdu::efs::*;
+        let root = std::env::temp_dir().join(format!("itda-drive-m-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shared = root.join("shared");
+        std::fs::create_dir_all(shared.join("a")).unwrap();
+        std::fs::create_dir_all(shared.join("b")).unwrap();
+        std::fs::write(root.join("secret.txt"), b"outside secret").unwrap();
+        let names = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"];
+        // a: symlinks out; b: plain files under the same names, but the one it lists first a
+        // symlink out (so a first ask for b skips it and asks the backend on).
+        for n in names {
+            std::fs::write(shared.join("b").join(n), b"b").unwrap();
+            std::os::unix::fs::symlink(root.join("secret.txt"), shared.join("a").join(n)).unwrap();
+        }
+        loop {
+            let first = std::fs::read_dir(shared.join("b")).unwrap().next().unwrap().unwrap().path();
+            if first.is_symlink() {
+                break;
+            }
+            std::fs::remove_file(&first).unwrap();
+            std::os::unix::fs::symlink(root.join("secret.txt"), &first).unwrap();
+        }
+        assert!(std::fs::read_dir(shared.join("b")).unwrap().any(|e| !e.unwrap().path().is_symlink()), "b keeps a plain file");
+        let base = shared.canonicalize().unwrap();
+        let mut d = Confined::new(base.clone());
+        let io = |major, file_id| DeviceIoRequest { device_id: 1, file_id, completion_id: 7, major_function: major, minor_function: MinorFunction::from(0) };
+        let open = |d: &mut Confined, path: &str| {
+            let create = ServerDriveIoRequest::ServerCreateDriveRequest(DeviceCreateRequest {
+                device_io_request: io(MajorFunction::Create, 0),
+                desired_access: DesiredAccess::empty(),
+                allocation_size: 0,
+                file_attributes: FileAttributes::empty(),
+                shared_access: SharedAccess::empty(),
+                create_disposition: CreateDisposition::FILE_OPEN,
+                create_options: CreateOptions::FILE_DIRECTORY_FILE,
+                path: path.into(),
+            });
+            create_result(&d.handle_drive_io_request(create).unwrap()).unwrap().1
+        };
+        let query = |d: &mut Confined, id, initial, path: &str| {
+            let q = ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(ServerDriveQueryDirectoryRequest {
+                device_io_request: io(MajorFunction::DirectoryControl, id),
+                file_info_class_lvl: FileInformationClassLevel::FILE_BOTH_DIRECTORY_INFORMATION,
+                initial_query: initial,
+                path: path.into(),
+            });
+            d.handle_drive_io_request(q).unwrap()
+        };
+        let secret = b"outside secret".len() as i64;
+        // Every size listed by asking on: none is the secret's.
+        let rest = |d: &mut Confined, id| {
+            for _ in 0..names.len() + 2 {
+                if let Some((n, size)) = listed(&query(d, id, 0, "")) {
+                    assert_ne!(size, secret, "{n:?} listed with the metadata of a file outside");
+                }
+            }
+        };
+        // A first ask on a's handle for b's folder: refused (else b's first entry, then a's
+        // symlinks out under b's next names).
+        let a = open(&mut d, "\\a");
+        let out = query(&mut d, a, 1, "\\b\\*");
+        assert_ne!(listed(&out).map(|(_, s)| s), Some(secret), "a first ask listed the metadata of a file outside");
+        assert_eq!(create_result(&out).unwrap().0, 0xC000_0022, "a listing of another folder is refused");
+        rest(&mut d, a);
+        // Its own folder (and the root's, as "\*" on "\"): asked as before.
+        let b = open(&mut d, "\\b");
+        assert_eq!(listed(&query(&mut d, b, 1, "\\b\\*")).map(|(_, s)| s), Some(1));
+        let top = open(&mut d, "\\");
+        assert!(listed(&query(&mut d, top, 1, "\\*")).is_some());
+        // b's handle renamed to c, and a put in b's place: the backend names b's next entries
+        // after "\b" still, so they're checked there (the symlinks out), not under "\c".
+        let rename = ServerDriveIoRequest::ServerDriveSetInformationRequest(ServerDriveSetInformationRequest { device_io_request: io(MajorFunction::SetInformation, b), set_buffer: FileInformationClass::Rename(FileRenameInformation { replace_if_exists: Boolean::False, file_name: "\\c".into() }) });
+        assert_eq!(create_result(&d.handle_drive_io_request(rename).unwrap()).unwrap().0, 0);
+        std::fs::rename(base.join("a"), base.join("b")).unwrap();
+        rest(&mut d, b);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
