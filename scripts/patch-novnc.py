@@ -210,3 +210,17 @@ assert s.count(needle)==1
 s=s.replace(needle,'''            const [,,,, dx, dy, dw, dh] = args;
             this._damage(dx, dy, dw, dh);''',1)
 p.write_text(s)
+# noVNC's H.264 check decodes its 16×16 test frame (level 2.0) with the decoder configured for
+# 1920×1080. Chrome on macOS rejects that (EncodingError, a size beyond the stream's level) though
+# it decodes real 1080p video, so noVNC never asked for H.264 there. Declare the frame's own size;
+# the check, its frame, isConfigSupported and the frame-out condition stay as they are.
+p=Path(sys.argv[1])/'package/core/util/browser.js'
+s=p.read_text()
+needle='''        codec: 'avc1.42401f',
+        codedWidth: 1920,
+        codedHeight: 1080,'''
+assert s.count(needle)==1
+s=s.replace(needle,'''        codec: 'avc1.42401f',
+        codedWidth: 16,
+        codedHeight: 16,''',1)
+p.write_text(s)
