@@ -23,3 +23,9 @@ eq(frames([...sps, ...pps, ...idr(1), ...idr(0), ...idr(0), ...idr(0), ...p(1), 
 eq(frames([...sps, ...pps, ...idr(1), ...p(1), ...p(1)]),
   [[len(sps, pps, idr(1)), true], [len(p(1)), false], [len(p(1)), false]], 'single-slice frames');
 console.log('PASS: H.264 frames in several slices stay one chunk; single-slice frames still split');
+
+// Each H.264 context keeps its own SPS fields (patch-novnc.py): on the global self, a key frame
+// without SPS took another connection's or rectangle's codec, or threw before any SPS.
+const owners = [...src.matchAll(/([\w$]+)\._(?:profileIdc|constraintSet|levelIdc)\b/g)].map((m) => m[1]);
+if (owners.length <= 3 || owners.some((o) => o !== 'this')) throw Error(`H.264 SPS fields not kept per context: ${[...new Set(owners)]} (${owners.length})`);
+console.log('PASS: H.264 SPS fields stay on each context');

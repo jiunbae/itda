@@ -135,6 +135,10 @@ s=s.replace(needle,'''            if (slice) {
                 }
                 break;
             }''',1)
+# Each H264Context keeps its own SPS fields (its constructor's null), not the global self: a key frame without SPS took another connection's or rectangle's codec, or threw before any SPS.
+for f, n in (('_profileIdc', 3), ('_constraintSet', 2), ('_levelIdc', 2)):
+    assert s.count('self.'+f)==n and s.count('this.'+f)==1, f
+    s=s.replace('self.'+f, 'this.'+f)
 p.write_text(s)
 
 # Itda's scaled video (pseudo-encoding 'ITDS' = enc::ENC_ITDA_SCALED_VIDEO, listed with H.264):
