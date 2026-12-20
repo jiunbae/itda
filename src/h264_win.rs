@@ -238,7 +238,7 @@ impl H264 {
             }
             // An IDR without parameter sets in-band: take them from the output type
             // (MF_MT_MPEG_SEQUENCE_HEADER), so a decoder can start here.
-            let nal = |t: u8| out.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 31 == t);
+            let nal = |t: u8| nal_types(&out).any(|kind| kind == t);
             if nal(5) && !nal(7) {
                 if let Ok(mt) = self.mft.t.GetOutputCurrentType(0) {
                     if let Ok(n) = mt.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
@@ -253,6 +253,11 @@ impl H264 {
             Ok(out)
         }
     }
+}
+
+/// Both Annex B start codes end in 00 00 01.
+fn nal_types(bytes: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    bytes.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31)
 }
 
 impl VideoEncode for H264 {
@@ -296,6 +301,23 @@ pub fn video(w: usize, h: usize, vw: usize, vh: usize) -> Option<Video> {
 mod tests {
     use super::*;
 
+    /// The SEI and IDR can use shorter prefixes than the parameter sets.
+    #[test]
+    fn annex_b_mixed_prefixes() {
+        let headers = [0x09, 0x67, 0x68, 0x06, 0x65];
+        for all_four in [false, true] {
+            let mut stream = Vec::new();
+            for (i, &header) in headers.iter().enumerate() {
+                if i < 3 || all_four {
+                    stream.push(0);
+                }
+                stream.extend_from_slice(&[0, 0, 1, header, 0x88, 0x80]);
+            }
+            let types: Vec<u8> = nal_types(&stream).collect();
+            assert_eq!(types, [9, 7, 8, 6, 5], "all_four={all_four}");
+        }
+    }
+
     /// Where Media Foundation's encoder exists (a desktop Windows; not every CI image), its
     /// first frame is an IDR with SPS/PPS and a nearly unchanged frame is small.
     #[test]
@@ -306,7 +328,7 @@ mod tests {
         };
         let mut px: Vec<u32> = (0..640 * 360).map(|i| (i as u32).wrapping_mul(2654435761) & 0xff_ffff).collect();
         let first = e.encode(&px, 640, true).unwrap();
-        let types: Vec<u8> = first.windows(4).enumerate().filter(|(_, w)| *w == [0, 0, 0, 1]).map(|(i, _)| first[i + 4] & 31).collect();
+        let types: Vec<u8> = nal_types(&first).collect();
         assert!(types.contains(&7) && types.contains(&8) && types.contains(&5), "{types:?}");
         // One reference picture; BT.709 when the stream says (any decoder assumes it otherwise).
         let sps = crate::yuv::sps::parse(&first).unwrap();
