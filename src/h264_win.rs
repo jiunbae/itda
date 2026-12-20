@@ -238,7 +238,7 @@ impl H264 {
             }
             // An IDR without parameter sets in-band: take them from the output type
             // (MF_MT_MPEG_SEQUENCE_HEADER), so a decoder can start here.
-            let nal = |t: u8| out.windows(5).any(|w| w[..4] == [0, 0, 0, 1] && w[4] & 31 == t);
+            let nal = |t: u8| out.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 31 == t);
             if nal(5) && !nal(7) {
                 if let Ok(mt) = self.mft.t.GetOutputCurrentType(0) {
                     if let Ok(n) = mt.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
