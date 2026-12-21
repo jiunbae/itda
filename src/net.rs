@@ -86,6 +86,8 @@ pub struct Shared {
     pub auto_reconnect: AtomicBool,
     /// Reconnect attempts so far (0 = connected), for the overlay.
     pub attempt: AtomicU32,
+    /// Which connection `out` writes to; changes only together with `out`, under its lock.
+    pub conn: AtomicU32,
     pub fb_w: AtomicU32,
     pub fb_h: AtomicU32,
     pub updates: AtomicU64,
@@ -129,6 +131,7 @@ pub fn init(out: TcpStream, w: u16, h: u16) -> io::Result<()> {
         hwnd: AtomicIsize::new(0),
         auto_reconnect: AtomicBool::new(true),
         attempt: AtomicU32::new(0),
+        conn: AtomicU32::new(0),
         fb_w: AtomicU32::new(w as u32),
         fb_h: AtomicU32::new(h as u32),
         updates: AtomicU64::new(0),
@@ -169,6 +172,59 @@ impl Shared {
     pub fn key(&self, down: bool, sym: u32) {
         let [a, b, c, d] = sym.to_be_bytes();
         self.send(&[4, down as u8, 0, 0, a, b, c, d]);
+    }
+
+    /// A key combination: every press in order, then the releases in reverse, in one write
+    /// under one lock, so all of it goes to the same connection.
+    pub fn key_combo(&self, combo: &[u32]) {
+        let mut m = Vec::with_capacity(16 * combo.len());
+        for (down, &sym) in combo.iter().map(|k| (true, k)).chain(combo.iter().rev().map(|k| (false, k))) {
+            let [a, b, c, d] = sym.to_be_bytes();
+            m.extend_from_slice(&[4, down as u8, 0, 0, a, b, c, d]);
+        }
+        let mut out = self.out.lock().unwrap();
+        #[cfg(test)]
+        crate::ui::reconnect_tests::tag_read();
+        let _ = out.write_all(&m);
+    }
+
+    /// Send a key event and return the connection it was written to (read under the same
+    /// lock as the write, so a reconnect can't come between them).
+    pub fn key_on(&self, down: bool, sym: u32) -> u32 {
+        let mut out = self.out.lock().unwrap();
+        let conn = self.conn.load(SeqCst);
+        #[cfg(test)]
+        crate::ui::reconnect_tests::tag_read();
+        let [a, b, c, d] = sym.to_be_bytes();
+        let _ = out.write_all(&[4, down as u8, 0, 0, a, b, c, d]);
+        conn
+    }
+
+    /// Release a key only on the connection that got its press.
+    pub fn key_up_on(&self, conn: u32, sym: u32) {
+        let mut out = self.out.lock().unwrap();
+        if self.conn.load(SeqCst) == conn {
+            let [a, b, c, d] = sym.to_be_bytes();
+            let _ = out.write_all(&[4, 0, 0, 0, a, b, c, d]);
+        }
+    }
+
+    /// A pointer event: `mask` gets the connection it goes to and gives the buttons (None:
+    /// send nothing). The position is kept inside the current screen. Returns the connection.
+    pub fn pointer_on(&self, x: u16, y: u16, mask: impl FnOnce(u32) -> Option<u8>) -> u32 {
+        let mut out = self.out.lock().unwrap();
+        let conn = self.conn.load(SeqCst);
+        #[cfg(test)]
+        crate::ui::reconnect_tests::tag_read();
+        if let Some(m) = mask(conn) {
+            let (w, h) = self.size();
+            let x = x.min(w.saturating_sub(1) as u16);
+            let y = y.min(h.saturating_sub(1) as u16);
+            let [x0, x1] = x.to_be_bytes();
+            let [y0, y1] = y.to_be_bytes();
+            let _ = out.write_all(&[5, m, x0, x1, y0, y1]);
+        }
+        conn
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -346,16 +402,30 @@ pub fn spawn(mut reader: BufReader<Rx>, dial: Dial, creds: Creds) {
                     s.video_took(Duration::ZERO);
                     *s.not_before.lock().unwrap() = None;
                     s.screens.lock().unwrap().clear();
-                    *s.out.lock().unwrap() = sess.writer;
+                    // The new size is public before anything is written to the new
+                    // connection (a pointer sent to it is kept inside it).
+                    // The screen is resized first; its new size becomes public together with the
+                    // new connection and writer, in one critical section of `out` (a send
+                    // reads the size under the same lock).
                     let (w, h) = (sess.width as u32, sess.height as u32);
-                    if s.size() != (w, h) {
-                        if !s.fb.lock().unwrap().resize(w as usize, h as usize) {
-                            *s.error.lock().unwrap() = Some(tr!("net.noResizeMemory").into());
-                            s.post(WM_NETERR);
-                            return;
+                    let resized = s.size() != (w, h);
+                    if resized && !s.fb.lock().unwrap().resize(w as usize, h as usize) {
+                        *s.error.lock().unwrap() = Some(tr!("net.noResizeMemory").into());
+                        s.post(WM_NETERR);
+                        return;
+                    }
+                    #[cfg(test)]
+                    crate::ui::reconnect_tests::swap_point();
+                    {
+                        let mut out = s.out.lock().unwrap();
+                        if resized {
+                            s.fb_w.store(w, Relaxed);
+                            s.fb_h.store(h, Relaxed);
                         }
-                        s.fb_w.store(w, Relaxed);
-                        s.fb_h.store(h, Relaxed);
+                        s.conn.fetch_add(1, SeqCst);
+                        *out = sess.writer;
+                    }
+                    if resized {
                         s.post(WM_RESIZED);
                     }
                     s.attempt.store(0, Relaxed);
