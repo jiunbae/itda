@@ -211,8 +211,8 @@ run: try {
     const asked = await s.request(n, 5000); check(asked, 'reset update: the viewer asked for it');
     n++; s.send(updates([p(4), 0], [idr(5), 1]));
     check(!!await wait(([w, k]) => { const l = decoders.filter(d => d.config?.codedWidth === w); return l.length === k + 1 && l[k - 1].queue.length === 1 && l[k].queue.length === 1; }, [W, before]), 'reset update: the old and the new context each hold a frame');
-    await page.evaluate(([w, k]) => { const old = decoders.filter(d => d.config?.codedWidth === w)[k - 1]; setTimeout(() => old.failNow()); }, [W, before]);
-    await new Promise(r => setTimeout(r, 200));
+    // The failure runs in a timer (a page error if it throws), and hold is let go only after it.
+    await page.evaluate(([w, k]) => new Promise(done => { const old = decoders.filter(d => d.config?.codedWidth === w)[k - 1]; setTimeout(() => { try { old.failNow(); } finally { done(); } }); }), [W, before]);
     await page.evaluate(() => { window.hold = false; });
     check(await shows(5), 'reset update: the new context\'s key frame is drawn');
     check(errors.length === errs4, `reset update: the reset context's EncodingError is no page error (${errors.slice(errs4).join(' | ')})`);
