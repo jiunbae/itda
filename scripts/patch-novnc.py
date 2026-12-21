@@ -139,6 +139,79 @@ s=s.replace(needle,'''            if (slice) {
 for f, n in (('_profileIdc', 3), ('_constraintSet', 2), ('_levelIdc', 2)):
     assert s.count('self.'+f)==n and s.count('this.'+f)==1, f
     s=s.replace('self.'+f, 'this.'+f)
+# A decoder error (WebKit: "EncodingError: Decoder failure") closes the decoder, and the frames it
+# was still decoding never come out. Their pending entries stayed unresolved: the display's render
+# queue waited on them for good, and with it the RFB message loop (flush), so even the next key
+# frame on the same connection was never read. Let them go (failed: the display skips them), and
+# the next key frame configures a new decoder (as for any closed one). That EncodingError (a frame
+# the decoder could not decode) is then handled: logged once with its cause, not thrown (it was an
+# uncaught page error). Any other decoder error, or one from a decoder no longer current, is thrown
+# as before. Callbacks name their decoder: a replaced one's late output or error leaves the current
+# one alone. A decode() that throws at once lets its pending entry go the same way.
+needle='''        if (this._decoder === null || this._decoder.state === 'closed') {
+            this._decoder = new VideoDecoder({
+                output: frame => this._handleFrame(frame),
+                error: e => this._handleError(e),
+            });
+        }'''
+assert s.count(needle)==1
+s=s.replace(needle,'''        if (this._decoder === null || this._decoder.state === 'closed') {
+            const decoder = new VideoDecoder({
+                output: frame => this._handleFrame(frame, decoder),
+                error: e => this._handleError(e, decoder),
+            });
+            this._decoder = decoder;
+        }''',1)
+needle='''    _handleFrame(frame) {
+        let pending = this._pendingFrames.shift();'''
+assert s.count(needle)==1
+s=s.replace(needle,'''    _handleFrame(frame, decoder) {
+        if (decoder !== this._decoder) {
+            frame.close();
+            return;
+        }
+        let pending = this._pendingFrames.shift();''',1)
+needle='''    _handleError(e) {
+        throw new Error("Failed to decode frame: " + e.message);
+    }'''
+assert s.count(needle)==1
+s=s.replace(needle,'''    _handleError(e, decoder) {
+        if (decoder === this._decoder) {
+            const pending = this._pendingFrames;
+            this._pendingFrames = [];
+            for (const p of pending) {
+                this._failPending(p);
+            }
+            if (e?.name === 'EncodingError' && decoder.state === 'closed') {
+                Log.Error("Failed to decode frame: " + e.message + " (EncodingError; " +
+                          pending.length + " frame(s) dropped, waiting for a key frame)");
+                return;
+            }
+        }
+        throw new Error("Failed to decode frame: " + e.message);
+    }
+
+    _failPending(pending) {
+        pending.failed = true;
+        pending.resolve();
+    }''',1)
+needle='''            try {
+                this._decoder.decode(chunk);
+            } catch (e) {
+                Log.Warn("Failed to decode:", e);
+            }'''
+assert s.count(needle)==1
+s=s.replace(needle,'''            try {
+                this._decoder.decode(chunk);
+            } catch (e) {
+                Log.Warn("Failed to decode:", e);
+                const at = this._pendingFrames.indexOf(result);
+                if (at !== -1) {
+                    this._pendingFrames.splice(at, 1);
+                }
+                this._failPending(result);
+            }''',1)
+assert s.count('pending.failed = true;')==1 and s.count('this._failPending(')==2 and s.count('Log.Error("Failed to decode frame: ')==1
 p.write_text(s)
 
 # Itda's scaled video (pseudo-encoding 'ITDS' = enc::ENC_ITDA_SCALED_VIDEO, listed with H.264):
@@ -213,6 +286,16 @@ needle='''            const [,, sw, sh, dx, dy] = args;
 assert s.count(needle)==1
 s=s.replace(needle,'''            const [,,,, dx, dy, dw, dh] = args;
             this._damage(dx, dy, dw, dh);''',1)
+# A frame whose decoder failed (h264.js above) has nothing to draw: the queue goes on past it.
+needle='''                    } else {
+                        let display = this;
+                        a.frame.promise.then(() => {'''
+assert s.count(needle)==1
+s=s.replace(needle,'''                    } else if (a.frame.failed) {
+                        // Its decoder failed: nothing to draw.
+                    } else {
+                        let display = this;
+                        a.frame.promise.then(() => {''',1)
 p.write_text(s)
 # noVNC's H.264 check decodes its 16×16 test frame (level 2.0) with the decoder configured for
 # 1920×1080. Chrome on macOS rejects that (EncodingError, a size beyond the stream's level) though
