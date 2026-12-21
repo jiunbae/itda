@@ -163,17 +163,6 @@ impl Shared {
         }
     }
 
-    pub fn pointer(&self, mask: u8, x: u16, y: u16) {
-        let [x0, x1] = x.to_be_bytes();
-        let [y0, y1] = y.to_be_bytes();
-        self.send(&[5, mask, x0, x1, y0, y1]);
-    }
-
-    pub fn key(&self, down: bool, sym: u32) {
-        let [a, b, c, d] = sym.to_be_bytes();
-        self.send(&[4, down as u8, 0, 0, a, b, c, d]);
-    }
-
     /// A key combination: every press in order, then the releases in reverse, in one write
     /// under one lock, so all of it goes to the same connection.
     pub fn key_combo(&self, combo: &[u32]) {
@@ -402,8 +391,6 @@ pub fn spawn(mut reader: BufReader<Rx>, dial: Dial, creds: Creds) {
                     s.video_took(Duration::ZERO);
                     *s.not_before.lock().unwrap() = None;
                     s.screens.lock().unwrap().clear();
-                    // The new size is public before anything is written to the new
-                    // connection (a pointer sent to it is kept inside it).
                     // The screen is resized first; its new size becomes public together with the
                     // new connection and writer, in one critical section of `out` (a send
                     // reads the size under the same lock).

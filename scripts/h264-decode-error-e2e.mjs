@@ -7,7 +7,8 @@
 // EncodingError is logged once with its cause (console.error) and is no page error; a decoder error
 // of another kind and a replaced decoder's late error are still thrown (page errors), a late output
 // leaves the new decoder alone, a decode() that throws at once does not hold the queue either, and
-// an unrelated script error still reaches the page. HP=1: the same failure from a high-performance
+// an unrelated script error still reaches the page. A context reset (flags 1) in the same update:
+// the reset context's failing decoder drops only its own frame. HP=1: the same failure from a high-performance
 // host still goes to viewer.js's hpUndecodable first (it reconnects through Screen Sharing), and the
 // error is logged once, no page error.
 //   [HP=1] [PLAYWRIGHT=/path/to/playwright/index.mjs] [ENGINE=webkit] [NOVNC=/path/to/novnc.min.js] node scripts/h264-decode-error-e2e.mjs
@@ -85,6 +86,8 @@ server.on('upgrade', (req, socket) => {
 });
 // One FramebufferUpdate, one W×H H.264 rect (encoding 50) with these payloads joined; flags 1 resets.
 const update = (payload, flags = 0) => { const h = Buffer.alloc(24); h.writeUInt16BE(1, 2); h.writeUInt16BE(W, 8); h.writeUInt16BE(H, 10); h.writeInt32BE(50, 12); h.writeUInt32BE(payload.length, 16); h.writeUInt32BE(flags, 20); return Buffer.concat([h, payload]); };
+// One FramebufferUpdate with several W×H H.264 rects at the same place: [[payload, flags], ...].
+const updates = (...rects) => { const h = Buffer.alloc(4); h.writeUInt16BE(rects.length, 2); return Buffer.concat([h, ...rects.map(([payload, flags]) => { const r = Buffer.alloc(20); r.writeUInt16BE(W, 4); r.writeUInt16BE(H, 6); r.writeInt32BE(50, 8); r.writeUInt32BE(payload.length, 12); r.writeUInt32BE(flags, 16); return Buffer.concat([r, payload]); })]); };
 
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const browser = await pw[engine].launch({ headless: true });
@@ -121,6 +124,7 @@ run: try {
       flush() { return new Promise(ok => { const t = () => (this.queue.length ? setTimeout(t, 5) : ok()); t(); }); }
       close() { this.state = 'closed'; this.queue = []; }
       // Not WebCodecs: a replaced decoder's output or error arriving late, to show it is ignored.
+      failNow() { this.state = 'closed'; this.queue = []; this.decodeQueueSize = 0; this.init.error(new DOMException('Decoder failure', 'EncodingError')); }
       late(kind) { if (kind === 'output') this.init.output(picture(8, 1)); else setTimeout(() => this.init.error(new DOMException('late', 'EncodingError'))); }
     };
   }, { W, H, COLOURS });
@@ -197,6 +201,25 @@ run: try {
   check(!(await page.evaluate(k => cerrs.slice(k), logs2)).some(e => e.includes('Failed to decode frame:')), 'and not logged as handled');
   check(near(await colour(), 7), 'nothing drawn for its frames (still colour 7)');
   await send(idr(3), 0, 'key frame after the OperationError (colour 3)'); check(await shows(3), 'drawing resumes with the key frame');
+  // One update, two rects at the same place: a frame for the current context, then a key frame
+  // with flags 1 (a new context, a new decoder). The old context's decoder fails while both are
+  // held: its frame is dropped (logged once, no page error), and the new context's frame is drawn.
+  {
+    const errs4 = errors.length, logs4 = await page.evaluate(() => cerrs.length);
+    const before = await page.evaluate(w => decoders.filter(d => d.config?.codedWidth === w).length, W);
+    await page.evaluate(() => { window.hold = true; });
+    const asked = await s.request(n, 5000); check(asked, 'reset update: the viewer asked for it');
+    n++; s.send(updates([p(4), 0], [idr(5), 1]));
+    check(!!await wait(([w, k]) => { const l = decoders.filter(d => d.config?.codedWidth === w); return l.length === k + 1 && l[k - 1].queue.length === 1 && l[k].queue.length === 1; }, [W, before]), 'reset update: the old and the new context each hold a frame');
+    await page.evaluate(([w, k]) => { const old = decoders.filter(d => d.config?.codedWidth === w)[k - 1]; setTimeout(() => old.failNow()); }, [W, before]);
+    await new Promise(r => setTimeout(r, 200));
+    await page.evaluate(() => { window.hold = false; });
+    check(await shows(5), 'reset update: the new context\'s key frame is drawn');
+    check(errors.length === errs4, `reset update: the reset context's EncodingError is no page error (${errors.slice(errs4).join(' | ')})`);
+    const l4 = (await page.evaluate(k => cerrs.slice(k), logs4)).filter(e => e.includes('Failed to decode frame:'));
+    check(l4.length === 1 && l4[0].includes('(EncodingError; 1 frame(s) dropped'), `reset update: its cause is logged once (${l4.join(' | ')})`);
+    await send(p(6), 0, 'P frame on the new context (colour 6)'); check(await shows(6), 'reset update: the new context goes on');
+  }
   // An unrelated script error still reaches the page.
   const errs3 = errors.length;
   await page.evaluate(() => { setTimeout(() => { throw new Error('unrelated app exception'); }); });

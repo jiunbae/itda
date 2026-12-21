@@ -38,6 +38,9 @@ pub struct Conn {
 
 static SWAP: AtomicBool = AtomicBool::new(false);
 static VIEW_ONLY: AtomicBool = AtomicBool::new(false);
+/// The Win keys (left, right) the keyboard hook pressed: the keysym sent and its connection.
+/// Kept apart from `Ui` so the hook never loses a press to a busy borrow.
+static WIN_KEYS: std::sync::Mutex<[Option<(u32, u32)>; 2]> = std::sync::Mutex::new([None; 2]);
 
 // Command ids (system-menu safe: low 4 bits zero, below 0xF000).
 const M_FIT: usize = 0x110;
@@ -2049,23 +2052,15 @@ unsafe extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         if (k.vkCode == VK_LWIN as u32 || k.vkCode == VK_RWIN as u32) && ours {
             let press = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
             let sym = keys::win_sym(k.vkCode == VK_RWIN as u32, SWAP.load(Relaxed));
-            let id = 0x20000 | k.vkCode;
+            let slot = (k.vkCode == VK_RWIN as u32) as usize;
             if press {
                 let conn = sh().key_on(true, sym);
-                UI.with(|u| {
-                    if let Ok(mut u) = u.try_borrow_mut() {
-                        u.keys.insert(id, (sym, conn));
-                    }
-                });
-            } else {
-                match UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.keys.remove(&id))) {
-                    // The keysym sent on press (Ctrl/Win swap may have changed since).
-                    Some((pressed, conn)) => sh().key_up_on(conn, pressed),
-                    // Not tracked (busy UI state): as before, send it.
-                    None => {
-                        sh().key_on(false, sym);
-                    }
-                }
+                WIN_KEYS.lock().unwrap()[slot] = Some((sym, conn));
+            } else if let Some((pressed, conn)) = WIN_KEYS.lock().unwrap()[slot].take() {
+                // The keysym sent on press (Ctrl/Win swap may have changed since), and only to
+                // the connection that got it. A release with no press on record (already let go
+                // by release_all) sends nothing.
+                sh().key_up_on(conn, pressed);
             }
             return 1;
         }
@@ -2089,7 +2084,8 @@ fn release_all() {
         u.buttons = 0;
         (u.keys.drain().map(|(_, k)| k).collect::<Vec<_>>(), b.0, b.1, u.pos)
     });
-    for (s, conn) in keys {
+    let win = std::mem::take(&mut *WIN_KEYS.lock().unwrap());
+    for (s, conn) in keys.into_iter().chain(win.into_iter().flatten()) {
         sh().key_up_on(conn, s);
     }
     if b != 0 {
