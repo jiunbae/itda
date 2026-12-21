@@ -177,6 +177,24 @@ impl Encoder {
     }
 }
 
+/// Whether at most `limit` tiles of `frame` (w×h) differ from `prev` (stops counting past it).
+pub fn few_changed_tiles(frame: &[u32], prev: &[u32], w: usize, h: usize, limit: usize) -> bool {
+    let mut n = 0;
+    for ty in (0..h).step_by(TILE) {
+        let th = TILE.min(h - ty);
+        for tx in (0..w).step_by(TILE) {
+            let tw = TILE.min(w - tx);
+            if (ty..ty + th).any(|y| frame[y * w + tx..y * w + tx + tw] != prev[y * w + tx..y * w + tx + tw]) {
+                n += 1;
+                if n > limit {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 impl Encoder {
     /// Encode into `u` the tiles of `frame` (w×h) that `want(x, y, w, h)` admits and that
     /// differ from `prev` (all of them when `full`), merged into horizontal runs per tile row.

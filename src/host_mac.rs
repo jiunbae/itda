@@ -770,6 +770,14 @@ impl Capture {
         }
     }
 
+    /// A new picture for a `fixed_capture` (tests): the next grab takes it.
+    #[cfg(test)]
+    pub(crate) fn set_pixels(&mut self, pixels: Vec<u32>) {
+        assert_eq!(pixels.len(), self.w * self.h);
+        self.buf = Arc::new(pixels);
+        self.generation += 1;
+    }
+
     pub(crate) fn snapshot(&mut self) -> Snapshot {
         self.update();
         Snapshot { x: self.x, y: self.y, w: self.w, h: self.h, pixels: self.buf.clone(),
