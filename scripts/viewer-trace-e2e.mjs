@@ -4,20 +4,30 @@
 // frame not counted. Off without trace=1: VideoDecoder is left alone.
 // The real noVNC render path is covered by h264_e2e (ENGINE=webkit scripts/h264-e2e.mjs).
 //   PLAYWRIGHT=/path/to/playwright/index.mjs ENGINE=webkit [WEBKIT=/path/to/pw_run.sh] node scripts/viewer-trace-e2e.mjs
-// (ENGINE=chromium with CHROMIUM=…: Chromium's own builds have no H.264 and skip, unless REQUIRE_H264=1.)
+// ENGINE=chromium [CHROMIUM=…]: a browser where noVNC's own H.264 check fails skips, with the reason
+// (no VideoDecoder, the config refused, or the probe frame not decoding), and fails under
+// REQUIRE_H264=1. The check's config is read from the bundle. A PASS says how many checks ran.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "web", "viewer");
 const pw = await import(process.env.PLAYWRIGHT ? pathToFileURL(process.env.PLAYWRIGHT).href : "playwright");
-const assert = (c, m) => { if (!c) throw new Error(m); };
+let checks = 0;
+const assert = (c, m) => { checks++; if (!c) throw new Error(m); };
 const viewer = fs.readFileSync(path.join(root, "viewer.js"), "utf8");
 const block = viewer.slice(viewer.indexOf("const viewerTrace = (() => {"), viewer.indexOf("})();", viewer.indexOf("const viewerTrace = (() => {")) + 5);
 assert(block.length > 200, "viewerTrace not found in viewer.js");
-// noVNC's own H.264 probe frame and config (1920x1080 key frame).
+// noVNC's own H.264 probe frame and config (a 16x16 key frame), as the bundle has them.
 const novnc = fs.readFileSync(path.join(root, "novnc.min.js"), "utf8");
 const key = novnc.match(/[\w$]+\.decode\("([A-Za-z0-9+/=]+)"\)/)[1]; // (any minified name)
+const probeCfg = novnc.match(/\{codec:"(avc1\.[0-9a-f]{6})",codedWidth:(\d+),codedHeight:(\d+),optimizeForLatency:!0\}/);
+assert(probeCfg, "noVNC's H.264 check config not found in novnc.min.js");
+const cfgOf = { codec: probeCfg[1], codedWidth: +probeCfg[2], codedHeight: +probeCfg[3], optimizeForLatency: true };
+// noVNC 1.7.0's check decodes a fixed 16x16 test frame; patch-novnc.py declares that size for it
+// (upstream declares 1920x1080; why: web/viewer/NOVNC.md). Pinned so it can't drift back.
+assert(cfgOf.codec === "avc1.42401f" && cfgOf.codedWidth === 16 && cfgOf.codedHeight === 16,
+  `noVNC's H.264 check config is ${cfgOf.codec} ${cfgOf.codedWidth}x${cfgOf.codedHeight}; expected avc1.42401f 16x16, the size of its fixed test frame (see scripts/patch-novnc.py)`);
 const engine = process.env.ENGINE || "chromium";
 const exe = engine === "chromium" ? process.env.CHROMIUM : process.env.WEBKIT;
 const browser = await pw[engine].launch(exe ? { executablePath: exe } : {});
@@ -28,7 +38,7 @@ try {
   const page = await browser.newPage({locale:'ko-KR'});
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   server.close();
-  const run = (trace) => page.evaluate(async ([block, key, trace]) => {
+  const run = (trace) => page.evaluate(async ([block, key, trace, cfgOf]) => {
     const Original = window.VideoDecoder;
     const posted = [];
     const TRACE = trace, post = (m) => posted.push(m);
@@ -43,7 +53,7 @@ try {
     let frames = 0;
     const decoder = () => new VideoDecoder({ output: (f) => { frames++; display._drawCtx.drawImage(f, 0, 0, 64, 64); f.close(); flip(); }, error: (e) => { throw e; } });
     const data = Uint8Array.from(atob(key), (c) => c.charCodeAt(0));
-    const cfg = { codec: "avc1.42401f", codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true };
+    const cfg = cfgOf;
     // Two decoders (noVNC keeps one per rectangle): each frame pairs with its own decoder's.
     const a = decoder(), b = decoder();
     a.configure(cfg); b.configure(cfg);
@@ -71,20 +81,27 @@ try {
     }
     window.VideoDecoder = Original;
     return { patched, frames, posted, early };
-  }, [block, key, trace]);
-  // Builds without H.264 (Chromium's own) can't decode it, and noVNC wouldn't use it there.
-  const decodes = await page.evaluate(async (key) => {
+  }, [block, key, trace, cfgOf]);
+  // noVNC's own check (the same frame and config): where it fails, noVNC doesn't use H.264.
+  // null when it decodes, else why not.
+  const why = await page.evaluate(async ([key, cfgOf]) => {
+    if (!("VideoDecoder" in window)) return "no VideoDecoder";
+    const cfg = cfgOf;
+    try { if (!(await VideoDecoder.isConfigSupported(cfg)).supported) return "H.264 config not supported"; }
+    catch (e) { return `H.264 config not supported (${e.name})`; }
+    let frames = 0, err = null;
     try {
-      const d = new VideoDecoder({ output: (f) => f.close(), error: () => {} });
-      d.configure({ codec: "avc1.42401f", codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true });
+      const d = new VideoDecoder({ output: (f) => { frames++; f.close(); }, error: (e) => { err = e; } });
+      d.configure(cfg);
       d.decode(new EncodedVideoChunk({ timestamp: 0, type: "key", data: Uint8Array.from(atob(key), (c) => c.charCodeAt(0)) }));
       await d.flush();
-      return true;
-    } catch { return false; }
-  }, key);
-  if (!decodes) {
-    // REQUIRE_H264=1 (CI) makes a browser that cannot decode a failure, not a skip.
-    console.log(`${process.env.REQUIRE_H264 === "1" ? "FAIL" : "SKIP"} (${engine}): this browser build doesn't decode H.264`);
+    } catch (e) { err = err || e; }
+    if (err) return `H.264 supported, but noVNC's probe frame failed to decode (${err.name}: ${err.message})`;
+    return frames ? null : "H.264 supported, but noVNC's probe frame gave no picture";
+  }, [key, cfgOf]);
+  if (why) {
+    // REQUIRE_H264=1 (CI) makes it a failure, not a skip.
+    console.log(`${process.env.REQUIRE_H264 === "1" ? "FAIL" : "SKIP"} (${engine}, no trace checks run): ${why}`);
     process.exit(process.env.REQUIRE_H264 === "1" ? 1 : 0);
   }
   const off = await run(false);
@@ -96,7 +113,7 @@ try {
   assert(on.early.decode === 4 && on.early.draw === 3 && on.early.nextRaf === 3, `counts ${JSON.stringify(on.early)}`);
   const report = on.posted.find((m) => m.ev === "trace");
   assert(report && /decode n=\d+ p50=[\d.]+/.test(report.text) && /draw n=\d+/.test(report.text) && /nextRaf n=\d+/.test(report.text), `report: ${JSON.stringify(on.posted)}`);
-  console.log(`PASS (${engine}): trace off leaves VideoDecoder alone; on: ${report.text}`);
+  console.log(`PASS (${engine}, ${checks} checks): trace off leaves VideoDecoder alone; on: ${report.text}`);
 } finally {
   await browser.close();
 }

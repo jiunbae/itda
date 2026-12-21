@@ -38,6 +38,9 @@ pub struct Conn {
 
 static SWAP: AtomicBool = AtomicBool::new(false);
 static VIEW_ONLY: AtomicBool = AtomicBool::new(false);
+/// The Win keys (left, right) the keyboard hook pressed: the keysym sent and its connection.
+/// Kept apart from `Ui` so the hook never loses a press to a busy borrow.
+static WIN_KEYS: std::sync::Mutex<[Option<(u32, u32)>; 2]> = std::sync::Mutex::new([None; 2]);
 
 // Command ids (system-menu safe: low 4 bits zero, below 0xF000).
 const M_FIT: usize = 0x110;
@@ -110,13 +113,16 @@ struct Ui {
     secure: bool,
     l: Launch,
     buttons: u8,
+    /// The connection each held button (bits 1, 2, 4) was pressed on.
+    btn_conn: [u32; 3],
     pos: (u16, u16),
     wheel: (i32, i32),
     /// Last notch sent to a Mac (time, direction) and how many came in quick succession.
     wheel_last: Option<(Instant, i32)>,
     wheel_run: u32,
     /// key id -> keysym sent on press, so the release matches.
-    keys: HashMap<u32, u32>,
+    /// (and the connection that got the press: only it gets the release).
+    keys: HashMap<u32, (u32, u32)>,
     cursor: Option<HCURSOR>, // None = system arrow, Some(null) = hidden
     cursor_img: Option<Cursor>,
     saved: Option<(isize, WINDOWPLACEMENT)>,
@@ -923,8 +929,7 @@ unsafe fn command(h: HWND, id: usize) -> bool {
         _ if (M_KEY0..M_KEY0 + 0x10 * SPECIAL_KEYS.len()).contains(&id) => {
             if !VIEW_ONLY.load(Relaxed) {
                 let (label, combo) = SPECIAL_KEYS[(id - M_KEY0) / 0x10];
-                combo.iter().for_each(|&k| sh().key(true, k));
-                combo.iter().rev().for_each(|&k| sh().key(false, k));
+                sh().key_combo(combo);
                 toast(h, &tr!("ui.toast.sent", key = label()));
             }
         }
@@ -1849,7 +1854,20 @@ unsafe fn mouse(h: HWND, m: u32, lp: LPARAM) {
         toolbar::parent_mouse(y);
     }
     if !sh().status.lock().unwrap().is_empty() {
-        // Disconnected: only the card's close button is live.
+        // Disconnected: only the card's close button is live. A button let go now is up:
+        // the next connection must not see it held.
+        let up = match m {
+            WM_LBUTTONUP => 1,
+            WM_MBUTTONUP => 2,
+            WM_RBUTTONUP => 4,
+            _ => 0,
+        };
+        if up != 0 && ui(|u| {
+            u.buttons &= !up;
+            u.buttons
+        }) == 0 {
+            ReleaseCapture();
+        }
         let [l, t, r, b] = ui(|u| u.close_btn);
         if m == WM_LBUTTONUP && x >= l && x < r && y >= t && y < b {
             end_session(h);
@@ -1869,14 +1887,14 @@ unsafe fn mouse(h: HWND, m: u32, lp: LPARAM) {
         WM_RBUTTONUP => (4, false),
         _ => (0, false),
     };
-    let b = ui(|u| {
+    let (b, tags) = ui(|u| {
         if down {
             u.buttons |= bit;
         } else {
             u.buttons &= !bit;
         }
         u.pos = pos;
-        u.buttons
+        (u.buttons, u.btn_conn)
     });
     if bit != 0 {
         if b != 0 {
@@ -1885,7 +1903,25 @@ unsafe fn mouse(h: HWND, m: u32, lp: LPARAM) {
             ReleaseCapture();
         }
     }
-    sh().pointer(b, pos.0, pos.1);
+    let pressed = if down { bit } else { 0 };
+    let conn = sh().pointer_on(pos.0, pos.1, |c| Some(live(b & !pressed, tags, c) | pressed));
+    if down {
+        ui(|u| u.btn_conn[slot(bit)] = conn);
+    }
+}
+
+fn slot(bit: u8) -> usize {
+    match bit {
+        1 => 0,
+        2 => 1,
+        _ => 2,
+    }
+}
+
+/// The held buttons pressed on connection `conn` (one pressed on an earlier connection was
+/// never pressed on this one: it isn't sent until it is pressed again).
+fn live(b: u8, tags: [u32; 3], conn: u32) -> u8 {
+    [1u8, 2, 4].into_iter().filter(|&bit| b & bit != 0 && tags[slot(bit)] == conn).fold(0, |m, bit| m | bit)
 }
 
 fn wheel(horizontal: bool, delta: i32) {
@@ -1899,7 +1935,7 @@ fn wheel(horizontal: bool, delta: i32) {
         let n = *acc / 120;
         *acc -= n * 120;
         if n == 0 || !apple {
-            return (u.buttons, u.pos, n);
+            return ((u.buttons, u.btn_conn), u.pos, n);
         }
         // A Mac scrolls a short line per click: send Windows' lines (or characters) per notch,
         // times the chosen speed, so a notch goes about as far as it does here.
@@ -1917,7 +1953,7 @@ fn wheel(horizontal: bool, delta: i32) {
         u.wheel_last = Some((now, dir));
         let accel = 1.0 + 0.5 * u.wheel_run as f64;
         let per_notch = (wheel_lines(horizontal) as f64 * speed * accel).round() as i32;
-        (u.buttons, u.pos, n * per_notch.max(1))
+        ((u.buttons, u.btn_conn), u.pos, n * per_notch.max(1))
     });
     // X11 buttons 4/5 = up/down, 6/7 = left/right.
     let bit = match (horizontal, clicks > 0) {
@@ -1926,9 +1962,10 @@ fn wheel(horizontal: bool, delta: i32) {
         (true, true) => 64,
         (true, false) => 32,
     };
+    let (held, tags) = b;
     for _ in 0..clicks.abs() {
-        sh().pointer(b | bit, pos.0, pos.1);
-        sh().pointer(b, pos.0, pos.1);
+        sh().pointer_on(pos.0, pos.1, |c| Some(live(held, tags, c) | bit));
+        sh().pointer_on(pos.0, pos.1, |c| Some(live(held, tags, c)));
     }
 }
 
@@ -1990,18 +2027,17 @@ unsafe fn key(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> bool {
         // Korean/English toggle → the Mac's input-source shortcut.
         if press {
             let combo: &[u32] = if ui(|u| u.l.opts.hangul_caps) { &[0xffe5] } else { &[keys::XK_CONTROL_L, 0x20] };
-            combo.iter().for_each(|&k| sh().key(true, k));
-            combo.iter().rev().for_each(|&k| sh().key(false, k));
+            sh().key_combo(combo);
         }
         return true;
     }
     if press {
         if let Some(sym) = keys::keysym(vk, scan, ext, SWAP.load(Relaxed)) {
-            ui(|u| u.keys.insert(id, sym));
-            sh().key(true, sym);
+            let conn = sh().key_on(true, sym);
+            ui(|u| u.keys.insert(id, (sym, conn)));
         }
-    } else if let Some(sym) = ui(|u| u.keys.remove(&id)) {
-        sh().key(false, sym);
+    } else if let Some((sym, conn)) = ui(|u| u.keys.remove(&id)) {
+        sh().key_up_on(conn, sym);
     }
     true
 }
@@ -2016,17 +2052,19 @@ unsafe extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         if (k.vkCode == VK_LWIN as u32 || k.vkCode == VK_RWIN as u32) && ours {
             let press = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
             let sym = keys::win_sym(k.vkCode == VK_RWIN as u32, SWAP.load(Relaxed));
-            let id = 0x20000 | k.vkCode;
-            UI.with(|u| {
-                if let Ok(mut u) = u.try_borrow_mut() {
-                    if press {
-                        u.keys.insert(id, sym);
-                    } else {
-                        u.keys.remove(&id);
-                    }
+            let slot = (k.vkCode == VK_RWIN as u32) as usize;
+            if press {
+                let conn = sh().key_on(true, sym);
+                WIN_KEYS.lock().unwrap()[slot] = Some((sym, conn));
+            } else {
+                // The keysym sent on press (Ctrl/Win swap may have changed since), and only to
+                // the connection that got it. A release with no press on record (already let go
+                // by release_all) sends nothing.
+                let held = WIN_KEYS.lock().unwrap()[slot].take();
+                if let Some((pressed, conn)) = held {
+                    sh().key_up_on(conn, pressed);
                 }
-            });
-            sh().key(press, sym);
+            }
             return 1;
         }
     }
@@ -2037,23 +2075,24 @@ unsafe extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 /// Mouse capture went away (window closed, another window took it) with a button still
 /// down: let it go on the remote too, or it stays held there. Keys are left alone.
 fn release_buttons() {
-    let (b, pos) = ui(|u| (std::mem::take(&mut u.buttons), u.pos));
+    let (b, tags, pos) = ui(|u| (std::mem::take(&mut u.buttons), u.btn_conn, u.pos));
     if b != 0 {
-        sh().pointer(0, pos.0, pos.1);
+        sh().pointer_on(pos.0, pos.1, |c| (live(b, tags, c) != 0).then_some(0));
     }
 }
 
 fn release_all() {
-    let (keys, b, pos) = ui(|u| {
-        let b = u.buttons;
+    let (keys, b, tags, pos) = ui(|u| {
+        let b = (u.buttons, u.btn_conn);
         u.buttons = 0;
-        (u.keys.drain().map(|(_, s)| s).collect::<Vec<_>>(), b, u.pos)
+        (u.keys.drain().map(|(_, k)| k).collect::<Vec<_>>(), b.0, b.1, u.pos)
     });
-    for s in keys {
-        sh().key(false, s);
+    let win = std::mem::take(&mut *WIN_KEYS.lock().unwrap());
+    for (s, conn) in keys.into_iter().chain(win.into_iter().flatten()) {
+        sh().key_up_on(conn, s);
     }
     if b != 0 {
-        sh().pointer(0, pos.0, pos.1);
+        sh().pointer_on(pos.0, pos.1, |c| (live(b, tags, c) != 0).then_some(0));
     }
 }
 
@@ -2198,3 +2237,7 @@ mod tests {
         assert_eq!(LAYOUTS.len(), 5);
     }
 }
+
+#[cfg(test)]
+#[path = "ui_reconnect_tests.rs"]
+pub(crate) mod reconnect_tests;
