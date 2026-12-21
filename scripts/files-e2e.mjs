@@ -51,6 +51,7 @@ async function waitHTTP() {
   }
   throw new Error("Test bridge timed out");
 }
+let bodyCompleted = false; // set true as the last statement of the try below
 try {
   for (const key of ["server", "replacement", "client"]) {
     const r = spawnSync("/usr/bin/ssh-keygen", [
@@ -1288,10 +1289,26 @@ printf '%s\n' '{"platform":"mac","version":"","running":false}'
   if (!smokeOnly) console.log(
     "PASS: real SSH/SFTP, Unicode names, copy, rename, trash/undo, rsync, verified move, pointer drag, Mac/Windows styles",
   );
+  bodyCompleted = true;
 } finally {
-  if (browser) await browser.close();
-  for (const p of children.reverse())
-    if (p.exitCode === null) p.kill("SIGTERM");
-  await delay(300);
-  fs.rmSync(root, { recursive: true, force: true });
+  // Each step is still tried once in the same order; a failed close or kill no longer skips the children after it.
+  let cleanupError, cleanupFailures = 0;
+  const cleanupFailed = (error) => { if (cleanupFailures++ === 0) cleanupError = error; };
+  if (browser) {
+    try { await browser.close(); } catch (error) { cleanupFailed(error); }
+  }
+  for (const p of children.reverse()) {
+    try {
+      if (p.exitCode === null) p.kill("SIGTERM");
+    } catch (error) { cleanupFailed(error); }
+  }
+  // As before, the wait and the scratch removal run only when close and every kill succeeded.
+  if (cleanupFailures === 0) {
+    await delay(300);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch (error) { cleanupFailed(error); }
+  }
+  // The body's error, else the first cleanup error, is the failure; any other cleanup errors are counted, not printed.
+  const unreported = bodyCompleted ? cleanupFailures - 1 : cleanupFailures;
+  if (unreported > 0) console.error(`teardown: ${unreported} more cleanup error(s) not shown`);
+  if (bodyCompleted && cleanupFailures) throw cleanupError;
 }

@@ -135,6 +135,10 @@ s=s.replace(needle,'''            if (slice) {
                 }
                 break;
             }''',1)
+# Each H264Context keeps its own SPS fields (its constructor's null), not the global self: a key frame without SPS took another connection's or rectangle's codec, or threw before any SPS.
+for f, n in (('_profileIdc', 3), ('_constraintSet', 2), ('_levelIdc', 2)):
+    assert s.count('self.'+f)==n and s.count('this.'+f)==1, f
+    s=s.replace('self.'+f, 'this.'+f)
 p.write_text(s)
 
 # Itda's scaled video (pseudo-encoding 'ITDS' = enc::ENC_ITDA_SCALED_VIDEO, listed with H.264):
@@ -209,4 +213,18 @@ needle='''            const [,, sw, sh, dx, dy] = args;
 assert s.count(needle)==1
 s=s.replace(needle,'''            const [,,,, dx, dy, dw, dh] = args;
             this._damage(dx, dy, dw, dh);''',1)
+p.write_text(s)
+# noVNC's H.264 check decodes its 16×16 test frame (level 2.0) with the decoder configured for
+# 1920×1080. Chrome on macOS rejects that (EncodingError, a size beyond the stream's level) though
+# it decodes real 1080p video, so noVNC never asked for H.264 there. Declare the frame's own size;
+# the check, its frame, isConfigSupported and the frame-out condition stay as they are.
+p=Path(sys.argv[1])/'package/core/util/browser.js'
+s=p.read_text()
+needle='''        codec: 'avc1.42401f',
+        codedWidth: 1920,
+        codedHeight: 1080,'''
+assert s.count(needle)==1
+s=s.replace(needle,'''        codec: 'avc1.42401f',
+        codedWidth: 16,
+        codedHeight: 16,''',1)
 p.write_text(s)
