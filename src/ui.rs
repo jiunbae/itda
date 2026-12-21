@@ -2056,11 +2056,14 @@ unsafe extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             if press {
                 let conn = sh().key_on(true, sym);
                 WIN_KEYS.lock().unwrap()[slot] = Some((sym, conn));
-            } else if let Some((pressed, conn)) = WIN_KEYS.lock().unwrap()[slot].take() {
+            } else {
                 // The keysym sent on press (Ctrl/Win swap may have changed since), and only to
                 // the connection that got it. A release with no press on record (already let go
                 // by release_all) sends nothing.
-                sh().key_up_on(conn, pressed);
+                let held = WIN_KEYS.lock().unwrap()[slot].take();
+                if let Some((pressed, conn)) = held {
+                    sh().key_up_on(conn, pressed);
+                }
             }
             return 1;
         }
