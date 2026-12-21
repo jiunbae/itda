@@ -7,7 +7,8 @@
 //! Updates are ZRLE (tiles diffed against the viewer's last frame), or H.264 (RFB encoding 50)
 //! for viewers that ask for it when the platform has an encoder: the whole screen as one video
 //! rectangle while it changes, then a lossless ZRLE repaint of what changed once it stands
-//! still (4:2:0 video blurs text and colour edges). Viewers that can scale video up
+//! still (4:2:0 video blurs text and colour edges). A change of a few tiles (a caret, a
+//! clock) goes out losslessly instead and doesn't count as motion. Viewers that can scale video up
 //! (ENC_ITDA_SCALED_VIDEO) get it at a size the bitrate can fill (vscale.rs).
 //!
 //! Viewers that ask for a cursor pseudo-encoding (VMware's alpha cursor, or RFB Cursor) draw
@@ -542,6 +543,13 @@ const VIDEO_POLL: Duration = Duration::from_millis(16);
 /// How long the screen stands still before video is repainted losslessly. On macOS long enough
 /// that a short pause in motion doesn't start a full repaint that delays the next frames.
 const REFINE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 500 } else { 250 });
+/// The most tiles a change may touch and still go out losslessly instead of as video: a
+/// caret, a clock or a spinner, not a scrolled page (4K: 42 of 2040 tiles, 1080p: 10 of 510).
+fn small_change(w: usize, h: usize) -> usize {
+    (w.div_ceil(crate::enc::TILE) * h.div_ceil(crate::enc::TILE) / 48).max(8)
+}
+/// The most bytes such a lossless change may take (else video is cheaper and goes instead).
+const SMALL_BYTES: usize = 64 * 1024;
 /// Largest picture sent as video (hardware encoders and the viewers' decoders handle this).
 const VIDEO_MAX: usize = 4096;
 
@@ -963,7 +971,30 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
             reset = true;
         }
         let mut lossless = true;
+        // A few tiles changed (a blinking caret, a clock, a spinner): send them losslessly
+        // rather than the whole screen as (scaled, 4:2:0) video, and don't count them as motion,
+        // or a screen with one would never get its still repaint and would stay blurred. Past
+        // REFINE since the last video, this is that repaint.
+        let mut small = false;
+        if video.is_some() && want_video && !full && prev[..] != frame[..] && crate::enc::few_changed_tiles(frame, &prev, w, h, small_change(w, h)) {
+            let mark = (u.buf.len(), u.rects);
+            if last_change.elapsed() >= REFINE {
+                enc.changes(&mut u, frame, &exact, w, h, exact.len() != frame.len(), |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
+                small = true;
+            } else {
+                enc.changes(&mut u, frame, &prev, w, h, false, |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
+                // Detailed enough to cost more than video: video after all.
+                small = u.buf.len() - mark.0 <= SMALL_BYTES;
+                // Exact now only if the rest of the picture was (no lossy video since).
+                lossless = exact.len() == prev.len() && exact[..] == prev[..];
+            }
+            if !small {
+                (lossless, u.rects) = (true, mark.1);
+                u.buf.truncate(mark.0);
+            }
+        }
         match video.as_mut().filter(|_| want_video) {
+            _ if small => {}
             Some(v) if full || prev[..] != frame[..] => {
                 let (vw, vh) = (w & !1, h & !1);
                 let key = reset || !incremental;
@@ -1225,6 +1256,253 @@ mod tests {
             tx.send(Msg::Gone).unwrap();
             worker.join().unwrap();
         }
+    }
+
+    /// Real VideoToolbox through the pump: a screen that stands still apart from a small spot
+    /// that keeps changing faster than REFINE (a blinking caret, a clock, a spinner) must not
+    /// stay a scaled, lossy video picture. The spot goes out losslessly, and the lossy picture
+    /// the last real motion left gets its lossless repaint.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn small_changes_keep_the_picture_sharp() {
+        use super::*;
+        use std::sync::Arc;
+        let (w, h) = (1920, 1080);
+        let checker = |i: usize, flip: bool| if ((i % w / 64 + i / w / 64) % 2 == 0) != flip { 0xffffff } else { 0x202020 };
+        let still: Vec<u32> = (0..w * h).map(|i| checker(i, true)).collect();
+        let cap = Arc::new(Mutex::new(platform::fixed_capture(w, h, (0..w * h).map(|i| checker(i, false)).collect())));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let (tx, rx) = channel();
+        let pumped = cap.clone();
+        let worker = std::thread::spawn(move || {
+            let out = Outbox::new(socket).unwrap();
+            pump(&out, &rx, &AtomicBool::new(false), &pumped, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0)).unwrap();
+        });
+        // One update: (encoding, x, y, w, h) of each rectangle.
+        let read = |c: &mut TcpStream| {
+            let mut header = [0; 4];
+            c.read_exact(&mut header).unwrap();
+            assert_eq!(header[0], 0);
+            (0..u16::from_be_bytes([header[2], header[3]])).map(|_| {
+                let mut r = [0; 16];
+                c.read_exact(&mut r).unwrap();
+                let at = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]) as usize;
+                let enc = i32::from_be_bytes(r[8..12].try_into().unwrap());
+                assert!(enc == ENC_H264 || enc == ENC_ZRLE, "{enc}");
+                let len = u32::from_be_bytes(r[12..16].try_into().unwrap()) as usize + if enc == ENC_H264 { 4 } else { 0 };
+                let mut data = vec![0; len];
+                c.read_exact(&mut data).unwrap();
+                (enc, at(0), at(2), at(4), at(6))
+            }).collect::<Vec<_>>()
+        };
+        tx.send(Msg::Encodings(vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE])).unwrap();
+        tx.send(Msg::Request { incremental: false }).unwrap();
+        assert_eq!(read(&mut c)[0].0, ENC_H264);
+        // Real motion: the whole screen changes once, as video.
+        cap.lock().unwrap().set_pixels(still.clone());
+        tx.send(Msg::Request { incremental: true }).unwrap();
+        assert_eq!(read(&mut c)[0].0, ENC_H264);
+        // Then only a caret blinks, every 200 ms, for 3 s.
+        let blinking = Arc::new(AtomicBool::new(true));
+        let blinker = {
+            let (cap, blinking, still) = (cap.clone(), blinking.clone(), still.clone());
+            std::thread::spawn(move || {
+                let mut on = false;
+                while blinking.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    on = !on;
+                    let mut p = still.clone();
+                    for y in 500..524 {
+                        p[y * w + 900..y * w + 902].fill(if on { 0 } else { still[y * w + 900] });
+                    }
+                    cap.lock().unwrap().set_pixels(p);
+                }
+            })
+        };
+        let started = Instant::now();
+        let (mut videos, mut exact_area) = (0, 0);
+        while started.elapsed() < Duration::from_secs(3) {
+            tx.send(Msg::Request { incremental: true }).unwrap();
+            for (enc, _, _, rw, rh) in read(&mut c) {
+                if enc == ENC_H264 {
+                    videos += 1;
+                    exact_area = 0;
+                } else {
+                    exact_area += rw * rh;
+                }
+            }
+        }
+        blinking.store(false, Relaxed);
+        blinker.join().unwrap();
+        tx.send(Msg::Gone).unwrap();
+        worker.join().unwrap();
+        println!("blinking caret: {videos} video frames, {exact_area} exact pixels since the last");
+        assert_eq!(videos, 0, "the caret went out as video, blurring the whole screen");
+        assert!(exact_area >= w * h, "the motion's lossy picture was never repainted: {exact_area}");
+    }
+
+    /// Watch a running share server as a viewer that takes scaled H.264 would, and report how
+    /// long its picture was the lossless one (after a video picture, once ZRLE has covered
+    /// the whole screen again). Opt-in, against any server you may sign in to:
+    /// ITDA_PROBE_ADDR=127.0.0.1:5910 ITDA_PROBE_PASS=… [ITDA_PROBE_SECS=20] [ITDA_PROBE_VIEW=500]
+    /// cargo test --release probe_share_server -- --ignored --nocapture
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn probe_share_server() {
+        use super::*;
+        let addr = std::env::var("ITDA_PROBE_ADDR").expect("ITDA_PROBE_ADDR");
+        let pass = std::env::var("ITDA_PROBE_PASS").expect("ITDA_PROBE_PASS");
+        let secs: u64 = std::env::var("ITDA_PROBE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+        let view: Option<i32> = std::env::var("ITDA_PROBE_VIEW").ok().and_then(|s| s.parse().ok());
+        let mut c = TcpStream::connect(&addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut b12 = [0; 12];
+        c.read_exact(&mut b12).unwrap();
+        c.write_all(b"RFB 003.008\n").unwrap();
+        let mut n = [0; 1];
+        c.read_exact(&mut n).unwrap();
+        let mut types = vec![0; n[0] as usize];
+        c.read_exact(&mut types).unwrap();
+        assert!(types.contains(&2), "no VNC auth: {types:?}");
+        c.write_all(&[2]).unwrap();
+        let mut challenge = [0; 16];
+        c.read_exact(&mut challenge).unwrap();
+        c.write_all(&vnc_response(&challenge, &pass)).unwrap();
+        let mut status = [0; 4];
+        c.read_exact(&mut status).unwrap();
+        if u32::from_be_bytes(status) != 0 {
+            let mut why = Vec::new();
+            let _ = c.read_to_end(&mut why);
+            panic!("sign-in refused ({}): {}", u32::from_be_bytes(status), String::from_utf8_lossy(why.get(4..).unwrap_or_default()));
+        }
+        c.write_all(&[1]).unwrap();
+        let mut init = [0; 24];
+        c.read_exact(&mut init).unwrap();
+        let (w, h) = (u16::from_be_bytes([init[0], init[1]]) as usize, u16::from_be_bytes([init[2], init[3]]) as usize);
+        let mut name = vec![0; u32::from_be_bytes(init[20..24].try_into().unwrap()) as usize];
+        c.read_exact(&mut name).unwrap();
+        let bpp = init[4] as usize / 8;
+        let encodings = |c: &mut TcpStream, with_view: bool| {
+            let mut e = vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE, 0];
+            if let (true, Some(v)) = (with_view, view) {
+                e.push(crate::enc::ENC_ITDA_VIEW_SCALE + v);
+            }
+            let mut m = vec![2, 0];
+            m.extend_from_slice(&(e.len() as u16).to_be_bytes());
+            e.iter().for_each(|x| m.extend_from_slice(&x.to_be_bytes()));
+            c.write_all(&m).unwrap();
+        };
+        let request = |c: &mut TcpStream, incremental: bool| {
+            let mut m = vec![3, incremental as u8, 0, 0, 0, 0];
+            m.extend_from_slice(&(w as u16).to_be_bytes());
+            m.extend_from_slice(&(h as u16).to_be_bytes());
+            c.write_all(&m).unwrap();
+        };
+        encodings(&mut c, false);
+        request(&mut c, false);
+        println!("probe: {w}x{h}, {} bits a pixel, view {view:?}", bpp * 8);
+        let start = Instant::now();
+        let (mut videos, mut video_bytes, mut zrle_rects, mut zrle_bytes) = (0usize, 0usize, 0usize, 0usize);
+        let mut sizes: Vec<(usize, usize)> = Vec::new();
+        // Time the viewer's picture was the lossless one, and since when it is (None: lossy).
+        let (mut sharp_time, mut sharp_since, mut cover) = (Duration::ZERO, Some(start), 0usize);
+        let mut second = (0u64, 0usize, 0usize);
+        let mut told_view = false;
+        while start.elapsed() < Duration::from_secs(secs) {
+            let mut t = [0; 1];
+            c.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let got = c.read(&mut t);
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            match got {
+                Ok(1) => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => t[0] = 2,
+                r => {
+                    println!("  {:>6.2}s connection ended: {r:?}", start.elapsed().as_secs_f64());
+                    break;
+                }
+            }
+            match t[0] {
+                0 => {
+                    let mut hd = [0; 3];
+                    c.read_exact(&mut hd).unwrap();
+                    for _ in 0..u16::from_be_bytes([hd[1], hd[2]]) {
+                        let mut r = [0; 12];
+                        c.read_exact(&mut r).unwrap();
+                        let at = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]) as usize;
+                        let (rw, rh) = (at(4), at(6));
+                        let enc = i32::from_be_bytes(r[8..12].try_into().unwrap());
+                        let mut len = [0; 4];
+                        let data = match enc {
+                            ENC_H264 | ENC_ZRLE => {
+                                c.read_exact(&mut len).unwrap();
+                                let n = u32::from_be_bytes(len) as usize + if enc == ENC_H264 { 4 } else { 0 };
+                                let mut d = vec![0; n];
+                                c.read_exact(&mut d).unwrap();
+                                d
+                            }
+                            0 => {
+                                let mut d = vec![0; rw * rh * bpp];
+                                c.read_exact(&mut d).unwrap();
+                                d
+                            }
+                            e => panic!("unexpected encoding {e}"),
+                        };
+                        if enc == ENC_H264 {
+                            videos += 1;
+                            video_bytes += data.len();
+                            second.1 += 1;
+                            if let Some(s) = crate::h264_mac::tests::sps_size(&data[4..]) {
+                                if !sizes.contains(&s) {
+                                    println!("  {:>6.2}s video picture {}x{}", start.elapsed().as_secs_f64(), s.0, s.1);
+                                    sizes.push(s);
+                                }
+                            }
+                            if let Some(s) = sharp_since.take() {
+                                sharp_time += s.elapsed();
+                            }
+                            cover = 0;
+                            if !told_view && view.is_some() {
+                                told_view = true;
+                                encodings(&mut c, true); // as noVNC does once it has seen video
+                            }
+                        } else {
+                            zrle_rects += 1;
+                            zrle_bytes += data.len();
+                            second.2 += rw * rh;
+                            cover += rw * rh;
+                            if sharp_since.is_none() && cover >= w * h {
+                                sharp_since = Some(Instant::now());
+                            }
+                        }
+                    }
+                    request(&mut c, true);
+                }
+                2 => {}
+                3 => {
+                    let mut hd = [0; 7];
+                    c.read_exact(&mut hd).unwrap();
+                    let n = i32::from_be_bytes(hd[3..7].try_into().unwrap()).unsigned_abs() as usize;
+                    let mut d = vec![0; n];
+                    c.read_exact(&mut d).unwrap();
+                }
+                m => panic!("unexpected message {m}"),
+            }
+            let s = start.elapsed().as_secs();
+            if s != second.0 {
+                println!("  {:>3}s: {} video, {} exact px, {}", second.0, second.1, second.2, if sharp_since.is_some() { "sharp" } else { "lossy" });
+                second = (s, 0, 0);
+            }
+        }
+        let total = start.elapsed();
+        if let Some(s) = sharp_since {
+            sharp_time += s.elapsed();
+        }
+        println!("probe {:.1}s: {videos} video frames ({} KB), {zrle_rects} ZRLE rects ({} KB); sharp {:.0}% of the time, {} at the end",
+            total.as_secs_f64(), video_bytes / 1024, zrle_bytes / 1024, 100.0 * sharp_time.as_secs_f64() / total.as_secs_f64(), if sharp_since.is_some() { "sharp" } else { "lossy" });
     }
 
     #[test]
