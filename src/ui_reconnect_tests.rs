@@ -437,13 +437,13 @@ pub(crate) fn swap_point() {
     }
 }
 
-static HOOK_ENTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOOK_ENTRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SWITCHED_IN_HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The hook for a race: let B through and wait (at most 1.5 s) for the switch.
 fn race_hook(gate: Sender<(u16, u16)>) -> Box<dyn FnMut() + Send> {
     Box::new(move || {
-        HOOK_ENTERED.store(true, SeqCst);
+        HOOK_ENTRIES.fetch_add(1, SeqCst);
         gate.send((800, 600)).unwrap();
         let end = Instant::now() + Duration::from_millis(1500);
         while disconnected() && Instant::now() < end {
@@ -453,11 +453,30 @@ fn race_hook(gate: Sender<(u16, u16)>) -> Box<dyn FnMut() + Send> {
     })
 }
 
+/// Arm the tag hook with fresh flags (the slot must be empty: no hook left from before).
+fn arm(gate: Sender<(u16, u16)>) {
+    HOOK_ENTRIES.store(0, SeqCst);
+    SWITCHED_IN_HOOK.store(false, SeqCst);
+    let mut slot = TAG_HOOK.lock().unwrap();
+    assert!(slot.is_none(), "a tag hook was left armed");
+    *slot = Some(race_hook(gate));
+}
+
+/// After the action: (hook entries, switched inside the hook, hook still armed = not consumed).
+/// The slot is emptied either way and the flags are reset for the next use.
+fn disarm() -> (u32, bool, bool) {
+    let left = TAG_HOOK.lock().unwrap().take().is_some();
+    let r = (HOOK_ENTRIES.swap(0, SeqCst), SWITCHED_IN_HOOK.swap(false, SeqCst), left);
+    assert!(TAG_HOOK.lock().unwrap().is_none());
+    r
+}
+
 const VK_B: WPARAM = 0x42;
 const SCAN_B: u32 = 0x30;
 
-/// T1, strict: the hook ran at the tag point, the switch could not happen inside it, nothing
-/// of A's key reaches B, and a key pressed on B afterwards arrives as its press and release.
+/// T1, strict: the hook ran once at the tag point, the switch could not happen inside it,
+/// nothing of A's key reaches B, the UI holds no key afterwards, and a key pressed on B
+/// arrives as exactly its press and release, then a move lands at B's mapped position.
 #[test]
 #[ignore]
 fn switch_race_key_strict() {
@@ -465,24 +484,30 @@ fn switch_race_key_strict() {
         let (srv, h) = start();
         srv.drop_conn(0);
         wait("reconnecting", 3, disconnected);
-        *TAG_HOOK.lock().unwrap() = Some(race_hook(srv.gate.clone()));
+        arm(srv.gate.clone());
         key(h, WM_KEYDOWN, VK_A, klp(SCAN_A, false, false));
-        let entered = HOOK_ENTERED.load(SeqCst);
-        let switched = SWITCHED_IN_HOOK.load(SeqCst);
-        let _ = TAG_HOOK.lock().unwrap().take();
-        if !entered {
+        let (entries, switched, left) = disarm();
+        if entries == 0 {
             srv.gate.send((800, 600)).unwrap();
         }
         wait("reconnected to B", 5, || !disconnected() && sh().size() == (800, 600));
         key(h, WM_KEYUP, VK_A, klp(SCAN_A, true, true));
+        let keys_after_a = ui(|u| u.keys.len());
+        let b_before = keys_on(&srv.log(1));
         key(h, WM_KEYDOWN, VK_B, klp(SCAN_B, false, false));
         key(h, WM_KEYUP, VK_B, klp(SCAN_B, true, true));
+        mouse(h, WM_MOUSEMOVE, mlp(640, 360));
         std::thread::sleep(Duration::from_millis(300));
         let b = keys_on(&srv.log(1));
-        println!("hook entered={entered} switched inside hook={switched} B keys={b:?}");
-        assert!(entered, "hook not reached: no tag point");
+        let bp = ptrs_on(&srv.log(1));
+        println!("hook entries={entries} left_armed={left} switched inside hook={switched} B keys before b={b_before:?} B keys={b:?} B ptrs={bp:?} ui keys after A up={keys_after_a} at end={}", ui(|u| u.keys.len()));
+        assert_eq!((entries, left), (1, false), "tag hook must be entered exactly once and consumed");
         assert!(!switched, "the writer switched between the tag read and the write");
+        assert_eq!(b_before, [], "B: nothing of A's key");
+        assert_eq!(keys_after_a, 0, "UI still holds A's key");
         assert_eq!(b, [(true, 0x62), (false, 0x62)], "B: exactly the new key's press and release");
+        assert_eq!(bp, [(0, 400, 300)], "B: the move, mapped to 800x600, no button");
+        assert_eq!(ui(|u| u.keys.len()), 0);
     }
 }
 
@@ -497,12 +522,10 @@ fn switch_race_pointer() {
         wait("A got the press", 3, || ptrs_on(&srv.log(0)).len() == 1);
         srv.drop_conn(0);
         wait("reconnecting", 3, disconnected);
-        *TAG_HOOK.lock().unwrap() = Some(race_hook(srv.gate.clone()));
+        arm(srv.gate.clone());
         wheel(false, 120);
-        let entered = HOOK_ENTERED.load(SeqCst);
-        let switched = SWITCHED_IN_HOOK.load(SeqCst);
-        let _ = TAG_HOOK.lock().unwrap().take();
-        if !entered {
+        let (entries, switched, left) = disarm();
+        if entries == 0 {
             srv.gate.send((800, 600)).unwrap();
         }
         wait("reconnected to B", 5, || !disconnected() && sh().size() == (800, 600));
@@ -510,10 +533,11 @@ fn switch_race_pointer() {
         mouse(h, WM_MOUSEMOVE, mlp(640, 360));
         std::thread::sleep(Duration::from_millis(300));
         let b = ptrs_on(&srv.log(1));
-        println!("hook entered={entered} switched inside hook={switched} B={b:?}");
-        assert!(entered && !switched, "entered={entered} switched={switched}");
+        println!("hook entries={entries} left_armed={left} switched inside hook={switched} B={b:?} B keys={:?}", keys_on(&srv.log(1)));
+        assert_eq!((entries, left, switched), (1, false, false), "entries/left/switched");
         assert!(b.iter().all(|p| p.0 & 1 == 0 && p.1 < 800 && p.2 < 600), "B: {b:?}");
-        assert_eq!(b.last(), Some(&(0, 400, 300)));
+        assert_eq!(b, [(8, 100, 100), (0, 100, 100), (0, 400, 300)], "B: wheel down/up at the kept position, then the move");
+        assert_eq!(keys_on(&srv.log(1)), []);
     }
 }
 
@@ -533,33 +557,75 @@ fn left_middle_together() {
     }
 }
 
-/// The new size and the new writer are seen together: just before the switch, the network
-/// thread still shows A's connection and A's size.
+/// The new size and the new writer are seen together by a sender that holds `out`.
+/// (1) At the swap point the network thread still shows A's connection and A's size.
+/// (2) Strict: the test thread holds `out` through the product's own pointer_on (its mask
+///     closure runs under that lock); inside, it lets B through, sees the network thread reach
+///     the swap point, gives it time to run on to the lock, and reads (conn, size) while still
+///     holding `out`: it must be A's (0, 1280x720). The closure returns None (nothing sent).
+/// (3) After the lock is released: (1, 800x600).
+/// This covers readers that hold `out` (what pointer_on's clamp uses); a lock-free size()
+/// reader elsewhere is not covered.
 #[test]
 #[ignore]
 fn size_published_with_writer() {
     unsafe {
         let (srv, _h) = start();
-        let seen: Arc<Mutex<Option<(u32, (u32, u32))>>> = Arc::default();
-        let s2 = seen.clone();
-        *SWAP_HOOK.lock().unwrap() = Some(Box::new(move || *s2.lock().unwrap() = Some((sh().conn.load(SeqCst), sh().size()))));
+        let at_swap: Arc<Mutex<Option<(u32, (u32, u32))>>> = Arc::default();
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s2, r2) = (at_swap.clone(), reached.clone());
+        {
+            let mut slot = SWAP_HOOK.lock().unwrap();
+            assert!(slot.is_none(), "a swap hook was left armed");
+            *slot = Some(Box::new(move || {
+                *s2.lock().unwrap() = Some((sh().conn.load(SeqCst), sh().size()));
+                r2.store(true, SeqCst);
+            }));
+        }
         srv.drop_conn(0);
         wait("reconnecting", 3, disconnected);
-        srv.gate.send((800, 600)).unwrap();
+        let mut held: Option<(u32, (u32, u32))> = None;
+        let mut reached_in_lock = false;
+        let mut closure_conn = u32::MAX;
+        let sent_conn = sh().pointer_on(0, 0, |conn| {
+            closure_conn = conn;
+            srv.gate.send((800, 600)).unwrap();
+            // Bounded: the swap hook must run while we hold `out` (it is before the lock).
+            let end = Instant::now() + Duration::from_secs(5);
+            while !reached.load(SeqCst) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            reached_in_lock = reached.load(SeqCst);
+            // Let the network thread run past the swap point up to the lock it waits for.
+            std::thread::sleep(Duration::from_millis(300));
+            held = Some((sh().conn.load(SeqCst), sh().size()));
+            None
+        });
         wait("reconnected to B", 5, || !disconnected() && sh().size() == (800, 600));
-        let got = *seen.lock().unwrap();
-        println!("before the switch: (conn, size) = {got:?}; after: ({}, {:?})", sh().conn.load(SeqCst), sh().size());
-        assert_eq!(got, Some((0, (1280, 720))), "B's size was public while A's writer was still in place");
+        let after = (sh().conn.load(SeqCst), sh().size());
+        let leftover = SWAP_HOOK.lock().unwrap().take().is_some();
+        let got = *at_swap.lock().unwrap();
+        println!("at swap point: {got:?}; swap reached while out held={reached_in_lock}; held out (conn {closure_conn}, returned {sent_conn}): {held:?}; after release: {after:?}; swap hook left armed={leftover}; A ptrs={:?} B ptrs={:?}", ptrs_on(&srv.log(0)), ptrs_on(&srv.log(1)));
+        assert!(!leftover, "swap hook not consumed");
+        assert_eq!(got, Some((0, (1280, 720))), "B's size was public at the swap point while A's writer was still in place");
+        assert!(reached_in_lock, "the swap point was not reached while out was held");
+        assert_eq!((closure_conn, sent_conn), (0, 0));
+        assert_eq!(held, Some((0, (1280, 720))), "B's size was public before the writer switch (out held)");
+        assert_eq!(after, (1, (800, 600)), "after the switch");
+        assert_eq!(ptrs_on(&srv.log(0)), [], "the closure returned None: nothing sent");
+        assert_eq!(ptrs_on(&srv.log(1)), []);
     }
 }
 
-fn combo_whole_or_none(b: &[(bool, u32)], combo: &[u32]) -> bool {
+fn combo_events(combo: &[u32]) -> Vec<(bool, u32)> {
     let mut want: Vec<(bool, u32)> = combo.iter().map(|&k| (true, k)).collect();
     want.extend(combo.iter().rev().map(|&k| (false, k)));
-    b.is_empty() || b == want.as_slice()
+    want
 }
 
-/// Korean/English toggle (Ctrl+Space) sent while the reconnect switches at the tag point.
+/// Korean/English toggle (Ctrl+Space) sent while the reconnect would switch at the tag point.
+/// Strict: the hook ran exactly once, the switch could not happen inside it, and B got nothing
+/// of it. Then the same toggle sent on B arrives whole and in order.
 #[test]
 #[ignore]
 fn combo_hangul_race() {
@@ -567,24 +633,30 @@ fn combo_hangul_race() {
         let (srv, h) = start();
         srv.drop_conn(0);
         wait("reconnecting", 3, disconnected);
-        *TAG_HOOK.lock().unwrap() = Some(race_hook(srv.gate.clone()));
+        arm(srv.gate.clone());
         key(h, WM_KEYDOWN, 0x15, klp(0x72, false, false));
-        let entered = HOOK_ENTERED.load(SeqCst);
-        let switched = SWITCHED_IN_HOOK.load(SeqCst);
-        let _ = TAG_HOOK.lock().unwrap().take();
-        if !entered {
+        let (entries, switched, left) = disarm();
+        if entries == 0 {
             srv.gate.send((800, 600)).unwrap();
         }
         wait("reconnected to B", 5, || !disconnected() && sh().size() == (800, 600));
         std::thread::sleep(Duration::from_millis(300));
         let b = keys_on(&srv.log(1));
-        println!("hook entered={entered} switched inside hook={switched} B keys={b:?}");
-        assert!(entered, "hook not reached");
-        assert!(combo_whole_or_none(&b, &[keys::XK_CONTROL_L, 0x20]), "B got part of Ctrl+Space: {b:?}");
+        key(h, WM_KEYDOWN, 0x15, klp(0x72, false, false));
+        std::thread::sleep(Duration::from_millis(300));
+        let b2 = keys_on(&srv.log(1));
+        let want = combo_events(&[keys::XK_CONTROL_L, 0x20]);
+        println!("hook entries={entries} left_armed={left} switched inside hook={switched} B keys={b:x?} then on B={b2:x?} ui keys={}", ui(|u| u.keys.len()));
+        assert_eq!((entries, left), (1, false), "tag hook must be entered exactly once and consumed");
+        assert!(!switched, "the writer switched between the tag read and the write");
+        assert_eq!(b, [], "B got (part of) Ctrl+Space sent before the switch");
+        assert_eq!(b2, want, "the toggle on B, whole and in order");
+        assert_eq!(ui(|u| u.keys.len()), 0);
     }
 }
 
-/// A menu key combo (Quit App) sent while the reconnect switches at the tag point.
+/// A menu key combo (Quit App) sent while the reconnect would switch at the tag point.
+/// Strict as above; then the same menu combo on B arrives whole and in order.
 #[test]
 #[ignore]
 fn combo_menu_race() {
@@ -592,20 +664,25 @@ fn combo_menu_race() {
         let (srv, h) = start();
         srv.drop_conn(0);
         wait("reconnecting", 3, disconnected);
-        *TAG_HOOK.lock().unwrap() = Some(race_hook(srv.gate.clone()));
+        arm(srv.gate.clone());
         command(h, M_KEY0 + 2 * 0x10);
-        let entered = HOOK_ENTERED.load(SeqCst);
-        let switched = SWITCHED_IN_HOOK.load(SeqCst);
-        let _ = TAG_HOOK.lock().unwrap().take();
-        if !entered {
+        let (entries, switched, left) = disarm();
+        if entries == 0 {
             srv.gate.send((800, 600)).unwrap();
         }
         wait("reconnected to B", 5, || !disconnected() && sh().size() == (800, 600));
         std::thread::sleep(Duration::from_millis(300));
         let b = keys_on(&srv.log(1));
-        println!("hook entered={entered} switched inside hook={switched} combo={:x?} B keys={b:x?}", SPECIAL_KEYS[2].1);
-        assert!(entered, "hook not reached");
-        assert!(combo_whole_or_none(&b, SPECIAL_KEYS[2].1), "B got part of the combo: {b:x?}");
+        command(h, M_KEY0 + 2 * 0x10);
+        std::thread::sleep(Duration::from_millis(300));
+        let b2 = keys_on(&srv.log(1));
+        let want = combo_events(SPECIAL_KEYS[2].1);
+        println!("hook entries={entries} left_armed={left} switched inside hook={switched} combo={:x?} B keys={b:x?} then on B={b2:x?} ui keys={}", SPECIAL_KEYS[2].1, ui(|u| u.keys.len()));
+        assert_eq!((entries, left), (1, false), "tag hook must be entered exactly once and consumed");
+        assert!(!switched, "the writer switched between the tag read and the write");
+        assert_eq!(b, [], "B got (part of) the combo sent before the switch");
+        assert_eq!(b2, want, "the combo on B, whole and in order");
+        assert_eq!(ui(|u| u.keys.len()), 0);
     }
 }
 
