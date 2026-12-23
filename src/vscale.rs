@@ -138,60 +138,94 @@ impl Scaler {
 
 /// Area-average (box) downscale of a sw×sh picture (rows of `stride` 0x00RRGGBB pixels) into
 /// `dst`, dw×dh rows of `dst_stride`. Each output pixel averages the source pixels its area
-/// touches (whole pixels: an edge pixel shared by two outputs counts in both). Large pictures
-/// are split into bands over a few threads (4K to 1440p: ~14 ms on one core).
+/// covers, an edge pixel by the part of it that is covered: at 3/4 and 2/3, counting those
+/// whole mixed two pixels where 1.33 or 1.5 belong and blurred text. Large pictures are split
+/// into bands over a few threads.
 #[allow(clippy::too_many_arguments)]
 pub fn downscale(src: &[u32], stride: usize, sw: usize, sh: usize, dst: &mut [u32], dst_stride: usize, dw: usize, dh: usize) {
     assert!(dw <= sw && dh <= sh && dw > 0 && dh > 0 && dst.len() >= (dh - 1) * dst_stride + dw);
-    let xs: Vec<(usize, usize)> = (0..dw).map(|x| span(x, sw, dw)).collect();
+    let xs = Cover::new(sw, dw);
+    let ys = Cover::new(sh, dh);
     let threads = if dw * dh >= 1 << 18 { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) } else { 1 };
     let band = dh.div_ceil(threads);
     if threads == 1 {
-        return rows(src, stride, sw, sh, &xs, dst, dst_stride, dh, 0..dh);
+        return rows(src, stride, sw, &xs, &ys, dst, dst_stride, 0..dh);
     }
     std::thread::scope(|s| {
         for (i, part) in dst.chunks_mut(band * dst_stride).enumerate() {
-            let xs = &xs;
-            s.spawn(move || rows(src, stride, sw, sh, xs, part, dst_stride, dh, i * band..((i + 1) * band).min(dh)));
+            let (xs, ys) = (&xs, &ys);
+            s.spawn(move || rows(src, stride, sw, xs, ys, part, dst_stride, i * band..((i + 1) * band).min(dh)));
         }
     });
 }
 
-/// Source pixels [start, end) that output pixel `i` of `d` covers out of `s`.
-fn span(i: usize, s: usize, d: usize) -> (usize, usize) {
-    (i * s / d, ((i + 1) * s).div_ceil(d).min(s))
+/// The weights of an output pixel's source pixels along one axis add up to this.
+const WEIGHT: usize = 64;
+
+/// Along one axis, the source pixels each output pixel covers and how much of each.
+struct Cover {
+    /// Per output pixel: its first source pixel and where its weights are in `weights`.
+    spans: Vec<(usize, std::ops::Range<usize>)>,
+    weights: Vec<u16>,
 }
 
-/// Output rows `ys` of a downscale into `out` (which starts at row ys.start).
-#[allow(clippy::too_many_arguments)]
-fn rows(src: &[u32], stride: usize, sw: usize, sh: usize, xs: &[(usize, usize)], out: &mut [u32], dst_stride: usize, dh: usize, ys: std::ops::Range<usize>) {
-    // Sums of pixels with B, R and G in 16-bit-apart lanes of a u64 (256 pixels before a lane
-    // could overflow; a box is at most 4×4 for these steps).
-    let mut col = vec![0u64; sw];
-    let start = ys.start;
-    for y in ys {
-        let (y0, y1) = span(y, sh, dh);
-        // The rows' column sums first (contiguous, vectorizes), then each output's columns.
-        let first = &src[y0 * stride..y0 * stride + sw];
-        for (c, &p) in col.iter_mut().zip(first) {
-            *c = (p & 0xff_00ff) as u64 | ((p & 0xff00) as u64) << 24;
+impl Cover {
+    /// `d` output pixels over `s` source pixels (d <= s).
+    fn new(s: usize, d: usize) -> Cover {
+        let mut c = Cover { spans: Vec::with_capacity(d), weights: Vec::new() };
+        for i in 0..d {
+            // In units of 1/d source pixel: the output covers [from, to), source pixel k [k*d, (k+1)*d).
+            let (from, to) = (i * s, (i + 1) * s);
+            let (first, end, at) = (from / d, to.div_ceil(d), c.weights.len());
+            let mut done = 0;
+            for k in first..end {
+                // Rounded as a running total, so they always add up to WEIGHT.
+                let upto = ((((k + 1) * d).min(to) - from) * WEIGHT + s / 2) / s;
+                c.weights.push((upto - done) as u16);
+                done = upto;
+            }
+            c.spans.push((first, at..c.weights.len()));
         }
-        for sy in y0 + 1..y1 {
+        c
+    }
+
+    /// Output pixel `i`'s source pixels and their weights.
+    fn of(&self, i: usize) -> impl Iterator<Item = (usize, u16)> + '_ {
+        let (first, at) = &self.spans[i];
+        (*first..).zip(self.weights[at.clone()].iter().copied())
+    }
+}
+
+/// Output rows `range` of a downscale into `out` (which starts at row range.start).
+#[allow(clippy::too_many_arguments)]
+fn rows(src: &[u32], stride: usize, sw: usize, xs: &Cover, ys: &Cover, out: &mut [u32], dst_stride: usize, range: std::ops::Range<usize>) {
+    // Weighted column sums, B, G, R and the unused byte in turn: at most 255 * WEIGHT each.
+    let mut col = vec![0u16; sw * 4];
+    let start = range.start;
+    for y in range {
+        // The rows' column sums first (contiguous, vectorizes), then each output's columns.
+        for (i, (sy, n)) in ys.of(y).enumerate() {
             let row = &src[sy * stride..sy * stride + sw];
-            for (c, &p) in col.iter_mut().zip(row) {
-                *c += (p & 0xff_00ff) as u64 | ((p & 0xff00) as u64) << 24;
+            // SAFETY: any u32 is four valid bytes, and bytes need no alignment.
+            let row = unsafe { std::slice::from_raw_parts(row.as_ptr() as *const u8, sw * 4) };
+            if i == 0 {
+                col.iter_mut().zip(row).for_each(|(c, &v)| *c = v as u16 * n);
+            } else {
+                col.iter_mut().zip(row).for_each(|(c, &v)| *c += v as u16 * n);
             }
         }
-        let acc = xs.iter().map(|&(x0, x1)| col[x0..x1].iter().sum::<u64>());
-        let n_rows = (y1 - y0) as u64;
         let at = (y - start) * dst_stride;
-        for ((o, a), &(x0, x1)) in out[at..at + xs.len()].iter_mut().zip(acc).zip(xs) {
-            let n = n_rows * (x1 - x0) as u64;
-            let half = n / 2;
-            let b = ((a & 0xffff) + half) / n;
-            let r = (((a >> 16) & 0xffff) + half) / n;
-            let g = (((a >> 32) & 0xffff) + half) / n;
-            *o = (r << 16 | g << 8 | b) as u32;
+        for (o, (first, at)) in out[at..at + xs.spans.len()].iter_mut().zip(&xs.spans) {
+            let weights = &xs.weights[at.clone()];
+            // Two channels to a u64, 32 bits apart: a sum is at most 255 * WEIGHT * WEIGHT.
+            const HALF: u64 = (WEIGHT * WEIGHT / 2) as u64;
+            const SHIFT: u32 = (WEIGHT * WEIGHT).trailing_zeros();
+            let (mut br, mut g) = (HALF | HALF << 32, HALF);
+            for (c, &n) in col[first * 4..(first + weights.len()) * 4].chunks_exact(4).zip(weights) {
+                br += (c[0] as u64 | (c[2] as u64) << 32) * n as u64;
+                g += c[1] as u64 * n as u64;
+            }
+            *o = ((br >> (32 + SHIFT)) << 16 | (g >> SHIFT) << 8 | (br & 0xffff_ffff) >> SHIFT) as u32;
         }
     }
 }
@@ -323,7 +357,7 @@ mod tests {
             }
             assert_eq!(dst[y * 4 + 3], 0, "past the row untouched");
         }
-        // Solid stays solid at any ratio; 2/3 of a 1-px checkerboard is mid grey.
+        // Solid stays solid at any ratio; 2/3 of a 1-px checkerboard is near mid grey.
         let solid = vec![0x12_3456u32; 9 * 6];
         let mut out = vec![0u32; 6 * 4];
         downscale(&solid, 9, 9, 6, &mut out, 6, 6, 4);
@@ -337,6 +371,38 @@ mod tests {
         }
     }
 
+    /// A source pixel two outputs share counts in each only by the part each covers.
+    #[test]
+    fn downscale_weighs_partly_covered_pixels() {
+        let scale = |src: &[u32], dw: usize| {
+            let mut dst = vec![0u32; dw];
+            downscale(src, src.len(), src.len(), 1, &mut dst, dw, dw, 1);
+            dst
+        };
+        // 2/3: output 0 is all of pixel 0 and half of pixel 1, output 1 the rest.
+        let near = |got: u32, want: f64| (got as f64 - want).abs() <= 255.0 / WEIGHT as f64;
+        let got = scale(&[0xff, 0xff00, 0xff_0000], 2);
+        for (p, [b, g, r]) in got.iter().zip([[170.0, 85.0, 0.0], [0.0, 85.0, 170.0]]) {
+            assert!(near(p & 255, b) && near(p >> 8 & 255, g) && near(p >> 16, r), "{got:06x?}");
+        }
+        // 3/4: a one-pixel line keeps 3/4 of its contrast where it falls into one output, and
+        // the ones that don't touch it stay clean.
+        let got = scale(&[0xff, 0, 0, 0], 3);
+        assert!(near(got[0], 191.25) && got[1..] == [0, 0], "{got:06x?}");
+        // Whatever the ratio, the weights add up, stay inside the picture and cover all of it.
+        for (s, d) in [(3840, 2560), (3840, 2880), (982, 736), (1081, 720), (1366, 456), (4096, 1366), (7, 7), (5, 1)] {
+            let c = Cover::new(s, d);
+            let mut seen = vec![false; s];
+            for i in 0..d {
+                assert_eq!(c.of(i).map(|(_, n)| n).sum::<u16>(), WEIGHT as u16, "{s}->{d} at {i}");
+                c.of(i).for_each(|(k, _)| seen[k] = true);
+            }
+            assert!(seen.iter().all(|&x| x), "{s}->{d}");
+        }
+        // The largest sums don't spill into the next channel.
+        assert!(scale(&[0xff_ffff; 9], 4).iter().all(|&p| p == 0xff_ffff));
+    }
+
     #[test]
     fn banded_downscale_matches_one_band() {
         let (w, h) = (1500, 1000);
@@ -345,9 +411,8 @@ mod tests {
         assert!(dw * dh >= 1 << 18);
         let mut banded = vec![0u32; dw * dh];
         downscale(&src, w, w, h, &mut banded, dw, dw, dh);
-        let xs: Vec<(usize, usize)> = (0..dw).map(|x| span(x, w, dw)).collect();
         let mut one = vec![0u32; dw * dh];
-        rows(&src, w, w, h, &xs, &mut one, dw, dh, 0..dh);
+        rows(&src, w, w, &Cover::new(w, dw), &Cover::new(h, dh), &mut one, dw, 0..dh);
         assert!(banded == one);
     }
 
