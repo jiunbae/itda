@@ -673,6 +673,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
     let mut drops = Drops::default();
     let mut prev: Vec<u32> = Vec::new();
     let mut enc = Encoder::new();
+    let mut sizer = crate::enc::Sizer::default();
     // H.264 for this viewer: the encoder (made when first needed), whether the platform has
     // one, whether the next video rectangle must reset the viewer's decoder, the last frame
     // painted losslessly, and when the screen last changed.
@@ -976,21 +977,21 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         // or a screen with one would never get its still repaint and would stay blurred. Past
         // REFINE since the last video, this is that repaint.
         let mut small = false;
-        if video.is_some() && want_video && !full && prev[..] != frame[..] && crate::enc::few_changed_tiles(frame, &prev, w, h, small_change(w, h)) {
-            let mark = (u.buf.len(), u.rects);
+        let few = if video.is_some() && want_video && !full && prev[..] != frame[..] { crate::enc::few_changed_tiles(frame, &prev, w, h, small_change(w, h)) } else { None };
+        if let Some(mut tiles) = few {
             if last_change.elapsed() >= REFINE {
                 enc.changes(&mut u, frame, &exact, w, h, exact.len() != frame.len(), |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
                 small = true;
             } else {
-                enc.changes(&mut u, frame, &prev, w, h, false, |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
-                // Detailed enough to cost more than video: video after all.
-                small = u.buf.len() - mark.0 <= SMALL_BYTES;
-                // Exact now only if the rest of the picture was (no lossy video since).
-                lossless = exact.len() == prev.len() && exact[..] == prev[..];
-            }
-            if !small {
-                (lossless, u.rects) = (true, mark.1);
-                u.buf.truncate(mark.0);
+                tiles.retain(|&(x, y, tw, th)| demand.covers(x, y, tw, th));
+                // Detailed enough to cost more than video: video after all. (Known before
+                // encoding: `enc`'s output must never be dropped, see Sizer.)
+                small = sizer.fits(frame, w, &tiles, &pf, zrle, SMALL_BYTES)?;
+                if small {
+                    enc.changes(&mut u, frame, &prev, w, h, false, |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
+                    // Exact now only if the rest of the picture was (no lossy video since).
+                    lossless = exact.len() == prev.len() && exact[..] == prev[..];
+                }
             }
         }
         match video.as_mut().filter(|_| want_video) {
@@ -1072,6 +1073,9 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    use std::sync::{Arc, Mutex};
+
     #[test]
     fn capture_failure_refuses_before_success() {
         let reason = "이 Mac의 화면 캡처를 시작하지 못했습니다";
@@ -1342,6 +1346,214 @@ mod tests {
         println!("blinking caret: {videos} video frames, {exact_area} exact pixels since the last");
         assert_eq!(videos, 0, "the caret went out as video, blurring the whole screen");
         assert!(exact_area >= w * h, "the motion's lossy picture was never repainted: {exact_area}");
+    }
+
+    /// A viewer on the other end of a real pump and socket (macOS: real VideoToolbox), which
+    /// asks for one update at a time: what arrives depends only on the pictures shown.
+    #[cfg(target_os = "macos")]
+    struct Watcher {
+        w: usize,
+        h: usize,
+        cap: Arc<Mutex<super::platform::Capture>>,
+        tx: super::Sender<super::Msg>,
+        socket: super::TcpStream,
+        worker: Option<std::thread::JoinHandle<()>>,
+        z: flate2::Decompress,
+        /// The viewer's picture (None: painted by video, so not known exactly).
+        shown: Vec<Option<u32>>,
+        /// The last update's lossless rectangles as they came, and their area.
+        exact: Vec<u8>,
+        area: usize,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Watcher {
+        fn new(w: usize, h: usize, first: Vec<u32>, run_pump: impl FnOnce(super::Outbox, super::Receiver<super::Msg>, Arc<Mutex<super::platform::Capture>>) + Send + 'static) -> Watcher {
+            use super::*;
+            let cap = Arc::new(Mutex::new(platform::fixed_capture(w, h, first)));
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let served = listener.accept().unwrap().0;
+            let (tx, rx) = channel();
+            let pumped = cap.clone();
+            let worker = Some(std::thread::spawn(move || run_pump(Outbox::new(served).unwrap(), rx, pumped)));
+            tx.send(Msg::Encodings(vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE])).unwrap();
+            Watcher { w, h, cap, tx, socket, worker, z: flate2::Decompress::new(true), shown: vec![None; w * h], exact: Vec::new(), area: 0 }
+        }
+
+        /// Show `px` (or the same picture still) and take the next update: was there video in it?
+        fn next(&mut self, px: Option<&[u32]>, incremental: bool) -> bool {
+            use super::*;
+            if let Some(px) = px {
+                self.cap.lock().unwrap().set_pixels(px.to_vec());
+            }
+            self.tx.send(Msg::Request { incremental }).unwrap();
+            let mut header = [0; 4];
+            self.socket.read_exact(&mut header).unwrap();
+            assert_eq!(header[0], 0);
+            (self.exact, self.area) = (Vec::new(), 0);
+            (0..u16::from_be_bytes([header[2], header[3]])).fold(false, |video, _| self.rect() | video)
+        }
+
+        fn rect(&mut self) -> bool {
+            use super::*;
+            let mut msg = vec![0; 16];
+            self.socket.read_exact(&mut msg).unwrap();
+            let u = |i: usize| u16::from_be_bytes([msg[i], msg[i + 1]]) as usize;
+            let (x, y, w, h) = (u(0), u(2), u(4), u(6));
+            let len = u32::from_be_bytes(msg[12..16].try_into().unwrap()) as usize;
+            if i32::from_be_bytes(msg[8..12].try_into().unwrap()) == ENC_H264 {
+                self.socket.read_exact(&mut vec![0; 4 + len]).unwrap();
+                (y..y + h).for_each(|r| self.shown[r * self.w + x..][..w].fill(None));
+                return true;
+            }
+            msg.resize(16 + len, 0);
+            self.socket.read_exact(&mut msg[16..]).unwrap();
+            let (.., px) = crate::enc::tests::decode(&msg, &mut self.z, 3, &mut [false; 256]);
+            for (i, p) in px.iter().enumerate() {
+                self.shown[(y + i / w) * self.w + x + i % w] = Some(u32::from_le_bytes([p[0], p[1], p[2], 0]));
+            }
+            self.exact.extend(msg);
+            self.area += w * h;
+            false
+        }
+
+        /// Whether the picture is losslessly `px`.
+        fn shows(&self, px: &[u32]) -> bool {
+            self.shown.iter().zip(px).all(|(s, p)| *s == Some(p & 0xffffff))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            let _ = self.tx.send(super::Msg::Gone);
+            let ended = self.worker.take().unwrap().join();
+            assert!(std::thread::panicking() || ended.is_ok(), "the pump failed");
+        }
+    }
+
+    /// A page of text-like marks, moved down by `scroll` rows.
+    #[cfg(target_os = "macos")]
+    fn page(w: usize, h: usize, scroll: usize) -> Vec<u32> {
+        (0..w * h).map(|i| {
+            let (x, y) = (i % w, i / w + scroll);
+            if y % 20 < 12 && (x / 3 * 7 + y / 4 * 5 + y / 20 * 11) % 5 < 2 { 0x202020 } else { 0xf8f8f8 }
+        }).collect()
+    }
+
+    /// `page` with a photo-like patch (colours that depend on `seed`) at x, y, w, h.
+    #[cfg(target_os = "macos")]
+    fn with_patch(page: &[u32], stride: usize, [x, y, w, h]: [usize; 4], seed: u32) -> Vec<u32> {
+        let mut px = page.to_vec();
+        let mut s = seed;
+        for r in y..y + h {
+            for p in &mut px[r * stride + x..][..w] {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                *p = s >> 8;
+            }
+        }
+        px
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch(w: usize, h: usize, first: Vec<u32>) -> Watcher {
+        use super::*;
+        Watcher::new(w, h, first, move |out, rx, cap| {
+            pump(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0)).unwrap();
+        })
+    }
+
+    /// Right after motion a photo appears (few tiles, but too many bytes to send losslessly, so
+    /// video), then a spot in the photo changes. The photo's size must be known before any of it
+    /// enters the viewer's zlib stream: compressed and then dropped, it left the viewer unable
+    /// to read, or misreading, the lossless rectangles that followed. `begun`: with a still
+    /// repaint before; without one the stream's own header was in what got dropped.
+    #[cfg(target_os = "macos")]
+    fn photo_then_spot(begun: bool) {
+        let (w, h) = (1920, 1080);
+        let still = page(w, h, 0);
+        let mut v = watch(w, h, still.clone());
+        v.next(None, false);
+        if begun {
+            v.next(None, true);
+            assert!(v.shows(&still));
+        }
+        // (Again if this machine was too slow: past REFINE the photo is part of the repaint.)
+        let photo = (1..10).find_map(|seed| {
+            let moved = with_patch(&still, w, [256, 256, 384, 256], seed);
+            assert!(v.next(Some(&moved), true));
+            let photo = with_patch(&moved, w, [1280, 640, 256, 128], seed + 100);
+            v.next(Some(&photo), true).then_some(photo)
+        }).expect("the photo never went out as video");
+        let spot = with_patch(&photo, w, [1504, 732, 2, 16], 5);
+        assert!(!v.next(Some(&spot), true), "a spot is no video");
+        if !v.shows(&spot) {
+            v.next(None, true);
+        }
+        assert!(v.shows(&spot), "the still picture is exact");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_photo_sent_as_video_leaves_the_lossless_stream_whole() {
+        photo_then_spot(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_photo_sent_before_any_lossless_update_does_too() {
+        photo_then_spot(false);
+    }
+
+    /// Small changes take the bytes they always did: exactly what one encoder, given only what
+    /// the viewer got, makes of them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn small_changes_cost_no_more_than_their_own_bytes() {
+        use super::*;
+        let (w, h) = (1920, 1080);
+        let mut prev = page(w, h, 0);
+        let mut v = watch(w, h, prev.clone());
+        let (mut enc, mut total, mut quick) = (Encoder::new(), 0, 0);
+        let mut check = |v: &mut Watcher, prev: &[u32], next: &[u32]| {
+            let mut u = Update::default();
+            let all = v.area == w * h; // a still repaint
+            enc.changes(&mut u, next, prev, w, h, all, |_, _, _, _| true, &PixelFormat::parse(&PIXEL_FORMAT), true).unwrap();
+            assert!(v.exact == u.buf, "{} bytes, not {}", v.exact.len(), u.buf.len());
+            total += u.buf.len();
+            quick += usize::from(!all);
+        };
+        v.next(None, false);
+        for round in 0..4 {
+            let moved = with_patch(&page(w, h, 0), w, [256, 256, 384, 256], round);
+            assert!(v.next(Some(&moved), true));
+            prev = moved.clone();
+            for i in 0..12 {
+                // A caret, some text, a detailed icon: with the last one gone, up to 10 tiles
+                // (the most there may be).
+                let next = match i % 3 {
+                    0 => with_patch(&moved, w, [900, 500, 2, 20], i),
+                    1 => {
+                        let (mut px, line) = (moved.clone(), page(w, h, i as usize));
+                        (640..704).for_each(|y| px[y * w + 1280..][..256].copy_from_slice(&line[y * w + 1280..][..256]));
+                        px
+                    }
+                    _ => with_patch(&moved, w, [1000, 100, 100, 60], i),
+                };
+                assert!(!v.next(Some(&next), true), "round {round}, change {i} went out as video");
+                check(&mut v, &prev, &next);
+                prev = next;
+            }
+            if !v.shows(&prev) {
+                v.next(None, true);
+                check(&mut v, &prev, &prev);
+            }
+            assert!(v.shows(&prev));
+        }
+        println!("{total} lossless bytes, {quick} small updates");
+        assert!(quick >= 12, "too slow a machine to test anything: {quick}");
     }
 
     /// Watch a running share server as a viewer that takes scaled H.264 would, and report how
