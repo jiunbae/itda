@@ -159,8 +159,9 @@ pub fn downscale(src: &[u32], stride: usize, sw: usize, sh: usize, dst: &mut [u3
     });
 }
 
-/// The weights of an output pixel's source pixels along one axis add up to this.
-const WEIGHT: usize = 64;
+/// The weights of an output pixel's source pixels along one axis add up to this: the most
+/// that keeps a column's sum (255 * WEIGHT) in 16 bits.
+const WEIGHT: usize = 256;
 
 /// Along one axis, the source pixels each output pixel covers and how much of each.
 struct Cover {
@@ -206,7 +207,8 @@ fn rows(src: &[u32], stride: usize, sw: usize, xs: &Cover, ys: &Cover, out: &mut
         // The rows' column sums first (contiguous, vectorizes), then each output's columns.
         for (i, (sy, n)) in ys.of(y).enumerate() {
             let row = &src[sy * stride..sy * stride + sw];
-            // SAFETY: any u32 is four valid bytes, and bytes need no alignment.
+            // SAFETY: any u32 is four valid bytes, and bytes need no alignment. (B first: the
+            // hosts that scale are little-endian.)
             let row = unsafe { std::slice::from_raw_parts(row.as_ptr() as *const u8, sw * 4) };
             if i == 0 {
                 col.iter_mut().zip(row).for_each(|(c, &v)| *c = v as u16 * n);
@@ -395,12 +397,43 @@ mod tests {
             let mut seen = vec![false; s];
             for i in 0..d {
                 assert_eq!(c.of(i).map(|(_, n)| n).sum::<u16>(), WEIGHT as u16, "{s}->{d} at {i}");
-                c.of(i).for_each(|(k, _)| seen[k] = true);
+                c.of(i).for_each(|(k, n)| seen[k] |= n > 0);
             }
             assert!(seen.iter().all(|&x| x), "{s}->{d}");
         }
         // The largest sums don't spill into the next channel.
         assert!(scale(&[0xff_ffff; 9], 4).iter().all(|&p| p == 0xff_ffff));
+    }
+
+    /// Both axes against the exact area average, at every step's ratio and odd ones, with
+    /// rows wider than the picture.
+    #[test]
+    fn downscale_matches_the_exact_area_average() {
+        for (sw, sh, dw, dh) in [(48, 36, 36, 27), (48, 36, 32, 24), (48, 36, 24, 18), (48, 36, 16, 12), (37, 29, 28, 20), (29, 41, 29, 30)] {
+            let stride = sw + 3;
+            let mut seed = 7u32;
+            let src: Vec<u32> = (0..stride * sh).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 }).collect();
+            let mut dst = vec![0u32; dw * dh];
+            downscale(&src, stride, sw, sh, &mut dst, dw, dw, dh);
+            // How much of source pixel k output i covers, in source pixels.
+            let part = |i: usize, k: usize, s: usize, d: usize| {
+                let (from, to) = ((i * s) as f64 / d as f64, ((i + 1) * s) as f64 / d as f64);
+                (to.min(k as f64 + 1.0) - from.max(k as f64)).max(0.0)
+            };
+            for (i, &got) in dst.iter().enumerate() {
+                for shift in [0, 8, 16] {
+                    let mut want = 0.0;
+                    for y in 0..sh {
+                        for x in 0..sw {
+                            want += (src[y * stride + x] >> shift & 255) as f64 * part(i % dw, x, sw, dw) * part(i / dw, y, sh, dh);
+                        }
+                    }
+                    want /= (sw * sh) as f64 / (dw * dh) as f64;
+                    let got = (got >> shift & 255) as f64;
+                    assert!((got - want).abs() <= 2.0, "{sw}x{sh} -> {dw}x{dh} at {i}: {got} vs {want}");
+                }
+            }
+        }
     }
 
     #[test]
