@@ -37,6 +37,7 @@ mod gateway;
 mod hangul;
 mod outbox;
 mod pool;
+mod prelogin;
 #[cfg(target_os = "macos")]
 mod bigalloc;
 #[cfg(target_os = "macos")]

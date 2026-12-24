@@ -23,6 +23,7 @@
 use crate::demand::{self, Demand};
 use crate::enc::{ext_desktop_size, is_view_hint, screens_in, view_scale_of, Encoder, PixelFormat, Screen, Update, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_H264, ENC_ITDA_BACKGROUND, ENC_ITDA_SCALED_VIDEO, ENC_VMWARE_CURSOR, ENC_ZRLE, BACKGROUND_FRAME};
 use crate::outbox::Outbox;
+use crate::prelogin::{Gate, Place};
 use crate::rfb::{clip_msg, clip_provide, clip_text, vnc_response, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_EXT_CLIPBOARD, PIXEL_FORMAT};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -141,18 +142,24 @@ pub fn start(cfg: Config) -> io::Result<()> {
     let port = l.local_addr()?.port(); // the real one, also when cfg.port is 0
     let c2 = cfg.clone();
     // Blocking accept, so a viewer is served at once; `stop()` wakes it with a connect.
+    let gate = Gate::new(MAX_UNSIGNED_PEER, MAX_UNSIGNED);
     let thread = std::thread::spawn(move || {
         while !flag.load(Relaxed) {
             match l.accept() {
                 Ok(_) if flag.load(Relaxed) => break,
                 Ok((s, peer)) => {
+                    let Some(place) = gate.enter(peer.ip()) else { continue };
                     let (cfg, flag) = (c2.clone(), flag.clone());
-                    std::thread::spawn(move || {
+                    // (No thread to be had ends this connection, not the app.)
+                    let started = std::thread::Builder::new().spawn(move || {
                         let _pool = crate::pool::Pool::new();
-                        if let Err(e) = serve(s, peer, &cfg, &flag) {
+                        if let Err(e) = serve(s, peer, &cfg, &flag, Some(place)) {
                             crate::log!("share {peer}: {e}");
                         }
                     });
+                    if let Err(e) = started {
+                        crate::log!("share {peer}: {e}");
+                    }
                 }
                 Err(e) => {
                     crate::log!("share accept: {e}");
@@ -182,7 +189,7 @@ pub fn open_local(peer: SocketAddr) -> io::Result<crate::rfb::Raw> {
     std::thread::spawn(move || {
         if let Ok((s, _)) = l.accept() {
             let _pool = crate::pool::Pool::new();
-            if let Err(e) = serve(s, peer, &cfg, &stop) {
+            if let Err(e) = serve(s, peer, &cfg, &stop, None) {
                 crate::log!("share {peer} (web): {e}");
             }
         }
@@ -289,8 +296,8 @@ fn near(ip: std::net::IpAddr) -> bool {
 /// gone, the shared capture's 4K frames included (about 33 MB each). Freed earlier, malloc kept
 /// them cached: a 7-second viewer left 127 MB counted against Itda for hours. The capture
 /// stream winds down on its own threads, so look again once it has settled.
-fn serve(c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool) -> io::Result<()> {
-    let r = crate::pool::run(|| serve_viewer(c, peer, cfg, stop));
+fn serve(c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool, place: Option<Place>) -> io::Result<()> {
+    let r = crate::pool::run(|| serve_viewer(c, peer, cfg, stop, place));
     crate::pool::release_free_memory();
     std::thread::spawn(|| {
         std::thread::sleep(SETTLE);
@@ -304,15 +311,38 @@ fn serve(c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool) -> io:
 /// How long a departed viewer's capture takes to wind down.
 const SETTLE: Duration = Duration::from_secs(10);
 
-fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool) -> io::Result<()> {
+/// Connections that haven't given the password: at most this many from one address, and in all.
+const MAX_UNSIGNED_PEER: usize = 16;
+const MAX_UNSIGNED: usize = 64;
+/// They have this long for all of the login, however slowly they send it.
+const LOGIN_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
+/// `rd`, but never past `deadline`: each read gets only what is left.
+fn rd_by<const N: usize>(c: &mut TcpStream, deadline: Instant) -> io::Result<[u8; N]> {
+    let mut b = [0u8; N];
+    let mut got = 0;
+    while got < N {
+        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+        c.set_read_timeout(Some(left.ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "login too slow"))?))?;
+        match c.read(&mut b[got..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(b)
+}
+
+fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool, place: Option<Place>) -> io::Result<()> {
     c.set_nodelay(true)?;
-    c.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let deadline = Instant::now() + LOGIN_TIME;
     c.write_all(b"RFB 003.008\n")?;
-    let v: [u8; 12] = rd(&mut c)?;
+    let v: [u8; 12] = rd_by(&mut c, deadline)?;
     let minor: u32 = std::str::from_utf8(&v[8..11]).ok().and_then(|s| s.parse().ok()).unwrap_or(3);
     if minor >= 7 {
         c.write_all(&[1, 2])?;
-        if rd::<1>(&mut c)?[0] != 2 {
+        if rd_by::<1>(&mut c, deadline)?[0] != 2 {
             return Err(io::Error::other("client didn't pick VNC auth"));
         }
     } else {
@@ -321,7 +351,7 @@ fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicB
     let mut challenge = [0u8; 16];
     let _ = getrandom::getrandom(&mut challenge);
     c.write_all(&challenge)?;
-    let resp: [u8; 16] = rd(&mut c)?;
+    let resp: [u8; 16] = rd_by(&mut c, deadline)?;
     let deny = |c: &mut TcpStream, why: &str| write_security_failure(c, minor, 1, why);
     let expected = vnc_response(&challenge, &cfg.password);
     if expected.iter().zip(resp).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
@@ -329,6 +359,9 @@ fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicB
         std::thread::sleep(Duration::from_secs(1)); // slow down guessing
         return deny(&mut c, "Authentication failed");
     }
+    // The password was right: the rest may wait for the person at this PC.
+    drop(place);
+    c.set_read_timeout(Some(Duration::from_secs(30)))?;
     let trusted = cfg.trust_near && near(peer.ip());
     if trusted && cfg.ask {
         crate::log!("share {peer}: nearby device, no prompt");
@@ -1092,6 +1125,46 @@ mod tests {
         wire.clear();
         assert_eq!(super::capture_before_auth(&mut wire, 8, || Ok(42)).unwrap(), Some(42));
         assert!(wire.is_empty(), "success is sent only after preparation returns");
+    }
+
+    /// A client that sends its login a byte at a time is dropped at the login's deadline.
+    #[test]
+    fn a_dripping_login_is_dropped() {
+        use super::*;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        let dripping = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if client.write_all(b"R").is_err() { return }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        let started = Instant::now();
+        let read = rd_by::<200>(&mut server, started + Duration::from_secs(1));
+        assert!(matches!(read.unwrap_err().kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+        assert!(started.elapsed() < Duration::from_secs(10), "each byte bought more time");
+        drop(server);
+        dripping.join().unwrap();
+    }
+
+    /// The real login: a wrong password is refused with its reason and never reaches the screen.
+    #[test]
+    fn a_wrong_password_is_refused() {
+        use super::*;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let gate = Gate::new(1, 1);
+        let place = gate.enter([127, 0, 0, 1].into());
+        let server = std::thread::spawn(move || {
+            let (s, peer) = listener.accept().unwrap();
+            let cfg = Config { port: 0, password: "right-password".into(), ask: false, trust_near: false, cmd_as_ctrl: false, view_only: false, local_only: true };
+            serve_viewer(s, peer, &cfg, &AtomicBool::new(false), place)
+        });
+        let error = crate::rfb::open(&addr, &crate::rfb::Creds { user: String::new(), pass: "wrong".into() }).err().expect("a wrong password opened the screen");
+        assert_eq!(crate::rfb::classify(&error), "auth");
+        server.join().unwrap().unwrap();
+        assert!(gate.enter([127, 0, 0, 1].into()).is_some(), "its place was not given back");
     }
 
     #[test]
