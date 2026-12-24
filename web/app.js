@@ -327,6 +327,8 @@ function onMessage(m) {
       break;
     case 'quit_pending':
       if (!window.ITDA_FILE_HOST) quitPending(m);
+      // Cancelled before the update began: it can be asked for again.
+      if (m.updating === false && S.updateStage) { S.updateStage = ''; render(); }
       break;
     case 'update':
       // A newer release: offered in the sidebar and Settings; installing always asks first.
@@ -334,6 +336,7 @@ function onMessage(m) {
       else if (m.error) { S.updateStage = ''; toast(T('toast.update.failed', { error: m.error }), 'E7BA', true); }
       else {
         S.update = m.available || null;
+        if (m.checked) S.updateStage = '';
         if (m.found && S.update) toast(T('toast.update.found', { version: S.update.version }), 'E896');
         if (m.checked) toast(S.update ? T('toast.update.available', { version: S.update.version }) : T('toast.update.latest'), S.update ? 'E896' : 'E73E');
       }
