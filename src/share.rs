@@ -600,8 +600,7 @@ impl Input {
             // (0xfe03) too: what it types arrives as its own character.
             return;
         } else {
-            let cp = if sym >= 0x0100_0000 { sym & 0x00ff_ffff } else { sym };
-            let Some(ch) = char::from_u32(cp) else { return };
+            let Some(ch) = crate::keysym::typed(sym) else { return };
             if self.modifiers_held() && ch.is_ascii_alphanumeric() {
                 // Shortcuts (Ctrl+C, Alt+F…) need real keys, not Unicode characters.
                 Pressed::Vk(ch.to_ascii_uppercase() as u16, false)

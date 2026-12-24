@@ -47,6 +47,7 @@ static ALLOC: bigalloc::Alloc = bigalloc::Alloc;
 mod memwatch;
 mod img;
 mod keepalive;
+mod keysym;
 mod log;
 mod mdns;
 mod rdp;
