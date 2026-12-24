@@ -261,8 +261,8 @@ pub(crate) fn clipboard_seq() -> u64 {
     NSPasteboard::generalPasteboard().changeCount() as u64
 }
 
-pub(crate) fn clipboard_get() -> Option<String> {
-    unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }.map(|s| s.to_string()).filter(|s| !s.is_empty())
+pub(crate) fn clipboard_get() -> Result<Option<String>, crate::server::ClipBusy> {
+    Ok(unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }.map(|s| s.to_string()).filter(|s| !s.is_empty()))
 }
 
 pub(crate) fn clipboard_set(text: &str) {
