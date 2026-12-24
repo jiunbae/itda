@@ -1045,10 +1045,10 @@ const REACTIVATE_TIME: Duration = Duration::from_secs(20);
 
 /// The next PDU the reactivation waits for. The socket's own reads give up every few
 /// milliseconds: a host that went silent meanwhile, or a viewer that left, ends the wait.
-fn read_pdu<S: io::Read>(framed: &mut Framed<S>, hint: &dyn ironrdp_pdu::PduHint, until: Instant, gone: impl Fn() -> bool) -> io::Result<impl std::ops::Deref<Target = [u8]>> {
+fn read_pdu<S: io::Read>(framed: &mut Framed<S>, hint: &dyn ironrdp_pdu::PduHint, until: Instant, gone: impl Fn() -> bool) -> io::Result<Vec<u8>> {
     loop {
         match framed.read_by_hint(hint) {
-            Ok(p) => return Ok(p),
+            Ok(p) => return Ok(p.to_vec()),
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
             Err(e) => return Err(e),
         }
