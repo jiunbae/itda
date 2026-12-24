@@ -132,6 +132,7 @@ fn connect(
     }
     let Some(tcp) = tcp else { return Err(last) };
     tcp.set_nodelay(true)?;
+    crate::keepalive::watch(&tcp, crate::keepalive::DEVICE);
     tcp.set_read_timeout(Some(Duration::from_secs(20)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(20)))?;
     let sock = tcp.try_clone()?;
@@ -668,6 +669,7 @@ impl Bridge {
     /// Deactivation-Reactivation (the host changed resolution, reconnected a session…).
     fn reactivate(&mut self) -> io::Result<()> {
         let mut seq = self.factory.create();
+        let until = Instant::now() + REACTIVATE_TIME;
         let mut buf = WriteBuf::new();
         loop {
             if let ConnectionActivationState::Finalized { desktop_size, share_id, .. } = seq.connection_activation_state() {
@@ -684,13 +686,7 @@ impl Bridge {
             buf.clear();
             let written = match seq.next_pdu_hint() {
                 Some(hint) => {
-                    let pdu = loop {
-                        match self.framed.read_by_hint(hint) {
-                            Ok(p) => break p,
-                            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
-                            Err(e) => return Err(e),
-                        }
-                    };
+                    let pdu = read_pdu(&mut self.framed, hint, until, || self.out.dead())?;
                     // Sound and clipboard keep arriving on their own channels meanwhile; the
                     // sequence would take them for its own PDUs and fail, so they go where
                     // they always do.
@@ -1040,6 +1036,27 @@ impl Sound {
     fn end(&mut self, out: &mut Vec<u8>) {
         if std::mem::take(&mut self.playing) {
             crate::audio::op_msg(out, 0);
+        }
+    }
+}
+
+/// How long the host may take to reactivate (a new desktop size, a user switch).
+const REACTIVATE_TIME: Duration = Duration::from_secs(20);
+
+/// The next PDU the reactivation waits for. The socket's own reads give up every few
+/// milliseconds: a host that went silent meanwhile, or a viewer that left, ends the wait.
+fn read_pdu<S: io::Read>(framed: &mut Framed<S>, hint: &dyn ironrdp_pdu::PduHint, until: Instant, gone: impl Fn() -> bool) -> io::Result<Vec<u8>> {
+    loop {
+        match framed.read_by_hint(hint) {
+            Ok(p) => return Ok(p.to_vec()),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e),
+        }
+        if gone() {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the viewer left during the RDP reactivation"));
+        }
+        if Instant::now() >= until {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the RDP host stopped answering during its reactivation"));
         }
     }
 }
@@ -2138,6 +2155,33 @@ mod tests {
         assert_eq!(reactivation_aside(&frame(1003), 1003), None);
         assert_eq!(reactivation_aside(&[0x00, 0x05, 1, 2, 3], 1003), None);
         assert_eq!(reactivation_aside(&[], 1003), None);
+    }
+
+    /// The host went to sleep between deactivating and reactivating: the wait ends, at once
+    /// when the viewer leaves.
+    #[test]
+    fn a_reactivation_that_stalls_is_given_up() {
+        #[derive(Debug)]
+        struct Any;
+        impl ironrdp_pdu::PduHint for Any {
+            fn find_size(&self, _: &[u8]) -> ironrdp_core::DecodeResult<Option<(bool, usize)>> {
+                Ok(None)
+            }
+        }
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _silent = l.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut f = Framed::new(c);
+            for (wait, gone) in [(Duration::from_millis(200), false), (Duration::from_secs(60), true)] {
+                let _ = tx.send(read_pdu(&mut f, &Any, Instant::now() + wait, || gone).err().map(|e| e.kind()));
+            }
+        });
+        for want in [io::ErrorKind::TimedOut, io::ErrorKind::BrokenPipe] {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("still waiting"), Some(want));
+        }
     }
 
     #[test]

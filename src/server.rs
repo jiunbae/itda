@@ -338,6 +338,7 @@ fn rd_by<const N: usize>(c: &mut TcpStream, deadline: Instant) -> io::Result<[u8
 
 fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool, place: Option<Place>) -> io::Result<()> {
     c.set_nodelay(true)?;
+    crate::keepalive::watch(&c, crate::keepalive::VIEWER);
     let deadline = Instant::now() + LOGIN_TIME;
     c.write_all(b"RFB 003.008\n")?;
     let v: [u8; 12] = rd_by(&mut c, deadline)?;

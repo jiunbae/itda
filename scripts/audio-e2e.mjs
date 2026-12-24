@@ -69,7 +69,8 @@ server.on('upgrade',(req,socket)=>{
     // (A Remote Desktop opened without sound has none to confirm.)
     if(e.includes(-259)&&!peer.confirmed&&!peer.url.includes('audio=0')){peer.confirmed=true;peer.send(update([rect(0,0,0,0,-259)]));}}
    if(t===3&&!peer.requests++)peer.send(update([rect(0,0,64,48,0,solid(64,48,40))]));
-   if(t===255)peer.qemu.push([...m]);
+   // (Enable counts only while -259 is listed, as on Itda's server.)
+   if(t===255){peer.qemu.push([...m]);if(m.length===4&&m[3]===0)peer.wants=peer.encodings.at(-1)?.includes(-259)===true;}
   }
  }};
  socket.on('data',chunk=>{wire=Buffer.concat([wire,chunk]);while(wire.length>=2){const op=wire[0]&15;let n=wire[1]&127,at=2;if(n===126){if(wire.length<4)return;n=wire.readUInt16BE(2);at=4;}else if(n===127){if(wire.length<10)return;n=Number(wire.readBigUInt64BE(2));at=10;}const masked=!!(wire[1]&128),start=at+(masked?4:0);if(wire.length<start+n)return;const d=Buffer.from(wire.subarray(start,start+n));if(masked)for(let i=0;i<n;i++)d[i]^=wire[at+i%4];wire=wire.subarray(start+n);if(op===8)return socket.end();input=Buffer.concat([input,d]);consume();}});
@@ -125,6 +126,18 @@ try{
  p.send(audioData(pcm(480,1000,1000)));await page.waitForTimeout(100);
  assert.equal(await page.evaluate(()=>window.played.length),2,'nothing plays once off');
  assert.equal(await page.evaluate(()=>window.ipcEvents.filter(e=>e.ev==='opts').at(-1).opts.audio),false,'saved off');
+
+ // On again after the tab was hidden and shown: the lists sent meanwhile had no -259, which to
+ // the server means no sound, so it's listed again before enable.
+ const tab=async hidden=>{const n=p.encodings.length;await page.evaluate(h=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>h});Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>h?'hidden':'visible'});document.dispatchEvent(new Event('visibilitychange'));},hidden);await until('the list for a '+(hidden?'hidden':'shown')+' tab',()=>p.encodings.length>n);};
+ await tab(true);await tab(false);
+ assert(!p.encodings.at(-1).includes(-259),'not listed while off');
+ await page.click('[data-t="audio"]');
+ await until('enable again',()=>p.qemu.length===5);
+ assert.deepEqual(p.qemu.slice(3),[FORMAT,ENABLE]);
+ assert(p.wants,'the server had -259 listed when enable came');
+ await page.click('[data-t="audio"]');
+ await until('disable again',()=>p.qemu.length===6);
 
  // Remembered on: listed from the first SetEncodings; the sound waits for the first click.
  host.opts.audio=true;
