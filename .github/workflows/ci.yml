@@ -29,6 +29,17 @@ jobs:
         run: node scripts/raw-decoder-test.mjs
       - name: Test
         run: cargo test --locked --release
+      # Tests that need an H.264 encoder pass without one: here they must really have run.
+      - name: Lossless updates after video (Media Foundation), not skipped
+        shell: bash
+        run: |
+          cargo test --locked --release -- --nocapture --test-threads=1 --exact \
+            server::tests::a_photo_sent_as_video_leaves_the_lossless_stream_whole \
+            server::tests::a_photo_sent_before_any_lossless_update_does_too \
+            server::tests::small_changes_cost_no_more_than_their_own_bytes \
+            server::tests::detail_sent_as_video_leaves_the_lossless_stream_whole 2>&1 | tee pump-tests.log
+          grep -q 'test result: ok. 4 passed' pump-tests.log
+          ! grep -q 'skipped:' pump-tests.log
       - name: Build
         shell: pwsh
         run: ./scripts/windows-release.ps1
