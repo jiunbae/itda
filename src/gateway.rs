@@ -1866,6 +1866,32 @@ mod tests {
         (client, l.accept().unwrap().0)
     }
 
+    /// A screen opens only for a signed-in browser, and only from Itda's own page.
+    #[test]
+    fn a_screen_needs_the_session_and_our_own_page() {
+        use super::*;
+        let id = test_session("ws-gate");
+        let value = TOKENS.lock().unwrap().iter().find(|t| t.id == id).unwrap().value.clone();
+        let ask = |headers: &str| {
+            let (mut client, server) = socket_pair();
+            client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            write!(client, "GET /ws/0000 HTTP/1.1\r\nHost: itda.example\r\n{headers}\r\n").unwrap();
+            handle(server, "192.0.2.78:5000".parse().unwrap(), Some(&store::Web::default()), None, &AtomicBool::new(false)).unwrap();
+            let mut got = String::new();
+            let _ = std::io::Read::read_to_string(&mut client, &mut got);
+            got.split(' ').nth(1).unwrap_or("").to_string()
+        };
+        let key = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        let (ours, other) = ("Origin: https://itda.example\r\n", "Origin: https://elsewhere.example\r\n");
+        assert_eq!(ask(&format!("{ours}{key}")), "403", "no session");
+        assert_eq!(ask(&format!("Cookie: itda={value}x\r\n{ours}{key}")), "403", "a made-up session");
+        assert_eq!(ask(&format!("Cookie: itda={value}\r\n{other}{key}")), "403", "another site's page");
+        // (Past the gate: without the key it isn't a WebSocket request.)
+        assert_eq!(ask(&format!("Cookie: itda={value}\r\n{ours}")), "400");
+        revoke(Some(&id));
+        assert_eq!(ask(&format!("Cookie: itda={value}\r\n{ours}{key}")), "403", "signed out");
+    }
+
     /// A browser that signs out itself: its open viewers close too, and only its own.
     #[test]
     fn signing_out_closes_the_browsers_own_viewers() {
