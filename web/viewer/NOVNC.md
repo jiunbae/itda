@@ -4,6 +4,8 @@
 esbuild by `scripts/build-novnc.sh`, with `core/decoders/zrle.js` and `core/decoders/raw.js` replaced by
 the versions in `novnc-src/`. The checked `scripts/patch-novnc.py` transformation preserves all ExtendedDesktopSize screen records and emits geometry events. It also declares noVNC's 16×16 H.264 test frame at its own size in the browser's H.264 check (upstream configures 1920×1080, which Chrome on macOS rejects for that frame though it decodes real 1080p video, so noVNC never asked for H.264 there); the check itself is unchanged. `novnc-src/itda.js` exposes the pinned viewport/absolute-pointer adapter, a frame version and Keyboard for sibling views; the viewer imports the bundle explicitly before it boots. It also adds the QEMU Audio extension (pseudo-encoding -259, listed only while the viewer turns sound on) and plays the PCM with `novnc-src/audio.js` (Web Audio buffers on a short jitter lead; no AudioWorklet, which plain HTTP doesn't allow); `scripts/audio-e2e.mjs` checks it, `scripts/audio-player-test.mjs` checks that the last of the player's stop and resume wins in both Chromium's and WebKit's order, and `scripts/audio-reconnect-e2e.mjs` renders a split, paused and reconnected stream offline and compares it with what was sent. One audio context serves the page's connections in turn, so the viewer's own reconnect (no click) keeps the sound.
 
+After a decoder error the viewer asks the server for a key frame (a full update request, at most one a second), and after four failures in half a minute lists no H.264 any more; `scripts/h264-decode-error-e2e.mjs` checks both.
+
 ## Why
 
 noVNC's ZRLE decoder asks pako for one byte at a time for every palette index and run length
