@@ -393,7 +393,7 @@ enum Pressed {
 
 /// What tests would have typed and clicked: (virtual key, flags) or (0, mouse flags).
 #[cfg(test)]
-thread_local!(static SENT: std::cell::RefCell<Vec<(u16, u32)>> = const { std::cell::RefCell::new(Vec::new()) });
+thread_local!(pub(crate) static SENT: std::cell::RefCell<Vec<(u16, u32)>> = const { std::cell::RefCell::new(Vec::new()) });
 
 #[cfg(test)]
 fn send(inputs: &[INPUT]) {

@@ -1161,6 +1161,87 @@ mod tests {
         assert!(wire.is_empty(), "success is sent only after preparation returns");
     }
 
+    /// A wrong password gets a refusal and nothing else: no picture, no place among the viewers.
+    #[test]
+    fn a_wrong_password_is_refused() {
+        use super::*;
+        let cfg = Config { port: 0, password: "right-password".into(), ask: false, trust_near: false, cmd_as_ctrl: false, view_only: false, local_only: true };
+        let peer: SocketAddr = "192.0.2.77:5000".parse().unwrap();
+        for minor in [8u8, 3] {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let served = l.accept().unwrap().0;
+            let cfg = cfg.clone();
+            let t = std::thread::spawn(move || serve_viewer(served, peer, &cfg, &AtomicBool::new(false), None));
+            let _: [u8; 12] = rd(&mut c).unwrap();
+            c.write_all(format!("RFB 003.00{minor}\n").as_bytes()).unwrap();
+            if minor == 8 {
+                assert_eq!(rd::<2>(&mut c).unwrap(), [1, 2], "only the password login is offered");
+                c.write_all(&[2]).unwrap();
+            } else {
+                assert_eq!(rd::<4>(&mut c).unwrap(), [0, 0, 0, 2]);
+            }
+            let challenge: [u8; 16] = rd(&mut c).unwrap();
+            c.write_all(&vnc_response(&challenge, "wrong-password")).unwrap();
+            assert_eq!(rd::<4>(&mut c).unwrap(), [0, 0, 0, 1], "refused");
+            // (What a viewer let in would send next.)
+            let _ = c.write_all(&[1]);
+            let mut rest = Vec::new();
+            let _ = c.read_to_end(&mut rest);
+            let why: &[u8] = if minor == 8 { b"\0\0\0\x15Authentication failed" } else { b"" };
+            assert_eq!(rest, why, "something followed the refusal");
+            let _ = t.join().unwrap();
+            assert!(!viewers().iter().any(|v| v.peer == "192.0.2.77"), "listed as a viewer");
+        }
+    }
+
+    /// A viewer that may only watch: its keys, clicks, movement and clipboard are read and
+    /// dropped, whatever it sends.
+    #[cfg(windows)]
+    #[test]
+    fn a_view_only_viewer_controls_nothing() {
+        use super::*;
+        let run = |view_only: bool| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let served = l.accept().unwrap().0;
+            let mut sent = vec![4, 1, 0, 0, 0, 0, 0, b'a', 4, 0, 0, 0, 0, 0, 0, b'a']; // a key
+            sent.extend([5, 1, 0, 9, 0, 9, 5, 0, 0, 9, 0, 9]); // a click
+            sent.extend([MSG_RELATIVE_POINTER, 1, 0, 5, 0, 5, MSG_RELATIVE_POINTER, 0, 0, 5, 0, 5]);
+            if view_only {
+                sent.extend([6, 0, 0, 0, 0, 0, 0, 5]);
+                sent.extend(b"stray");
+            }
+            c.write_all(&sent).unwrap();
+            drop(c);
+            let steer = Steer::default();
+            crate::share::SENT.with(|s| s.borrow_mut().clear());
+            let mut input = platform::Input::new(false, view_only);
+            let _ = read_client(BufReader::new(served), &channel().0, &mut input, view_only, &steer);
+            input.release_all();
+            let steered = steer.lock().unwrap().is_some();
+            (crate::share::SENT.with(|s| s.take().len()), steered)
+        };
+        let clip = platform::clipboard_seq();
+        assert_eq!(run(true), (0, false));
+        assert_eq!(platform::clipboard_seq(), clip, "its text reached this PC's clipboard");
+        let (inputs, steered) = run(false);
+        assert!(inputs >= 6 && steered, "the same messages do count from one that may control: {inputs}");
+    }
+
+    /// Nor does it get this machine's clipboard, or have its own asked for.
+    #[test]
+    fn a_view_only_viewer_gets_no_clipboard() {
+        use super::*;
+        let ask = |flags: u32| on_clip(&flags.to_be_bytes(), true);
+        assert_eq!(ask(CLIP_REQUEST | CLIP_TEXT), None);
+        assert_eq!(ask(CLIP_NOTIFY | CLIP_TEXT), None);
+        assert_eq!(ask(CLIP_PROVIDE | CLIP_TEXT), None);
+        assert_eq!(ask(CLIP_PEEK), Some(clip_msg(CLIP_NOTIFY, &[])), "says it has none");
+        assert_eq!(on_clip(&(CLIP_NOTIFY | CLIP_TEXT).to_be_bytes(), false), Some(clip_msg(CLIP_REQUEST | CLIP_TEXT, &[])));
+    }
+
     /// A client that sends its login a byte at a time is dropped at the login's deadline.
     #[test]
     fn a_dripping_login_is_dropped() {
