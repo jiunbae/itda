@@ -1880,7 +1880,9 @@ mod tests {
         let (_client, mut server) = socket_pair();
         time_limits(&server).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(respond(&mut server, "200 OK", "text/plain", "", &vec![0; 32 << 20]).is_err()));
+        // In parts: Windows takes one write of any size into an empty socket at once.
+        let part = vec![0; 1 << 20];
+        std::thread::spawn(move || tx.send((0..64).any(|_| respond(&mut server, "200 OK", "text/plain", "", &part).is_err())));
         assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(true), "still writing to a browser that reads nothing");
     }
 
