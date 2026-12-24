@@ -70,9 +70,10 @@ struct SessionToken {
     last_seen: u64,
 }
 impl SessionToken {
-    /// Still signs requests in (not past its 12 hours).
+    /// Still signs requests in: a browser's for its 12 hours, the app's own windows for as long
+    /// as the app runs (a window left open overnight must be able to connect again).
     fn fresh(&self) -> bool {
-        self.issued.elapsed() < SESSION_TTL
+        self.local || self.issued.elapsed() < SESSION_TTL
     }
 }
 /// Sessions, with one rule for every change: TOKENS is taken first (then LIVE or
@@ -763,7 +764,9 @@ fn insert_session(tokens: &mut Vec<SessionToken>, local: bool, secure: bool, met
         signed_in: now, last_seen: now,
     });
     let secure_attr = if secure { "; Secure" } else { "" };
-    format!("Set-Cookie: itda={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure_attr}\r\n", SESSION_TTL.as_secs())
+    // (The app's token means nothing once the app quits, whatever its cookie's age.)
+    let age = if local { 365 * 24 * 3600 } else { SESSION_TTL.as_secs() };
+    format!("Set-Cookie: itda={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure_attr}\r\n")
 }
 
 /// Local listener: an app window opens /auth?t=<token>&open=<id>, gets a session cookie
@@ -776,7 +779,8 @@ fn local_auth(c: &mut TcpStream, req: &Req) -> io::Result<()> {
     }
     let open: String = arg("open=").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let trace = if arg("trace=") == "1" { "&trace=1" } else { "" };
-    let cookie = new_session(true, false, None, SessionMeta::default())?;
+    // The windows share one cookie: a new one only when there is none that works.
+    let cookie = if authed(req, true, false) { String::new() } else { new_session(true, false, None, SessionMeta::default())? };
     respond(c, "302 Found", "text/plain", &format!("{cookie}Location: /?open={open}{trace}\r\n"), b"")
 }
 
@@ -1871,6 +1875,46 @@ mod tests {
         let still = std::io::Read::read(&mut theirs, &mut [0; 1]).unwrap_err().kind();
         assert!(matches!(still, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut), "another browser's viewer was closed");
         revoke(Some(&other));
+    }
+
+    /// An app window left open past a browser session's 12 hours still connects again; a
+    /// browser's session ends then. Another window opened meanwhile shares the first one's.
+    #[test]
+    fn the_apps_own_windows_stay_signed_in() {
+        use super::*;
+        let url = local_url("x").unwrap();
+        let path = &url[url.find("/auth").unwrap()..];
+        let ask = |path: &str, cookie: &str| {
+            let (mut client, server) = socket_pair();
+            write!(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: itda={cookie}\r\n\r\n").unwrap();
+            handle(server, "127.0.0.1:5000".parse().unwrap(), None, None, &AtomicBool::new(false)).unwrap();
+            let mut response = String::new();
+            std::io::Read::read_to_string(&mut client, &mut response).unwrap();
+            response
+        };
+        let first = ask(path, "none");
+        let (value, rest) = first.split_once("Set-Cookie: itda=").expect("a cookie").1.split_once(';').unwrap();
+        let age: u64 = rest.split_once("Max-Age=").unwrap().1.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        assert!(age > 30 * 24 * 3600, "the window drops its cookie after {age} s");
+        let Some(old) = Instant::now().checked_sub(SESSION_TTL + Duration::from_secs(60)) else {
+            return eprintln!("skipped: this computer started less than 12 hours ago");
+        };
+        let browser = random_token();
+        {
+            let mut tokens = TOKENS.lock().unwrap();
+            tokens.iter_mut().find(|t| t.value == value).unwrap().issued = old;
+            insert_session(&mut tokens, false, false, SessionMeta::default());
+            let t = tokens.last_mut().unwrap();
+            (t.value, t.issued) = (browser.clone(), old);
+        }
+        assert!(ask("/api/me", value).starts_with("HTTP/1.1 200"), "the window was signed out after 12 hours");
+        assert!(!ask(path, value).contains("Set-Cookie"), "one session for the app's windows");
+        let req = |v: &str| Req {
+            method: "GET".into(), path: "/api/me".into(), query: String::new(),
+            headers: [("cookie".to_string(), format!("itda={v}"))].into(), body: Vec::new(),
+        };
+        assert!(!authed(&req(&browser), false, false), "a browser's session still ends");
+        sign_out(value);
     }
 
     /// Someone who asks for a page and never reads it doesn't hold the connection for good.
