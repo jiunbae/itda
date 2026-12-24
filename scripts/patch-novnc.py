@@ -212,6 +212,107 @@ s=s.replace(needle,'''            try {
                 this._failPending(result);
             }''',1)
 assert s.count('pending.failed = true;')==1 and s.count('this._failPending(')==2 and s.count('Log.Error("Failed to decode frame: ')==1
+# WebKit can hand a frame back with its timestamp a microsecond off (it keeps seconds, not whole
+# microseconds). noVNC took that for another frame and threw, and the display waited on the frame
+# for good: the picture stood still until a reconnect. Frames come out in order, so a few
+# microseconds are no mismatch.
+needle='''        if (pending.timestamp != frame.timestamp) {'''
+assert s.count(needle)==1
+s=s.replace(needle,'''        if (Math.abs(pending.timestamp - frame.timestamp) > 10) {''',1)
+# A frame skipped for want of a key frame: say so (needKey), or nobody asks the server for one. It
+# sends key frames only when asked, and the skipped frames are acknowledged like any others, so a
+# moving picture stood still for good. itdaDecoders counts the decoders made, to tell a decoder
+# that failed again from one still waiting for its key frame.
+needle='''                if (!encodedFrame.key) {
+                    Log.Warn("Missing key frame. Can't decode until one arrives");'''
+assert s.count(needle)==1
+s=s.replace(needle,'''                if (!encodedFrame.key) {
+                    this.needKey = true;
+                    Log.Warn("Missing key frame. Can't decode until one arrives");''',1)
+needle='''                this._configureDecoder(this._profileIdc, this._constraintSet,
+                                       this._levelIdc);'''
+assert s.count(needle)==1
+s=s.replace(needle,needle+'''
+                this.needKey = false;
+                this.made++;''',1)
+needle='''        this._pendingFrames = [];
+    }
+
+    _handleFrame('''
+assert s.count(needle)==1
+s=s.replace(needle,'''        this._pendingFrames = [];
+        this.needKey = false;
+        this.made = 0;
+    }
+
+    _handleFrame(''',1)
+needle='''        this._tick = 0;
+        this._contexts = {};
+    }'''
+assert s.count(needle)==1
+s=s.replace(needle,'''        this._tick = 0;
+        this._contexts = {};
+        this.itdaNeedKey = false;
+        this.itdaDecoders = 0;
+    }
+
+    _itdaDecode(context, payload) {
+        const made = context.made;
+        const frame = context.decode(payload);
+        this.itdaDecoders += context.made - made;
+        this.itdaNeedKey = context.needKey;
+        return frame;
+    }''',1)
+needle='context.decode(payload)'
+assert s.count(needle)==2
+at=s.rindex(needle)
+s=s[:at]+'this._itdaDecode(context, payload)'+s[at+len(needle):]
+p.write_text(s)
+
+# Ask for that key frame: a full request, which every H.264 server answers with one. At most one a
+# second (frames sent before the answer are skipped too). A decoder that fails four times in half a
+# minute won't get better: H.264 leaves the list, and the server goes back to lossless pictures.
+p=Path(sys.argv[1])/'package/core/rfb.js'
+s=p.read_text()
+needle='''            if (supportsWebCodecsH264Decode) {'''
+assert s.count(needle)==1
+s=s.replace(needle,'''            if (supportsWebCodecsH264Decode && !this._itdaNoH264) {''',1)
+needle='''            return decoder.decodeRect(this._FBU.x, this._FBU.y,
+                                      this._FBU.width, this._FBU.height,
+                                      this._sock, this._display,
+                                      this._fbDepth);'''
+assert s.count(needle)==1
+s=s.replace(needle,'''            const done = decoder.decodeRect(this._FBU.x, this._FBU.y,
+                                            this._FBU.width, this._FBU.height,
+                                            this._sock, this._display,
+                                            this._fbDepth);
+            if (done && decoder.itdaNeedKey) {
+                decoder.itdaNeedKey = false;
+                this._itdaAskKey(decoder.itdaDecoders);
+            }
+            return done;''',1)
+needle='''    _sendEncodings() {'''
+assert s.count(needle)==1
+s=s.replace(needle,'''    _itdaAskKey(decoders) {
+        const now = Date.now();
+        const last = this._itdaKeyAsked;
+        if (this._itdaNoH264 || (last && now - last.at < 1000)) {
+            return;
+        }
+        if (!last || last.decoders !== decoders) {
+            this._itdaFailures = (this._itdaFailures || []).filter(t => now - t < 30000);
+            this._itdaFailures.push(now);
+        }
+        this._itdaKeyAsked = { at: now, decoders };
+        if (this._itdaFailures.length >= 4) {
+            Log.Warn("The video decoder keeps failing: going on without H.264");
+            this._itdaNoH264 = true;
+            this._sendEncodings();
+        }
+        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+    }
+
+'''+needle,1)
 p.write_text(s)
 
 # Itda's scaled video (pseudo-encoding 'ITDS' = enc::ENC_ITDA_SCALED_VIDEO, listed with H.264):
