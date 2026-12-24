@@ -304,6 +304,13 @@ pub const BACKGROUND_FRAME: std::time::Duration = std::time::Duration::from_mill
 /// the same aspect (within rounding). Each change of that size starts a fresh stream (an IDR
 /// in a rectangle with H264_RESET).
 pub const ENC_ITDA_SCALED_VIDEO: i32 = 0x4954_4453;
+/// Itda's own pseudo-encoding ('ITDK'): the viewer can tell the Windows key from a Mac's ⌘. A
+/// server sharing a Windows PC answers with one empty rectangle of it, and from then on takes
+/// XK_WIN_L/R as the Windows key: Super is ⌘ there, which it turns into Ctrl (Share::cmd_as_ctrl).
+pub const ENC_ITDA_WIN_KEY: i32 = 0x4954_444B;
+/// The Windows keys after that answer (X11's Hyper_L and Hyper_R, on no keyboard).
+pub const XK_WIN_L: u32 = 0xffed;
+pub const XK_WIN_R: u32 = 0xffee;
 /// Itda's own pseudo-encodings 'IV' + n (n = 1..=1000): the viewer shows the screen at n/1000
 /// of its size at most (the largest of its windows, in device pixels), so an H.264 picture
 /// larger than that is wasted (ENC_ITDA_SCALED_VIDEO viewers only). Listed again whenever that

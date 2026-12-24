@@ -2051,7 +2051,7 @@ unsafe extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         let ours = fg == hwnd || CHILDREN.with(|c| c.try_borrow().is_ok_and(|c| c.iter().any(|w| w.hwnd == fg)));
         if (k.vkCode == VK_LWIN as u32 || k.vkCode == VK_RWIN as u32) && ours {
             let press = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
-            let sym = keys::win_sym(k.vkCode == VK_RWIN as u32, SWAP.load(Relaxed));
+            let sym = keys::win_sym(k.vkCode == VK_RWIN as u32, SWAP.load(Relaxed), sh().win_key.load(Relaxed));
             let slot = (k.vkCode == VK_RWIN as u32) as usize;
             if press {
                 let conn = sh().key_on(true, sym);

@@ -30,15 +30,25 @@ export const macHost = h => !!h && !h.this && h.kind!=='rdp' && ['mac','macos'].
 // ⌘V arrived as ⌥V ('√'). Matched on the physical key, so a release undoes its own press.
 const HP_MODIFIERS = {MetaLeft:[0xffe9,0xffeb], MetaRight:[0xffeb,0xffec], AltLeft:[0xff7e,0xffe9], AltRight:[0xfe03,0xffea]};
 export const hpKeysym = (sym, code) => HP_MODIFIERS[code]?.[0] === sym ? HP_MODIFIERS[code][1] : sym;
-// A connection's sendKey, mapping while `hp()` holds. A modifier is released as it was pressed,
+// Toward a Windows PC shared by Itda: a Mac's ⌘ goes as Super (that PC makes it Ctrl, if set so)
+// and its left ⌥ as Alt; the right ⌥ stays free to type characters, like AltGr. With `own` the PC
+// takes the Windows key as itself: a real one, or the toolbar's ⊞, isn't ⌘ and must not turn into
+// Ctrl (⊞D would be Ctrl+D, which deletes a file).
+export const winKeysym = (sym, code, own) => {
+    const mac = code === 'AltRight' ? sym : hpKeysym(sym, code);
+    return mac === sym && own && (sym === 0xffeb || sym === 0xffec) ? sym + 2 : mac;
+};
+// A connection's sendKey, mapped by `map()`'s function while it gives one. A modifier is released as it was pressed,
 // even if the mode became known while it was held (else the server keeps Alt down).
-export function hpKeys(send, hp) {
+export function hpKeys(send, map) {
     const held = new Map();
     return (sym, code, down) => {
-        if (!(code in HP_MODIFIERS)) return send(sym, code, down);
+        const win = sym === 0xffeb || sym === 0xffec;
+        if (!(code in HP_MODIFIERS) && !win) return send(sym, code, down);
+        const key = code || sym;
         let out;
-        if (down === false && held.has(code)) { out = held.get(code); held.delete(code); }
-        else { out = hp() ? hpKeysym(sym, code) : sym; if (down) held.set(code, out); }
+        if (down === false && held.has(key)) { out = held.get(key); held.delete(key); }
+        else { out = map()?.(sym, code) ?? sym; if (down) held.set(key, out); }
         return send(out, code, down);
     };
 }

@@ -36,8 +36,10 @@ pub struct Rate {
     max: u32,
     min: u32,
     cur: u32,
-    /// Smoothed ack delay of this tick's samples (None: no acks yet).
+    /// Smoothed ack delay (None: no acks since a tick that had none).
     srtt: Option<Duration>,
+    /// An ack came since the last tick.
+    acked: bool,
     /// Least ack delay in the current and the previous BASE_WINDOW.
     base: Option<Duration>,
     window_min: Option<Duration>,
@@ -53,7 +55,7 @@ impl Rate {
     /// Starting (and highest) bitrate.
     pub fn new(max: u32, now: Instant) -> Rate {
         let min = (max / FLOOR_SHARE).max(FLOOR).min(max);
-        Rate { max, min, cur: max, srtt: None, base: None, window_min: None, window_start: now, held: 0, last_tick: now, last_down: None, last_change: now }
+        Rate { max, min, cur: max, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, last_tick: now, last_down: None, last_change: now }
     }
 
     pub fn bitrate(&self) -> u32 {
@@ -75,6 +77,7 @@ impl Rate {
 
     /// An update was acknowledged `delay` after it was queued.
     pub fn ack(&mut self, delay: Duration) {
+        self.acked = true;
         self.srtt = Some(match self.srtt {
             Some(s) => (s * 7 + delay) / 8,
             None => delay,
@@ -99,6 +102,12 @@ impl Rate {
             self.base = self.window_min.or(self.base);
             self.window_min = None;
             self.window_start = now;
+        }
+        // A still screen sends nothing, so nothing is acknowledged: the last delays say nothing
+        // about the link now. (They are often slow ones, too: the last update before a rest is the
+        // large lossless repaint.) Kept, they'd cut the bitrate to the floor while nothing moves.
+        if !std::mem::take(&mut self.acked) {
+            self.srtt = None;
         }
         let slow = matches!((self.srtt, self.base), (Some(s), Some(b)) if s > b + b / 2 + SLACK);
         let congested = slow || self.held > 0;
@@ -185,6 +194,25 @@ mod tests {
         // re-learned it climbs back to the start.
         run(&mut r, &mut t, 60, 80 * MS, false);
         assert_eq!(r.bitrate(), 20_000_000);
+    }
+
+    #[test]
+    fn a_still_screen_does_not_lower_the_bitrate() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(20_000_000, t);
+        run(&mut r, &mut t, 3, 20 * MS, false);
+        // The screen stops: one large lossless repaint, slowly acknowledged, then nothing. The
+        // pump goes on ticking.
+        r.ack(1000 * MS);
+        let mut changes = Vec::new();
+        for _ in 0..20 * 60 {
+            t += Duration::from_micros(16_667);
+            changes.extend(r.tick(t));
+        }
+        let low = changes.iter().copied().min().unwrap_or(r.bitrate());
+        assert!(low >= 14_000_000, "at most the one step for the repaint: {changes:?}");
+        assert_eq!(r.bitrate(), 20_000_000, "back at the start by the time it moves again");
+        assert!(run(&mut r, &mut t, 5, 20 * MS, false).is_empty(), "the old delay is forgotten");
     }
 
     #[test]

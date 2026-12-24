@@ -21,7 +21,7 @@
 //! sound output (audio.rs): raw PCM between updates, never waiting for them or holding them up.
 
 use crate::demand::{self, Demand};
-use crate::enc::{ext_desktop_size, is_view_hint, screens_in, view_scale_of, Encoder, PixelFormat, Screen, Update, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_H264, ENC_ITDA_BACKGROUND, ENC_ITDA_SCALED_VIDEO, ENC_VMWARE_CURSOR, ENC_ZRLE, BACKGROUND_FRAME};
+use crate::enc::{ext_desktop_size, is_view_hint, screens_in, view_scale_of, Encoder, PixelFormat, Screen, Update, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_H264, ENC_ITDA_BACKGROUND, ENC_ITDA_SCALED_VIDEO, ENC_ITDA_WIN_KEY, ENC_VMWARE_CURSOR, ENC_ZRLE, BACKGROUND_FRAME};
 use crate::outbox::Outbox;
 use crate::prelogin::{Gate, Place};
 use crate::rfb::{clip_msg, clip_provide, clip_text, vnc_response, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_EXT_CLIPBOARD, PIXEL_FORMAT};
@@ -221,6 +221,8 @@ enum Msg {
     Format(PixelFormat),
     Encodings(Vec<i32>),
     Request { incremental: bool },
+    /// A non-incremental request for a small area only (see `request`).
+    Refresh { x: usize, y: usize, w: usize, h: usize },
     /// EnableContinuousUpdates, Fence.
     Ext(demand::Ext),
     /// SetDesktopSize: this PC's displays can't be resized from here; it gets an answer.
@@ -467,6 +469,21 @@ fn capture_before_auth<T>(out: &mut impl Write, minor: u32, create: impl FnOnce(
     }
 }
 
+/// FramebufferUpdateRequest. Itda's Windows viewer asks for one pixel, non-incrementally, to
+/// see that a silent link is alive. That is answered with those pixels alone: taken as the
+/// whole screen, it blurred a still picture every few seconds (a video key frame, then the
+/// lossless repaint of everything).
+fn request(b: &[u8; 9]) -> Msg {
+    let v = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+    let (x, y, w, h) = (v(1), v(3), v(5), v(7));
+    if b[0] == 0 && (1..=REFRESH_MAX).contains(&w) && (1..=REFRESH_MAX).contains(&h) {
+        return Msg::Refresh { x, y, w, h };
+    }
+    Msg::Request { incremental: b[0] != 0 }
+}
+/// The largest side answered that way (one tile); more is a real refresh.
+const REFRESH_MAX: usize = 64;
+
 /// Client → server messages. Input is applied right here; the rest goes to the pump.
 /// `view_only`: besides input, the viewer's clipboard isn't taken either.
 fn read_client(mut r: BufReader<TcpStream>, tx: &Sender<Msg>, input: &mut platform::Input, view_only: bool, steer: &Steer) -> io::Result<()> {
@@ -505,7 +522,7 @@ fn read_client(mut r: BufReader<TcpStream>, tx: &Sender<Msg>, input: &mut platfo
             }
             3 => {
                 let b: [u8; 9] = rd(&mut r)?;
-                let _ = tx.send(Msg::Request { incremental: b[0] != 0 });
+                let _ = tx.send(request(&b));
             }
             4 => {
                 let b: [u8; 7] = rd(&mut r)?;
@@ -733,6 +750,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
     // Pointer Motion Change: what the viewer was last told (None: nothing yet), and since when
     // the pointer has been hidden here.
     let mut motion_told: Option<bool> = None;
+    let mut win_key_told = false;
     let mut hidden_since: Option<Instant> = None;
     let mut audio = crate::audio::Stream::new(&crate::audio::HUB, platform::audio_supported(), sound.wake.clone());
     // The pointer's current shape (id and pixels), for sending and for drawing it in.
@@ -818,6 +836,15 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
                 Msg::Audio(op) => audio.op(op, &mut reply),
                 Msg::Sound => sound.flag.store(false, Relaxed),
                 Msg::Request { incremental } => demand.request(incremental),
+                // From the picture this viewer was last sent; before there is one, all of it.
+                Msg::Refresh { x, y, w, h } => {
+                    if prev.len() == size.0 * size.1 && x + w <= size.0 && y + h <= size.1 {
+                        reply.extend_from_slice(&[0, 0, 0, 1]);
+                        enc.rect(&mut reply, &prev, size.0, x, y, w, h, &pf, encs.contains(&ENC_ZRLE))?;
+                    } else {
+                        demand.request(false);
+                    }
+                }
                 Msg::Ext(m) => {
                     if demand.ext(m, size.0, size.1, &mut reply) {
                         prev.clear();
@@ -882,10 +909,11 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         hidden_since = if pointer.is_some_and(|p| p.shape == 0) { hidden_since.or(Some(now)) } else { None };
         let hidden = hidden_since.is_some_and(|t| now.duration_since(t) >= HIDDEN_FOR);
         let motion_due = !view_only && encs.contains(&ENC_POINTER_MOTION) && motion_told != Some(hidden);
+        let win_key_due = cfg!(windows) && !view_only && !win_key_told && encs.contains(&ENC_ITDA_WIN_KEY);
         // With video and nothing new captured, there is nothing to encode until the still
         // repaint is due: skip the copy and compare of a whole frame.
         // (A viewer whose history was just reset, with `prev` cleared, always grabs.)
-        if video.is_some() && incremental && !prev.is_empty() && last_change.elapsed() < REFINE && !redo && drawn == last_drawn && !motion_due && !cap.lock().unwrap().fresh_since(seen) {
+        if video.is_some() && incremental && !prev.is_empty() && last_change.elapsed() < REFINE && !redo && drawn == last_drawn && !motion_due && !win_key_due && !cap.lock().unwrap().fresh_since(seen) {
             // (A Frame can name a frame this pump already took: back to the fallback poll.)
             arrived = false;
             continue;
@@ -944,6 +972,11 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         }
         if motion_due {
             pointer_motion(&mut u.buf, hidden);
+            u.rects += 1;
+        }
+        if win_key_due {
+            u.buf.extend_from_slice(&[0; 8]);
+            u.buf.extend_from_slice(&ENC_ITDA_WIN_KEY.to_be_bytes());
             u.rects += 1;
         }
         let ext = encs.contains(&ENC_EXT_DESKTOP_SIZE);
@@ -1098,6 +1131,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         if motion_due {
             motion_told = Some(hidden);
         }
+        win_key_told |= win_key_due;
         crate::trace::since("update", last_capture);
         prev.clear();
         prev.extend_from_slice(frame);
@@ -1566,6 +1600,50 @@ mod tests {
             v.next(None, true);
         }
         assert!(v.shows(&spot), "the still picture is exact");
+    }
+
+    /// The app viewer's liveness probe (one pixel, non-incremental) on a still, exact picture:
+    /// that pixel comes back and nothing else, no video and no repaint of the screen.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_probe_of_a_still_screen_does_not_blur_it() {
+        use super::*;
+        let (w, h) = (1280, 720);
+        let still = page(w, h, 0);
+        let mut v = watch(w, h, still.clone());
+        v.next(None, false);
+        v.next(None, true);
+        assert!(v.shows(&still), "the still picture is exact");
+        let probe = |x: u16| {
+            let mut b = [0u8; 9];
+            b[1..3].copy_from_slice(&x.to_be_bytes());
+            (b[6], b[8]) = (1, 1);
+            request(&b)
+        };
+        for x in [0, 700] {
+            v.tx.send(probe(x)).unwrap();
+            let mut header = [0; 4];
+            v.socket.read_exact(&mut header).unwrap();
+            assert_eq!(header, [0, 0, 0, 1]);
+            v.area = 0;
+            assert!(!v.rect(), "a probe was answered with video");
+            assert_eq!(v.area, 1);
+        }
+        assert!(v.shows(&still));
+        // Nothing follows, past the still repaint's delay; and the stream still reads.
+        v.tx.send(Msg::Request { incremental: true }).unwrap();
+        v.socket.set_read_timeout(Some(REFINE * 3)).unwrap();
+        let more = v.socket.read(&mut [0; 1]).map_err(|e| e.kind());
+        assert!(matches!(more, Err(io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)), "a probe caused more: {more:?}");
+        // The whole screen, and an incremental request, are still taken as before.
+        assert!(matches!(request(&[0, 0, 0, 0, 0, 5, 0, 2, 208]), Msg::Request { incremental: false }));
+        assert!(matches!(request(&[1, 0, 0, 0, 0, 0, 1, 0, 1]), Msg::Request { incremental: true }));
+        v.socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let spot = with_patch(&still, w, [640, 320, 2, 16], 5);
+        v.cap.lock().unwrap().set_pixels(spot.clone());
+        v.socket.read_exact(&mut [0; 4]).unwrap();
+        v.rect();
+        assert!(v.shows(&spot), "the lossless stream broke after a probe");
     }
 
     #[cfg(any(windows, target_os = "macos"))]
