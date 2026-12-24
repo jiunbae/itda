@@ -1967,7 +1967,7 @@ mod tests {
         browser.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         ours.set_read_timeout(Some(Duration::from_millis(300))).unwrap(); // (as rfb::open leaves it, but shorter)
         let writer = ours.try_clone().unwrap();
-        let raw = rfb::Raw { reader: BufReader::new(rfb::Rx(ours)), writer, width: 1, height: 1, name: String::new(), server_init: vec![7; 24] };
+        let raw = rfb::Raw { reader: BufReader::new(rfb::Rx(ours)), writer, width: 1, height: 1, name: String::new(), server_init: vec![7; 24], ended: None };
         let tx = ws::Sender::new(served.try_clone().unwrap());
         let relaying = std::thread::spawn(move || relay(served, raw, tx, "quiet-screen-test", None, false, None, 0));
         // The browser's side: a whole message each way (unmasked by a zero mask).
