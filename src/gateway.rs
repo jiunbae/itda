@@ -1611,8 +1611,9 @@ fn rdp_ended(why: crate::rdp::Ended) -> (u16, &'static str) {
 fn relay(c: TcpStream, raw: rfb::Raw, tx: ws::Sender, id: &str, tunnel: Option<Arc<Tunnel>>, local: bool, probe: Option<Probe>, began: u64) -> io::Result<()> {
     let rfb::Raw { reader, mut writer, server_init, ended, .. } = raw;
     let _local_relay=if local {Some(LocalRelay::track(id,&c,&writer)?)} else {None};
-    // The handshake timeout must not cut a quiet (unchanging) screen.
-    writer.set_read_timeout(None)?;
+    // The handshake timeout must not cut a quiet (unchanging) screen. (Lifted on the socket that
+    // reads: on Windows a clone has a timeout of its own.)
+    reader.get_ref().0.set_read_timeout(None)?;
 
     // Our side of the handshake towards the browser: RFB 3.8, security None.
     let mut rx = ws::Receiver::new(c.try_clone()?, tx.clone());
