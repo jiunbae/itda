@@ -56,6 +56,24 @@ try {
     await page.evaluate(() => itda.recv({ type: "update", error: "내려받은 파일이 릴리스와 다릅니다" }));
     await page.locator(".toast").filter({ hasText: "업데이트하지 못했습니다" }).waitFor();
     assert(!(await page.locator('[data-act="update-install"]').isDisabled()), "Install button stuck after an error");
+    // Cancelling at the "transfers are running" question (it isn't an error) re-enables it too,
+    // but not while the update is really installing.
+    const again = async () => {
+      await page.locator('[data-act="update-install"]').click();
+      await page.locator('#modals [data-key="confirm"] [data-x="ok"]').click();
+      assert(await page.locator('[data-act="update-install"]').isDisabled(), "Install button stays active while installing");
+    };
+    await again();
+    await page.evaluate(() => itda.recv({ type: "quit_pending", count: 0, updating: true }));
+    assert(await page.locator('[data-act="update-install"]').isDisabled(), "Install button active during an install");
+    await page.evaluate(() => itda.recv({ type: "quit_pending", count: 0, cancelled: false, stopped: false, updating: false }));
+    assert(!(await page.locator('[data-act="update-install"]').isDisabled()), "Install button stuck after cancelling");
+    // So does an answer that the release changed meanwhile; a withdrawn one is no longer offered.
+    await again();
+    await page.evaluate(() => itda.recv({ type: "update", checked: true, available: { version: "0.9.13", page: "" } }));
+    assert(!(await page.locator('[data-act="update-install"]').isDisabled()), "Install button stuck after the release changed");
+    await page.evaluate(() => itda.recv({ type: "update", available: null, found: false }));
+    assert(await page.locator("#nav-update").isHidden(), "A withdrawn release is still offered");
     // The automatic check can be turned off.
     await page.locator('input[data-set="auto_update"]').evaluate((e) => e.click());
     const saved = (await sent("settings")).at(-1);
