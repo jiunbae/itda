@@ -6,6 +6,7 @@
 //! also manage the address book and accounts. On macOS a second, local listener (127.0.0.1,
 //! signed in with a token instead of a PIN) serves the app's own connection windows.
 
+use crate::prelogin::{Gate, Place};
 use crate::rfb::{self, Creds};
 use crate::store;
 use crate::tunnel::{self, SshCfg, Tunnel};
@@ -14,7 +15,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -187,7 +188,7 @@ pub fn start(policy: &store::Web) -> io::Result<()> {
         }
     };
     let credentials = Arc::new(WebCredentials { pin, known_devices });
-    let thread = serve(l, Some(policy.clone()), Some(credentials.clone()), stop.clone())?;
+    let thread = serve(l, Some(policy.clone()), Some(credentials.clone()), stop.clone(), Some(Gate::new(MAX_UNSIGNED, MAX_CONNECTIONS)))?;
     crate::log!("web viewer on port {port}");
     *RUNNING.lock().unwrap() = Some(Running { port, policy, credentials, stop, thread });
     Ok(())
@@ -201,7 +202,7 @@ pub fn local_url(id: &str) -> io::Result<String> {
     if g.is_none() {
         let l = TcpListener::bind(("127.0.0.1", 0))?;
         let port = l.local_addr()?.port();
-        serve(l, None, None, Arc::new(AtomicBool::new(false)))?;
+        serve(l, None, None, Arc::new(AtomicBool::new(false)), None)?;
         crate::log!("local viewer on port {port}");
         *g = Some((port, random_token()));
     }
@@ -232,41 +233,74 @@ fn random_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Open connections of one listener: the network's never use up the app's own windows'.
 const MAX_CONNECTIONS: usize = 128;
+/// Of those, how many one address may have before signing in. A page load takes about six at
+/// a time, and several people can share an address (a router, a proxy on this computer).
+const MAX_UNSIGNED: usize = 32;
+struct Open(Arc<AtomicUsize>);
+impl Open {
+    fn enter(open: &Arc<AtomicUsize>) -> Option<Self> {
+        let place = Self(open.clone());
+        (open.fetch_add(1, Relaxed) < MAX_CONNECTIONS).then_some(place)
+    }
+}
+impl Drop for Open {
+    fn drop(&mut self) { self.0.fetch_sub(1, Relaxed); }
+}
+thread_local! {
+    /// This connection's place among those not signed in, until its request proves otherwise.
+    static UNSIGNED: std::cell::RefCell<Option<Place>> = const { std::cell::RefCell::new(None) };
+}
 /// A request line or header longer than this, or a head slower than REQUEST_TIME, ends the
 /// connection (before anyone has signed in, so it must not hold memory or a thread for long).
 const MAX_LINE: u64 = 8 << 10;
 const REQUEST_TIME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// A browser that takes nothing of its answer for this long is gone (a WebSocket has its own).
+const RESPONSE_STALL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+fn time_limits(c: &TcpStream) -> io::Result<()> {
+    c.set_read_timeout(Some(Duration::from_secs(15)))?;
+    c.set_write_timeout(Some(RESPONSE_STALL))
+}
 
 /// Blocking accept, so a new connection is served at once; `stop()` wakes it with a connect.
 fn serve(
     l: TcpListener, policy: Option<Arc<store::Web>>, credentials: Option<Arc<WebCredentials>>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>, gate: Option<Arc<Gate>>,
 ) -> io::Result<std::thread::JoinHandle<()>> {
     Ok(std::thread::spawn(move || {
+        let open = Arc::new(AtomicUsize::new(0));
         while !stop.load(Relaxed) {
             match l.accept() {
                 Ok(_) if stop.load(Relaxed) => break,
                 Ok((c, peer)) => {
                     // Each connection has its own thread: past MAX_CONNECTIONS (viewer windows,
                     // file panes and page loads stay far below it) new ones are turned away.
-                    if OPEN.fetch_add(1, Relaxed) >= MAX_CONNECTIONS {
-                        OPEN.fetch_sub(1, Relaxed);
-                        drop(c);
-                        continue;
-                    }
+                    let Some(place) = Open::enter(&open) else { continue };
+                    let unsigned = match &gate {
+                        Some(gate) => match gate.enter(peer.ip()) {
+                            Some(place) => Some(place),
+                            None => continue,
+                        },
+                        None => None,
+                    };
                     // Small frames (cursor, one tile) must not wait for Nagle + delayed ACK.
                     let _ = c.set_nodelay(true);
                     let policy = policy.clone();
                     let credentials = credentials.clone();
                     let stop = stop.clone();
-                    std::thread::spawn(move || {
+                    // (No thread to be had ends this connection, not the app.)
+                    let started = std::thread::Builder::new().spawn(move || {
+                        let _place = place;
+                        UNSIGNED.with(|u| *u.borrow_mut() = unsigned);
                         if let Err(e) = handle(c, peer, policy.as_deref(), credentials.as_deref(), &stop) {
                             crate::log!("web {peer}: {e}");
                         }
-                        OPEN.fetch_sub(1, Relaxed);
+                        UNSIGNED.with(|u| u.borrow_mut().take());
                     });
+                    if let Err(e) = started {
+                        crate::log!("web {peer}: {e}");
+                    }
                 }
                 Err(e) => {
                     crate::log!("web accept: {e}");
@@ -336,6 +370,18 @@ pub fn revoke(id: Option<&str>) -> bool {
     crate::log!("web: signed out {signed_out} browser(s) from the Sharing page");
     sessions_changed();
     true
+}
+
+/// A browser signing itself out: its session ends and so do the viewers it still has open
+/// (another tab). Its known-device cookie stays: this isn't the owner turning it away.
+fn sign_out(token: &str) {
+    // (Tokens, then viewers, under one lock: see `LiveConn::track`.)
+    let mut tokens = TOKENS.lock().unwrap();
+    let Some(i) = tokens.iter().position(|t| t.value == token) else { return };
+    let gone = tokens.remove(i);
+    for (_, _, s) in LIVE.lock().unwrap().iter().filter(|(_, session, _)| *session == gone.id) {
+        let _ = s.shutdown(Shutdown::Both);
+    }
 }
 
 /// "iPhone · Safari": what kind of browser, from its User-Agent (nothing more specific).
@@ -1086,7 +1132,7 @@ fn handle(
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let local = policy.is_none();
-    c.set_read_timeout(Some(Duration::from_secs(15)))?;
+    time_limits(&c)?;
     let mut r = BufReader::new(c.try_clone()?);
     let req = read_req(&mut r)?;
     if stop.load(Relaxed) {
@@ -1095,6 +1141,9 @@ fn handle(
     let secure = !local && forwarded_https(&req, peer);
     let session = session_of(&req, local, secure);
     let ok = session.is_some();
+    if ok {
+        UNSIGNED.with(|u| u.borrow_mut().take());
+    }
     SESSION.with(|s| *s.borrow_mut() = session.unwrap_or_default());
     let can_edit = policy.is_none_or(|web| web.allow_edits && !web.restrict_devices);
     let p = req.path.as_str();
@@ -1126,7 +1175,7 @@ fn handle(
         }
         ("POST", "/api/logout") if ok && same_origin(&req) => {
             if let Some(t) = token_of(&req) {
-                TOKENS.lock().unwrap().retain(|token| token.value != t);
+                sign_out(t);
                 sessions_changed();
             }
             respond(&mut c, "200 OK", "application/json", "Set-Cookie: itda=; Path=/; Max-Age=0\r\n", b"{}")
@@ -1796,6 +1845,87 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
         (client, l.accept().unwrap().0)
+    }
+
+    /// A browser that signs out itself: its open viewers close too, and only its own.
+    #[test]
+    fn signing_out_closes_the_browsers_own_viewers() {
+        use super::*;
+        let (id, other) = (test_session("self-sign-out"), test_session("self-sign-out-other"));
+        let track = |id: &str| {
+            let (viewer, served) = socket_pair();
+            SESSION.with(|s| *s.borrow_mut() = id.to_string());
+            (viewer, LiveConn::track(&served, &AtomicBool::new(false)).unwrap(), served)
+        };
+        let (mut mine, _live, _a) = track(&id);
+        let (mut theirs, _live2, _b) = track(&other);
+        let value = TOKENS.lock().unwrap().iter().find(|t| t.id == id).unwrap().value.clone();
+        let (mut client, server) = socket_pair();
+        write!(client, "POST /api/logout HTTP/1.1\r\nHost: localhost\r\nCookie: itda={value}\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
+        handle(server, "192.0.2.9:5000".parse().unwrap(), Some(&store::Web::default()), None, &AtomicBool::new(false)).unwrap();
+        let mut response = String::new();
+        std::io::Read::read_to_string(&mut client, &mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert_closed(&mut mine, "the signed-out browser's viewer stayed open");
+        theirs.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let still = std::io::Read::read(&mut theirs, &mut [0; 1]).unwrap_err().kind();
+        assert!(matches!(still, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut), "another browser's viewer was closed");
+        revoke(Some(&other));
+    }
+
+    /// Someone who asks for a page and never reads it doesn't hold the connection for good.
+    #[test]
+    fn an_unread_answer_is_given_up() {
+        use super::*;
+        let (_client, mut server) = socket_pair();
+        time_limits(&server).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(respond(&mut server, "200 OK", "text/plain", "", &vec![0; 32 << 20]).is_err()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(true), "still writing to a browser that reads nothing");
+    }
+
+    /// Connections that never sign in use up their own address's places, not the listener's;
+    /// a signed-in browser gives its place back, and the app's own listener has no such gate.
+    #[test]
+    fn unsigned_connections_are_limited_per_address() {
+        use super::*;
+        let stop = Arc::new(AtomicBool::new(false));
+        let listen = |gate: Option<Arc<Gate>>| {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = l.local_addr().unwrap().port();
+            (port, serve(l, gate.is_some().then(Default::default), None, stop.clone(), gate).unwrap())
+        };
+        let ask = |port: u16| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            // (A refused connection may reset while this is written or read.)
+            let _ = write!(c, "GET /icon.svg HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            let mut got = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut c, &mut got);
+            got.starts_with(b"HTTP/1.1 200")
+        };
+        let gate = Gate::new(2, MAX_CONNECTIONS);
+        let ip: IpAddr = [127, 0, 0, 1].into();
+        let (web, web_thread) = listen(Some(gate.clone()));
+        let (local, local_thread) = listen(None);
+        let held = (gate.enter(ip).unwrap(), gate.enter(ip).unwrap());
+        assert!(!ask(web), "served past the address's limit");
+        assert!(ask(local), "the app's own window was turned away");
+        drop(held);
+        assert!(ask(web), "not served after the others left");
+        // Signed in: the request no longer counts.
+        UNSIGNED.with(|u| *u.borrow_mut() = gate.enter(ip));
+        let id = test_session("unsigned-gate");
+        let value = TOKENS.lock().unwrap().iter().find(|t| t.id == id).unwrap().value.clone();
+        let (mut client, server) = socket_pair();
+        write!(client, "GET /api/me HTTP/1.1\r\nHost: localhost\r\nCookie: itda={value}\r\n\r\n").unwrap();
+        handle(server, "192.0.2.9:5000".parse().unwrap(), Some(&store::Web::default()), None, &AtomicBool::new(false)).unwrap();
+        assert!(UNSIGNED.with(|u| u.borrow().is_none()), "a signed-in browser still takes an unsigned place");
+        revoke(Some(&id));
+        stop.store(true, Relaxed);
+        for port in [web, local] { let _ = TcpStream::connect(("127.0.0.1", port)); }
+        web_thread.join().unwrap();
+        local_thread.join().unwrap();
     }
 
     /// A viewer whose request passed the session check just before its browser was signed
