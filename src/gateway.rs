@@ -1914,7 +1914,7 @@ mod tests {
             headers: [("cookie".to_string(), format!("itda={v}"))].into(), body: Vec::new(),
         };
         assert!(!authed(&req(&browser), false, false), "a browser's session still ends");
-        sign_out(value.to_string());
+        sign_out(value);
     }
 
     /// Someone who asks for a page and never reads it doesn't hold the connection for good.
