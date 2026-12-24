@@ -2317,8 +2317,15 @@ mod tests {
         assert!((23_900..=24_100).contains(&frames), "{frames} frames for 0.5 s at 48 kHz");
         let hz = tone_hz(&got, crate::audio::RATE);
         assert!((hz - 440.0).abs() < 5.0, "{hz} Hz");
-        // Silence sends nothing; the stream ends when asked.
+        // A short pause is sent as it is, a longer silence isn't; the stream ends when asked.
         let mut quiet = Vec::new();
+        for _ in 0..3 {
+            quiet.clear();
+            snd.wave(&vec![0u8; 4410 * 4], now, &mut quiet);
+            assert_eq!(quiet[..4], [255, 1, 0, 2], "100 ms of a pause");
+            assert!(quiet[24..].iter().all(|&b| b == 0)); // (after the step down from the tone)
+        }
+        quiet.clear();
         snd.wave(&vec![0u8; 4410 * 4], now, &mut quiet);
         assert!(quiet.is_empty());
         snd.end(&mut quiet);

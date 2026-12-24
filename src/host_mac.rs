@@ -452,6 +452,10 @@ fn capture_lost() -> &'static str { tr!("mac.captureLost") }
 fn intentional_stop(sc_domain: bool, code: isize) -> bool {
     sc_domain && matches!(SCStreamErrorCode(code), SCStreamErrorCode::UserStopped | SCStreamErrorCode::UserDeclined)
 }
+/// Whether the person at this Mac ended the stream themselves (only told, not remembered).
+pub(crate) fn stopped_by_user(error: &NSError) -> bool {
+    intentional_stop(unsafe { error.domain().isEqualToString(SCStreamErrorDomain) }, error.code())
+}
 fn check_intent(latch: &AtomicBool) -> Result<(), String> {
     if latch.load(Ordering::Acquire) { Err(capture_stopped().into()) } else { Ok(()) }
 }

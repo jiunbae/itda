@@ -19,8 +19,9 @@ use objc2_core_graphics::{CGMainDisplayID, CGPreflightScreenCaptureAccess};
 use objc2_foundation::{NSArray, NSError, NSProcessInfo};
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow};
 use std::ptr::NonNull;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -35,19 +36,74 @@ pub(crate) fn audio_capture(sink: Sink) -> Option<Capture> {
         return None;
     }
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || match start(sink) {
-        Ok((stream, _output)) => {
-            let _ = stopped.recv(); // (the sender dropped: stop)
-            unsafe { stream.stopCaptureWithCompletionHandler(None) };
-        }
-        Err(e) => crate::log!("hp: sound capture didn't start: {e}"),
+    let sink = Arc::new(Mutex::new(sink));
+    std::thread::spawn(move || {
+        // (Asked for only while it's allowed: otherwise macOS would show its permission dialog.)
+        keep(&stopped, RETRY, || if audio_supported() { start(sink.clone()) } else { Err("not allowed now".into()) });
     });
     Some(Box::new(stop))
 }
 
+/// The first and the longest wait before starting again.
+const RETRY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// A capture that runs until dropped, or until it ends by itself.
+trait Running {
+    /// Why, and whether the person at this Mac did it.
+    fn ended(&self) -> Option<(String, bool)>;
+}
+
+/// Keeps a capture running until `stopped` (its sender dropped). One that didn't start or
+/// ended (its display was unplugged, the Mac slept) is started again, unless the person at
+/// this Mac stopped it from the menu bar.
+fn keep<C: Running>(stopped: &Receiver<()>, retry: (Duration, Duration), mut start: impl FnMut() -> Result<C, String>) {
+    let (mut wait, mut said) = (retry.0, String::new());
+    loop {
+        let began = Instant::now();
+        let (why, by_user) = match start() {
+            Ok(c) => loop {
+                if stopped.recv_timeout(Duration::from_millis(250)) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+                if let Some(end) = c.ended() {
+                    break end;
+                }
+            },
+            Err(why) => (why, false),
+        };
+        if began.elapsed() > retry.1 {
+            (wait, said) = (retry.0, String::new()); // it had been fine
+        }
+        if why != said {
+            crate::log!("hp: sound capture stopped: {why}"); // (once, not at every try)
+        }
+        if by_user {
+            return;
+        }
+        said = why;
+        if stopped.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
+            return;
+        }
+        wait = (wait * 2).min(retry.1);
+    }
+}
+
+struct Live(Retained<SCStream>, Retained<Output>);
+impl Running for Live {
+    fn ended(&self) -> Option<(String, bool)> {
+        self.1.ivars().ended.lock().unwrap().clone()
+    }
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        unsafe { self.0.stopCaptureWithCompletionHandler(None) };
+    }
+}
+
 struct Ivars {
-    sink: Mutex<Sink>,
+    sink: Arc<Mutex<Sink>>,
     buf: Mutex<Vec<f32>>,
+    ended: Mutex<Option<(String, bool)>>,
 }
 
 define_class!(
@@ -71,14 +127,14 @@ define_class!(
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         fn stopped(&self, _stream: &SCStream, error: &NSError) {
-            crate::log!("hp: sound capture stopped: {}", error.localizedDescription());
+            *self.ivars().ended.lock().unwrap() = Some((error.localizedDescription().to_string(), crate::host_mac::stopped_by_user(error)));
         }
     }
 );
 
 impl Output {
-    fn new(sink: Sink) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(Ivars { sink: Mutex::new(sink), buf: Mutex::new(Vec::new()) });
+    fn new(sink: Arc<Mutex<Sink>>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(Ivars { sink, buf: Mutex::new(Vec::new()), ended: Mutex::new(None) });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -138,7 +194,7 @@ unsafe fn samples(sample: &CMSampleBuffer, out: &mut Vec<f32>) -> Option<(u32, u
     Some((asbd.mSampleRate as u32, ch))
 }
 
-fn start(sink: Sink) -> Result<(Retained<SCStream>, Retained<Output>), String> {
+fn start(sink: Arc<Mutex<Sink>>) -> Result<Live, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<Retained<SCShareableContent>>>();
     let handler = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
         let _ = tx.send(unsafe { content.as_ref() }.map(|c| c.retain()));
@@ -172,7 +228,7 @@ fn start(sink: Sink) -> Result<(Retained<SCStream>, Retained<Output>), String> {
         });
         stream.startCaptureWithCompletionHandler(Some(&done));
         match rx.recv_timeout(WAIT) {
-            Ok(None) => Ok((stream, output)),
+            Ok(None) => Ok(Live(stream, output)),
             Ok(Some(e)) => Err(e),
             Err(_) => {
                 stream.stopCaptureWithCompletionHandler(None);
@@ -184,6 +240,48 @@ fn start(sink: Sink) -> Result<(Retained<SCStream>, Retained<Output>), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A capture that ends, or doesn't start, is started again until nobody listens.
+    #[test]
+    fn a_capture_that_ended_starts_again() {
+        struct Fake(Option<(&'static str, bool)>);
+        impl Running for Fake {
+            fn ended(&self) -> Option<(String, bool)> {
+                self.0.map(|(why, by_user)| (why.into(), by_user))
+            }
+        }
+        let quick = (Duration::from_millis(1), Duration::from_millis(5));
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (up, started) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let mut n = 0;
+            keep(&stopped, quick, || {
+                n += 1;
+                match n {
+                    1 => Ok(Fake(Some(("the display went away", false)))),
+                    2 => Err("no display".into()),
+                    _ => {
+                        up.send(n).unwrap();
+                        Ok(Fake(None))
+                    }
+                }
+            });
+        });
+        assert_eq!(started.recv_timeout(Duration::from_secs(10)), Ok(3));
+        drop(stop);
+        t.join().unwrap();
+        assert!(started.try_recv().is_err(), "one that runs is left alone");
+        // Stopped from the menu bar: that's respected.
+        let (_stop, stopped) = std::sync::mpsc::channel::<()>();
+        let mut starts = 0;
+        keep(&stopped, quick, || {
+            starts += 1;
+            Ok(Fake(Some(("stopped by the user", true))))
+        });
+        assert_eq!(starts, 1);
+    }
+
     /// The real capture: a short system sound comes through as samples. Opt-in (it plays a
     /// sound, quietly), and skipped without asking where Screen Recording isn't already allowed.
     /// cargo test --release mac_sound_capture -- --ignored --nocapture

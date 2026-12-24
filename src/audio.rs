@@ -180,23 +180,34 @@ pub struct Ingest {
     from: (u32, usize),
     rs: Resampler,
     tmp: Vec<f32>,
+    /// How long it has been silent since the last sound; None before any.
+    quiet: Option<Duration>,
 }
 
 impl Default for Ingest {
     fn default() -> Ingest {
-        Ingest { from: (RATE, 2), rs: Resampler::new(RATE, RATE), tmp: Vec::new() }
+        Ingest { from: (RATE, 2), rs: Resampler::new(RATE, RATE), tmp: Vec::new(), quiet: None }
     }
 }
 
 impl Ingest {
-    /// 48 kHz stereo for these samples, or None when they are silent.
+    /// 48 kHz stereo for these samples, or None once it has been silent for a while. A short
+    /// pause is sent as it is: a player puts each chunk right after the last, so one left out
+    /// would close up (the rhythm of beeps, the space between spoken words).
     pub fn push(&mut self, input: &[f32], rate: u32, channels: usize) -> Option<Vec<f32>> {
         if channels == 0 || rate == 0 || input.len() < channels {
             return None;
         }
         if silent(input) {
-            self.rs = Resampler::new(rate, RATE); // (a fresh start, not a glide from old sound)
-            return None;
+            let quiet = self.quiet.filter(|q| *q < END_AFTER);
+            if quiet.is_none() {
+                self.quiet = None;
+                self.rs = Resampler::new(rate, RATE); // (a fresh start, not a glide from old sound)
+                return None;
+            }
+            self.quiet = quiet.map(|q| q + Duration::from_secs_f64((input.len() / channels) as f64 / rate as f64));
+        } else {
+            self.quiet = Some(Duration::ZERO);
         }
         if self.from != (rate, channels) {
             self.from = (rate, channels);
@@ -558,6 +569,20 @@ mod tests {
         assert!(s[4..].iter().all(|&x| (x - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6), "centre in both, no LFE");
         assert!((stereo(&[0.1, 0.2, 0.0, 0.0, 0.3, 0.4, 0.5, 0.6]).0 - (0.1 + std::f32::consts::FRAC_1_SQRT_2 * (0.3 + 0.5))).abs() < 1e-6, "7.1: surrounds in");
         assert_eq!(i.push(&[0.5; 3], RATE, 4), None, "not one whole frame");
+    }
+
+    /// A pause between sounds keeps its length; a long silence stops being sent.
+    #[test]
+    fn ingest_keeps_short_pauses() {
+        let (beep, none) = ([0.5f32; 960], [0f32; 960]); // 10 ms each
+        let mut i = Ingest::default();
+        let mut frames = |chunks: &[&[f32]]| chunks.iter().filter_map(|c| i.push(c, RATE, 2)).map(|c| c.len() / 2).sum::<usize>();
+        assert_eq!(frames(&[&none[..]; 5]), 0, "nothing before the first sound");
+        let pause: Vec<&[f32]> = std::iter::once(&beep[..]).chain([&none[..]; 6]).chain([&beep[..]]).collect();
+        assert_eq!(frames(&pause), 8 * 480 - 1, "60 ms of silence between two beeps (the last frame waits)");
+        assert_eq!(frames(&[&none[..]; 100]), END_AFTER.as_millis() as usize * 48, "a long silence ends");
+        assert_eq!(frames(&[&none[..]; 5]), 0);
+        assert!(frames(&[&beep[..]]) > 0, "and the next sound comes through");
     }
 
     #[test]
