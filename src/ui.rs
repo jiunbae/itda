@@ -1434,7 +1434,8 @@ unsafe fn info(h: HWND) {
 // ---------------------------------------------------------------- clipboard
 
 unsafe fn get_clipboard(h: HWND) -> Option<String> {
-    if OpenClipboard(h) == 0 {
+    if !crate::share::open_clipboard(h, 20) {
+        crate::log!("clipboard: another program has it open; this copy wasn't sent");
         return None;
     }
     let mut out = None;
@@ -1456,11 +1457,12 @@ unsafe fn get_clipboard(h: HWND) -> Option<String> {
 
 unsafe fn set_clipboard(h: HWND, text: &str) {
     let t = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    ui(|u| u.last_clip = t.clone());
     let w: Vec<u16> = t.encode_utf16().chain(Some(0)).collect();
-    if OpenClipboard(h) == 0 {
+    if !crate::share::open_clipboard(h, 20) {
+        crate::log!("clipboard: another program has it open; the remote text wasn't put there");
         return;
     }
+    ui(|u| u.last_clip = t.clone());
     EmptyClipboard();
     let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
     if !mem.is_null() {
