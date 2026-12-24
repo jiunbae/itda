@@ -187,8 +187,10 @@ RFB.prototype.itdaAudio=function(on){
     this._itdaAudioOn=on;
     if(!on&&this._itdaPlayer){this._itdaPlayer.owner=null;this._itdaPlayer.close();if(pagePlayer===this._itdaPlayer)pagePlayer=null;this._itdaPlayer=null;}
     if(this._rfbConnectionState==='connected'&&on!==was){
+        // (Listed again each time: any list sent while the sound was off, as when this tab was
+        // hidden, left -259 out, and the server then ignores enable.)
+        if(on)this._sendEncodings(); // (the first is answered by the confirmation in the next update)
         if(this._itdaAudioServer)this._itdaAudioSend(on);
-        else if(on)this._sendEncodings(); // (answered by the confirmation in the next update)
     }
     return true;
 };
