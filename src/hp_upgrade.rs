@@ -172,6 +172,7 @@ fn script_error(line: &str) -> String {
         "remote-not-installed" => tr!("hp.remoteNotInstalled").into(),
         "not-mac" => tr!("hp.notMac").into(),
         "console-user" => tr!("hp.consoleUser", user = value),
+        "install-failed" => tr!("hp.installFailed").into(),
         "bad-bundle" => tr!("hp.badBundle").into(),
         "download-failed" => tr!("hp.downloadFailed").into(),
         "checksum" => tr!("hp.checksum").into(),
@@ -284,6 +285,25 @@ if pgrep -f "$app/Contents/MacOS/" >/dev/null; then open -a "$app" 'itda://permi
 "#),None).map(|_|())
 }
 
+/// Copy the unpacked app ($T/x/Itda.app) into $dest under another name and check it there,
+/// while the installed one still runs: a full disk or a damaged copy stops here.
+const INSTALL_COPY: &str = r#"new="$dest/.itda-hp-new.$$" old="$dest/Itda.app.old"
+trap 'rm -rf "$new" "$T"' EXIT
+failed() { echo "error=install-failed"; exit 4; }
+ditto "$T/x/Itda.app" "$new" || failed
+codesign --verify --deep --strict "$new" 2>/dev/null || failed"#;
+/// Then two renames. The old backup goes only when an installed app takes its place: after an
+/// install cut short it may be the only good copy, and it comes back if the new one can't go in.
+const INSTALL_SWAP: &str = r#"if [ -d "$dest/Itda.app" ]; then
+  rm -rf "$old" || failed
+  mv "$dest/Itda.app" "$old" || failed
+fi
+if ! mv "$new" "$dest/Itda.app"; then
+  if [ -d "$old" ]; then mv "$old" "$dest/Itda.app" || true; fi
+  failed
+fi
+rm -rf "$old" || true"#;
+
 pub fn upgrade(cfg: &SshCfg, source: &Source, progress: &dyn Fn(&str)) -> io::Result<Ready> {
     progress(tr!("hp.stage.checking"));
     let probe = run(cfg, &format!(r#"
@@ -323,9 +343,9 @@ ditto -x -k "$T/Itda.zip" "$T/x"
 dest=/Applications
 [ -w /Applications ] || {{ dest="$HOME/Applications"; mkdir -p "$dest"; }}
 [ -n {app} ] && dest=$(dirname {app})
+{INSTALL_COPY}
 if pgrep -f "$dest/Itda.app/Contents/MacOS/" >/dev/null; then osascript -e 'tell application id "{BUNDLE_ID}" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -f "$dest/Itda.app/Contents/MacOS/" || true; fi
-rm -rf "$dest/Itda.app.old"; [ -d "$dest/Itda.app" ] && mv "$dest/Itda.app" "$dest/Itda.app.old"
-ditto "$T/x/Itda.app" "$dest/Itda.app" && rm -rf "$dest/Itda.app.old" "$T"
+{INSTALL_SWAP}
 echo "installed=$(defaults read "$dest/Itda.app/Contents/Info" CFBundleShortVersionString)"
 "#,
             app = q(field(&probe, "app").unwrap_or("")),
@@ -418,6 +438,45 @@ mod tests {
         let (user,host)=spec.split_once('@').expect("user@ssh-alias");
         let cfg=SshCfg{host:host.into(),port:22,user:user.into(),pass:String::new(),vnc_port:crate::host_mac_port(),key:String::new(),key_pass:String::new(),key_alias:String::new()};
         println!("{:?}",status(&cfg).expect("read-only status"));
+    }
+
+    /// The remote install's file steps on scratch bundles (nothing is quit or launched).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_remote_install_keeps_the_working_app() {
+        use std::{fs, path::{Path, PathBuf}, process::Command};
+        let root = std::env::temp_dir().join(format!("itda-hp-install-test-{}", crate::store::new_id()));
+        let bundle = |at: PathBuf, who: &str| {
+            fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
+            fs::copy("/usr/bin/true", at.join("Contents/MacOS/itda")).unwrap();
+            fs::write(at.join("Contents/Info.plist"), "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>itda</string><key>CFBundleIdentifier</key><string>test.itda</string></dict></plist>").unwrap();
+            fs::create_dir_all(at.join("Contents/Resources")).unwrap();
+            fs::write(at.join("Contents/Resources/who"), who).unwrap();
+            assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&at).stderr(Stdio::null()).status().unwrap().success());
+        };
+        let who = |app: PathBuf| fs::read_to_string(app.join("Contents/Resources/who")).unwrap_or_default();
+        let run = |case: &str, setup: &dyn Fn(&Path)| {
+            let d = root.join(case);
+            bundle(d.join("Itda.app"), "current");
+            bundle(d.join("T/x/Itda.app"), "new");
+            setup(&d);
+            let script = format!("set -e\n{INSTALL_COPY}\n{INSTALL_SWAP}\necho installed=1");
+            let out = Command::new("/bin/bash").args(["-c", &script]).env("T", d.join("T")).env("dest", &d).output().unwrap();
+            let left = fs::read_dir(&d).unwrap().filter(|e| e.as_ref().unwrap().file_name() != "Itda.app").count();
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), who(d.join("Itda.app")), left)
+        };
+        assert_eq!(run("normal", &|_| {}), (true, "installed=1".into(), "new".into(), 0));
+        let failed = (false, "error=install-failed".to_string(), "current".to_string(), 0);
+        assert_eq!(run("copy", &|d| fs::remove_dir_all(d.join("T/x/Itda.app")).unwrap()), failed);
+        assert_eq!(run("damaged", &|d| fs::write(d.join("T/x/Itda.app/Contents/Resources/who"), "changed").unwrap()), failed);
+        // Cut short earlier: only the backup is left. A failing retry must not delete it.
+        let (ok, _, _, left) = run("backup", &|d| {
+            fs::rename(d.join("Itda.app"), d.join("Itda.app.old")).unwrap();
+            fs::remove_dir_all(d.join("T/x/Itda.app")).unwrap();
+        });
+        assert!(!ok && left == 1 && who(root.join("backup/Itda.app.old")) == "current", "the retry deleted the only good copy");
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!script_error("install-failed").contains("install-failed"));
     }
 
     #[test]
