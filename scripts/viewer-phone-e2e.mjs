@@ -482,6 +482,38 @@ try {
   assert(await page.locator("[data-a=confirm-rdp-key]").count() === 0, "a changed key could be overwritten");
   await page.locator("#status [data-a=list]").tap();
 
+  // A Remote Desktop session ended on purpose (signed out, taken over, ended by the PC) stays
+  // ended: signing in again on its own would undo that. In the browser and in the app window.
+  await page.waitForSelector("#list:not([hidden])");
+  for (const [code, why] of [[4040, /로그아웃/], [4041, /다른 기기/], [4042, /시간 제한/]]) {
+    await page.evaluate((c) => { window.closeCode = c; window.closeDelay = 0; }, code);
+    await page.locator(".host[data-id=rdp] .open").tap();
+    await page.waitForFunction(() => /세션이 끝났습니다/.test(document.querySelector("#status h2")?.textContent || ""), null, { timeout: 5000 });
+    assert(why.test(await text("#status")), `${code}: ${await text("#status")}`);
+    const opened = await page.evaluate(() => wsUrls.length);
+    await page.waitForTimeout(2600); // the first retry after a drop comes after 2 s
+    assert(await page.evaluate(() => wsUrls.length) === opened, `signed in again after ${code}`);
+    assert(await page.locator("#status [data-a=retry]").isVisible(), "no way to connect again");
+    await page.locator("#status [data-a=list]").tap();
+    await page.waitForSelector("#list:not([hidden])");
+  }
+  for (const [code, again] of [[1000, true], [4040, false]]) {
+    const app = await ctx.newPage();
+    await app.addInitScript((c) => {
+      window.sent = []; window.ipc = { postMessage: (m) => window.sent.push(JSON.parse(m)) };
+      window.closeCode = c; window.closeReason = c === 4040 ? "srv.rdpSignedOut" : "srv.deviceClosed"; window.closeDelay = 1500;
+      let Rfb; // (told it connected, as a working session would be: only a drop after that reconnects)
+      Object.defineProperty(window, "RFB", { configurable: true, get: () => Rfb, set: (Base) => {
+        Rfb = class extends Base { constructor(...a) { super(...a); setTimeout(() => this.dispatchEvent(new Event("connect")), 50); } };
+      } });
+    }, code);
+    await app.goto(`${base}?open=rdp`);
+    await app.waitForFunction(() => sent.some((m) => m.ev === "reconnecting" || m.ev === "error"), null, { timeout: 10000 });
+    const said = await app.evaluate(() => sent.find((m) => m.ev === "reconnecting" || m.ev === "error"));
+    assert(again ? said.ev === "reconnecting" : said.ev === "error" && said.kind === "lost" && /로그아웃/.test(said.msg), `app window after ${code}: ${JSON.stringify(said)}`);
+    await app.close();
+  }
+
   st.restricted = true;
   st.hosts = [st.hosts[0]];
   await page.waitForSelector("#list:not([hidden])");

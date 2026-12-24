@@ -919,6 +919,7 @@ I18N.add('ko', {
   'viewer.rdp.verifyText': '서버 공개 키의 SHA-256 지문을 PC 관리자에게 받은 값과 비교하세요. 확인한 후에만 저장된 로그인 정보를 보냅니다.',
   'viewer.rdp.confirmButton': '지문이 일치합니다. 연결',
   'viewer.rdp.confirmInApp': '연결하려면 Itda를 실행 중인 기기의 관리자에게 PC 확인을 요청하세요.',
+  'viewer.rdp.overTitle': '원격 데스크톱 세션이 끝났습니다',
   'viewer.rdp.changedTitle': 'PC의 키가 바뀌었습니다',
   'viewer.rdp.changedText': 'PC 관리자에게 변경 이유를 확인하세요. 새 키를 등록하려면 Itda 앱의 기기 메뉴에서 기존 키를 지우세요.',
   'viewer.status.reconnect': '다시 연결',
@@ -2293,5 +2294,8 @@ I18N.add('ko', {
   'srv.hpPasswordChanged': '원격 Mac의 고성능 공유 암호가 바뀌었습니다',
   'srv.hpLocked': '그 Mac의 화면이 잠겨 기본 화면 공유로 다시 연결합니다',
   'srv.hpOtherUser': '다른 사용자가 그 Mac 화면을 쓰기 시작해 기본 화면 공유로 다시 연결합니다',
+  'srv.rdpSignedOut': 'PC에서 로그아웃하거나 연결을 끊었습니다.',
+  'srv.rdpTakenOver': '다른 기기가 같은 계정으로 이 PC에 연결했습니다.',
+  'srv.rdpEndedByPc': 'PC 관리자가 끝냈거나 시간 제한이 지났습니다.',
   'srv.deviceClosed': '원격 기기와의 연결이 끊겼습니다',
 });
