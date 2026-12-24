@@ -238,19 +238,41 @@ fn session_state() -> Option<(bool, bool)> {
 
 // ---------------------------------------------------------------- consent and clipboard
 
-pub(crate) fn ask_user(peer: &SocketAddr) -> bool {
+/// What a command printed, or None when it was stopped because `over` said so first.
+fn output_until(cmd: &mut std::process::Command, over: impl Fn() -> bool) -> Option<String> {
+    let mut child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    while child.try_wait().ok()?.is_none() {
+        if over() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    child.wait_with_output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn a_question_is_taken_back() {
+    let start = std::time::Instant::now();
+    let shown = std::time::Instant::now() + Duration::from_millis(300);
+    assert_eq!(output_until(std::process::Command::new("/bin/sleep").arg("30"), || std::time::Instant::now() >= shown), None);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(output_until(std::process::Command::new("/bin/echo").arg("yes"), || false).as_deref(), Some("yes\n"));
+}
+
+/// The question on this Mac's screen: true for "Allow". It's taken back once `over` says so.
+pub(crate) fn ask_user(peer: &SocketAddr, over: impl Fn() -> bool + Send + 'static) -> bool {
     let text = tr!("mac.consent.text", peer = peer.ip());
     // The answer names the button: matched with the same label the dialog shows.
     let (deny, allow) = (tr!("mac.consent.deny"), tr!("mac.consent.allow"));
     let script = format!(
-        "display dialog {} with title {} buttons {{{}, {}}} default button {} giving up after 60",
-        applescript_string(&text), applescript_string(tr!("pcshare.askTitle")), applescript_string(deny), applescript_string(allow), applescript_string(allow)
+        "display dialog {} with title {} buttons {{{}, {}}} default button {} giving up after {}",
+        applescript_string(&text), applescript_string(tr!("pcshare.askTitle")), applescript_string(deny), applescript_string(allow), applescript_string(allow), crate::server::ASK_TIME.as_secs()
     );
-    std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("button returned:{allow}")))
-        .unwrap_or(false)
+    output_until(std::process::Command::new("/usr/bin/osascript").args(["-e", &script]), over)
+        .is_some_and(|o| o.contains(&format!("button returned:{allow}")))
 }
 
 fn applescript_string(s: &str) -> String {

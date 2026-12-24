@@ -44,10 +44,33 @@ pub(crate) fn video(w: usize, h: usize, vw: usize, vh: usize) -> Option<crate::s
     crate::h264_win::video(w, h, vw, vh)
 }
 
-pub(crate) fn ask_user(peer: &SocketAddr) -> bool {
+/// The question on this PC's screen: true for "Yes". It's answered "No" once `over` says so
+/// (a message box has no time limit of its own).
+pub(crate) fn ask_user(peer: &SocketAddr, over: impl Fn() -> bool + Send + 'static) -> bool {
+    /// Presses No on the thread's message box.
+    unsafe extern "system" fn no(h: HWND, _: LPARAM) -> BOOL {
+        let mut class = [0u16; 8];
+        let n = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32);
+        if String::from_utf16_lossy(&class[..n.max(0) as usize]) == "#32770" {
+            PostMessageW(h, WM_COMMAND, IDNO as usize, 0);
+        }
+        1
+    }
     let t = crate::ui::wide(&tr!("pcshare.askText", peer = peer.ip()));
     let title = crate::ui::wide(tr!("pcshare.askTitle"));
-    unsafe { MessageBoxW(null_mut(), t.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_SYSTEMMODAL) == IDYES }
+    let asking = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let (answered, answer) = std::sync::mpsc::channel::<()>();
+    let watch = std::thread::spawn(move || {
+        while answer.recv_timeout(Duration::from_millis(200)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            if over() {
+                unsafe { EnumThreadWindows(asking, Some(no), 0) };
+            }
+        }
+    });
+    let yes = unsafe { MessageBoxW(null_mut(), t.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_SYSTEMMODAL) == IDYES };
+    drop(answered);
+    let _ = watch.join(); // (it looks at the viewer's socket: done before that's used again)
+    yes
 }
 
 // ---------------------------------------------------------------- capture
@@ -719,6 +742,19 @@ mod tests {
         SENT.with(|s| s.borrow_mut().clear());
         f();
         SENT.with(|s| s.take())
+    }
+
+    /// The question about a viewer closes by itself, as a no, once it's over.
+    #[test]
+    fn a_question_is_taken_back() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let yes = ask_user(&"192.0.2.1:5900".parse().unwrap(), move || start.elapsed() > Duration::from_millis(500));
+            let _ = tx.send((yes, start.elapsed()));
+        });
+        let (yes, took) = rx.recv_timeout(Duration::from_secs(20)).expect("the question stayed on the screen");
+        assert!(!yes && took > Duration::from_millis(500), "it was never shown: {took:?}");
     }
 
     /// While another program has the clipboard open it can't be read (and says so); one that
