@@ -99,10 +99,20 @@ pub(crate) struct Capture {
     /// duplication only refreshes what changed on the screen.
     under: Option<([i32; 4], Vec<u32>)>,
     gdi_logged: bool,
+    /// A picture set by a test, instead of the screen.
+    #[cfg(test)]
+    fixed: Option<Vec<u32>>,
 }
 
 // GDI objects and the D3D context are used by one viewer's thread at a time (the mutex).
 unsafe impl Send for Capture {}
+
+/// A fixed picture in place of the screen, as host_mac.rs has.
+#[cfg(test)]
+pub(crate) fn fixed_capture(w: usize, h: usize, pixels: Vec<u32>) -> Capture {
+    assert_eq!(pixels.len(), w * h);
+    Capture { x: 0, y: 0, w, h, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false, fixed: Some(pixels) }
+}
 
 /// (Windows has no frame-arrival signal: its pump captures on a timer.)
 pub(crate) fn on_frame(_wake: Box<dyn Fn() + Send>) -> u64 {
@@ -176,13 +186,24 @@ pub(crate) fn cursor_shape(shape: usize) -> Option<crate::enc::Cursor> {
 
 impl Capture {
     fn new() -> Capture {
-        let mut c = Capture { x: 0, y: 0, w: 0, h: 0, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false };
+        let mut c = Capture { x: 0, y: 0, w: 0, h: 0, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false, #[cfg(test)] fixed: None };
         c.fit();
         c
     }
 
+    /// A new picture for a `fixed_capture` (tests): the next grab takes it.
+    #[cfg(test)]
+    pub(crate) fn set_pixels(&mut self, pixels: Vec<u32>) {
+        assert_eq!(pixels.len(), self.w * self.h);
+        self.fixed = Some(pixels);
+    }
+
     /// (Re)size to the virtual desktop (all monitors).
     pub(crate) fn fit(&mut self) {
+        #[cfg(test)]
+        if self.fixed.is_some() {
+            return;
+        }
         let (x, y, w, h) = unsafe {
             (
                 GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -230,6 +251,10 @@ impl Capture {
     /// draw it itself, or when someone else is moving it, see server.rs).
     pub(crate) fn grab(&mut self, cursor: bool) -> (usize, usize, &[u32]) {
         self.fit();
+        #[cfg(test)]
+        if let Some(px) = &self.fixed {
+            return (self.w, self.h, px);
+        }
         unsafe {
             let (w, h) = (self.w, self.h);
             let px = std::slice::from_raw_parts_mut(self.bits, w * h);

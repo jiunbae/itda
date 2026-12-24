@@ -177,22 +177,53 @@ impl Encoder {
     }
 }
 
-/// Whether at most `limit` tiles of `frame` (w×h) differ from `prev` (stops counting past it).
-pub fn few_changed_tiles(frame: &[u32], prev: &[u32], w: usize, h: usize, limit: usize) -> bool {
-    let mut n = 0;
+/// The tiles (x, y, w, h) of `frame` (w×h) that differ from `prev`, if at most `limit` do
+/// (stops looking past it).
+pub fn few_changed_tiles(frame: &[u32], prev: &[u32], w: usize, h: usize, limit: usize) -> Option<Vec<(usize, usize, usize, usize)>> {
+    let mut tiles = Vec::new();
     for ty in (0..h).step_by(TILE) {
         let th = TILE.min(h - ty);
         for tx in (0..w).step_by(TILE) {
             let tw = TILE.min(w - tx);
             if (ty..ty + th).any(|y| frame[y * w + tx..y * w + tx + tw] != prev[y * w + tx..y * w + tx + tw]) {
-                n += 1;
-                if n > limit {
-                    return false;
+                if tiles.len() == limit {
+                    return None;
                 }
+                tiles.push((tx, ty, tw, th));
             }
         }
     }
-    true
+    Some(tiles)
+}
+
+/// Tells whether tiles are small enough to go out losslessly, before any of them does: what
+/// has gone through a connection's Encoder is part of its zlib stream and can't be taken back
+/// (the viewer's inflater would miss it from then on). So this compresses with its own.
+#[derive(Default)]
+pub struct Sizer {
+    enc: Option<Encoder>,
+    out: Vec<u8>,
+}
+
+impl Sizer {
+    /// Do `tiles` of `frame` (`fw` wide) take at most `most` bytes?
+    pub fn fits(&mut self, frame: &[u32], fw: usize, tiles: &[(usize, usize, usize, usize)], pf: &PixelFormat, zrle: bool, most: usize) -> io::Result<bool> {
+        // So few that they do even if nothing compresses (a caret, a clock): nothing to measure.
+        // (Besides the pixels: rectangle header, subencoding, zlib's stored-block headers.)
+        let pixel = if zrle { pf.cpixel().0 } else { pf.bytes() };
+        if tiles.len() * (TILE * TILE * pixel + 64) <= most {
+            return Ok(true);
+        }
+        let enc = self.enc.get_or_insert_with(Encoder::new);
+        self.out.clear();
+        for &(x, y, w, h) in tiles {
+            enc.rect(&mut self.out, frame, fw, x, y, w, h, pf, zrle)?;
+            if self.out.len() > most {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl Encoder {
@@ -560,7 +591,7 @@ fn solid<'a>(rows: impl Iterator<Item = &'a [u32]>, pal: &mut [u32; 16]) -> usiz
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[test]
     fn cursor_from_black_and_white() {
@@ -664,7 +695,7 @@ mod tests {
     }
 
     /// An independent ZRLE reader: each pixel as the CPIXEL bytes it decodes to.
-    fn decode(msg: &[u8], z: &mut flate2::Decompress, cp: usize, seen: &mut [bool; 256]) -> (usize, usize, usize, usize, Vec<Vec<u8>>) {
+    pub(crate) fn decode(msg: &[u8], z: &mut flate2::Decompress, cp: usize, seen: &mut [bool; 256]) -> (usize, usize, usize, usize, Vec<Vec<u8>>) {
         let u16_at = |i: usize| u16::from_be_bytes([msg[i], msg[i + 1]]) as usize;
         let (x, y, w, h) = (u16_at(0), u16_at(2), u16_at(4), u16_at(6));
         assert_eq!(i32::from_be_bytes(msg[8..12].try_into().unwrap()), ENC_ZRLE);
@@ -708,6 +739,49 @@ mod tests {
         }
         assert_eq!(i, d.len(), "all inflated bytes used");
         (x, y, w, h, px)
+    }
+
+    /// Five tiles of noise fit in 64 KB without measuring (and really do), six don't, and
+    /// six plain ones do.
+    #[test]
+    fn sizer_measures_only_what_might_not_fit() {
+        let (w, h, pf) = (TILE * 6, TILE, PixelFormat::parse(&PIXEL_FORMAT));
+        let mut s = 1u32;
+        let noise: Vec<u32> = (0..w * h).map(|_| { s = s.wrapping_mul(1664525).wrapping_add(1013904223); s >> 8 }).collect();
+        let tiles = few_changed_tiles(&noise, &vec![0; w * h], w, h, 6).unwrap();
+        assert_eq!(tiles.len(), 6);
+        assert!(few_changed_tiles(&noise, &vec![0; w * h], w, h, 5).is_none());
+        let mut out = Vec::new();
+        let mut e = Encoder::new();
+        for &(x, y, tw, th) in &tiles[..5] {
+            e.rect(&mut out, &noise, w, x, y, tw, th, &pf, true).unwrap();
+        }
+        assert!(out.len() <= 65536, "{}", out.len());
+        let mut sizer = Sizer::default();
+        assert!(sizer.fits(&noise, w, &tiles[..5], &pf, true, 65536).unwrap() && sizer.enc.is_none());
+        assert!(!sizer.fits(&noise, w, &tiles, &pf, true, 65536).unwrap());
+        assert!(sizer.fits(&vec![7; w * h], w, &tiles, &pf, true, 65536).unwrap());
+    }
+
+    /// What measuring costs, for the most tiles that go out losslessly (1080p: 10, 4K: 42).
+    #[test]
+    #[ignore]
+    fn sizer_cost() {
+        let pf = PixelFormat::parse(&PIXEL_FORMAT);
+        let (w, h) = (frames::W, frames::H);
+        for (name, f) in [("text", frames::text()), ("noise", frames::noise())] {
+            for n in [10, 42] {
+                let tiles: Vec<_> = (0..n).map(|i| (i % 10 * TILE, i / 10 * TILE, TILE, TILE)).collect();
+                let mut sizer = Sizer::default();
+                let mut ms: Vec<f64> = (0..60).map(|_| {
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(sizer.fits(&f[..w * h], w, &tiles, &pf, true, 65536).unwrap());
+                    t.elapsed().as_secs_f64() * 1e3
+                }).collect();
+                ms.sort_by(f64::total_cmp);
+                println!("{name}, {n} tiles: median {:.2} ms, best {:.2} ms", ms[30], ms[0]);
+            }
+        }
     }
 
     /// Tiles with 1..17 colours, partial tiles, several rectangles over one stream, in every
