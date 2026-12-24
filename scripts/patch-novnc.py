@@ -212,6 +212,13 @@ s=s.replace(needle,'''            try {
                 this._failPending(result);
             }''',1)
 assert s.count('pending.failed = true;')==1 and s.count('this._failPending(')==2 and s.count('Log.Error("Failed to decode frame: ')==1
+# WebKit can hand a frame back with its timestamp a microsecond off (it keeps seconds, not whole
+# microseconds). noVNC took that for another frame and threw, and the display waited on the frame
+# for good: the picture stood still until a reconnect. Frames come out in order, so a few
+# microseconds are no mismatch.
+needle='''        if (pending.timestamp != frame.timestamp) {'''
+assert s.count(needle)==1
+s=s.replace(needle,'''        if (Math.abs(pending.timestamp - frame.timestamp) > 10) {''',1)
 # A frame skipped for want of a key frame: say so (needKey), or nobody asks the server for one. It
 # sends key frames only when asked, and the skipped frames are acknowledged like any others, so a
 # moving picture stood still for good. itdaDecoders counts the decoders made, to tell a decoder

@@ -122,7 +122,7 @@ run: try {
       step() {
         if (this.state === 'closed') return; if (window.hold) { setTimeout(() => this.step(), 20); return; } const j = this.queue.shift(); if (!j) return; this.decodeQueueSize--;
         if (j.fail) { this.state = 'closed'; this.queue = []; this.decodeQueueSize = 0; this.init.error(new DOMException(j.fail === 'EncodingError' ? 'Decoder failure' : 'Operation failed', j.fail)); return; }
-        this.init.output(picture(j.colour, j.timestamp));
+        this.init.output(picture(j.colour, j.timestamp - (window.skew || 0)));
       }
       flush() { return new Promise(ok => { const t = () => (this.queue.length ? setTimeout(t, 5) : ok()); t(); }); }
       close() { this.state = 'closed'; this.queue = []; }
@@ -144,6 +144,10 @@ run: try {
 
   // A normal start: key frame, then a P frame.
   await send(idr(0), 1, 'key frame (colour 0)'); check(await shows(0), 'key frame drawn');
+  // WebKit's frames can come out a microsecond off: still that frame.
+  await page.evaluate(() => { window.skew = 1; });
+  await send(p(7), 0, 'P frame a microsecond off (colour 7)'); check(await shows(7), 'a frame whose time comes back a microsecond off is drawn');
+  await page.evaluate(() => { window.skew = 0; });
   await send(p(1), 0, 'P frame (colour 1)'); check(await shows(1), 'P frame drawn');
   // One update with two frames: the first fails asynchronously, so the second never comes out either.
   const errs0 = errors.length;
