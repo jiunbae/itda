@@ -642,6 +642,9 @@ const CLOSE_TEXT = {
   4022: () => [T('viewer.err.4022.title'), T('viewer.err.4022.text')],
   4024: () => [T('viewer.err.4024.title'), T('viewer.err.4024.text')],
   4025: () => [T('error.rfbRefused.title'), T('error.rfbRefused.lead')],
+  4040: () => [T('viewer.rdp.overTitle'), T('srv.rdpSignedOut')],
+  4041: () => [T('viewer.rdp.overTitle'), T('srv.rdpTakenOver')],
+  4042: () => [T('viewer.rdp.overTitle'), T('srv.rdpEndedByPc')],
 };
 // Failures that the same saved login can't fix: offer to correct it instead of only retrying
 // (the editor never shows a saved password; it only replaces it).
@@ -695,6 +698,8 @@ $('#status').addEventListener('click', (e) => {
 // joining its network again looks like this for a while.
 const COMING_BACK = new Set([4012, 4013, 4014, 4022, 4024]);
 const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing', 4024: 'reset', 4025: 'rfb_refused', 4026: 'ssh_unknown_key' };
+// Remote Desktop sessions ended on purpose: reconnecting on its own would sign in again.
+const SESSION_OVER = new Set([4040, 4041, 4042]);
 const RETRIES = 10;
 
 // High-performance video this browser can't decode (some Mac's encoder output it rejects) left
@@ -1016,7 +1021,7 @@ function appDropped(h, info, gen) {
   const msg = (info && srvText(info.reason)) || T('viewer.app.lost');
   if (!S.ever) return post({ ev: 'error', kind: code === 4020 && info.reason?.startsWith('srv.sshAuth')
     ? (info.reason === 'srv.sshAuthPassword' ? 'ssh_auth_password' : 'ssh_auth_hint') : KIND_OF[code] || 'other', msg });
-  if (opt('reconnect', true) && S.tries < RETRIES && !KIND_OF[code]?.includes('auth')) {
+  if (opt('reconnect', true) && !SESSION_OVER.has(code) && S.tries < RETRIES && !KIND_OF[code]?.includes('auth')) {
     S.tries += 1;
     post({ ev: 'reconnecting', n: S.tries });
     const tries = S.tries;

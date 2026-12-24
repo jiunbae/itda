@@ -1597,9 +1597,19 @@ fn device_closed(why: Option<Unavailable>) -> (u16, &'static str) {
     }
 }
 
+/// How to close it when a Remote Desktop session was ended on purpose: the viewer says so and
+/// doesn't sign in again on its own.
+fn rdp_ended(why: crate::rdp::Ended) -> (u16, &'static str) {
+    match why {
+        crate::rdp::Ended::SignedOut => (4040, "srv.rdpSignedOut"),
+        crate::rdp::Ended::TakenOver => (4041, "srv.rdpTakenOver"),
+        crate::rdp::Ended::ByPc => (4042, "srv.rdpEndedByPc"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn relay(c: TcpStream, raw: rfb::Raw, tx: ws::Sender, id: &str, tunnel: Option<Arc<Tunnel>>, local: bool, probe: Option<Probe>, began: u64) -> io::Result<()> {
-    let rfb::Raw { reader, mut writer, server_init, .. } = raw;
+    let rfb::Raw { reader, mut writer, server_init, ended, .. } = raw;
     let _local_relay=if local {Some(LocalRelay::track(id,&c,&writer)?)} else {None};
     // The handshake timeout must not cut a quiet (unchanging) screen.
     writer.set_read_timeout(None)?;
@@ -1642,7 +1652,10 @@ fn relay(c: TcpStream, raw: rfb::Raw, tx: ws::Sender, id: &str, tunnel: Option<A
         let viewer_gone = !device_ended || left.load(std::sync::atomic::Ordering::Acquire);
         // (Asked only when the device ended it: a viewer that left needs no reason.)
         let unavailable = probe.filter(|_| !viewer_gone).and_then(|p| p());
-        let (code, why) = device_closed(unavailable);
+        let (code, why) = match ended.as_ref().and_then(|e| e.get()) {
+            Some(e) => rdp_ended(*e),
+            None => device_closed(unavailable),
+        };
         if code == LOCKED_CLOSE {
             crate::log!("web viewer {who}: that Mac's screen became unavailable during high-performance sharing ({why}); the viewer reconnects through Screen Sharing");
         }
