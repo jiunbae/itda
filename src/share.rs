@@ -729,10 +729,14 @@ mod tests {
         let hold = |ms: u64| {
             let (tx, rx) = std::sync::mpsc::channel();
             let t = std::thread::spawn(move || unsafe {
-                assert!(open_clipboard(null_mut(), 100));
+                // (With a window, as a program has: two openers without one don't exclude each other.)
+                let class = crate::ui::wide("STATIC");
+                let h = CreateWindowExW(0, class.as_ptr(), null_mut(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null_mut());
+                assert!(!h.is_null() && open_clipboard(h, 100));
                 tx.send(()).unwrap();
                 std::thread::sleep(Duration::from_millis(ms));
                 CloseClipboard();
+                DestroyWindow(h);
             });
             rx.recv().unwrap();
             t
