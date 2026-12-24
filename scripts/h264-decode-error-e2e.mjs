@@ -3,7 +3,8 @@
 // VideoDecoder fixture that outputs real VideoFrames (one solid colour each) and fails where told. On
 // the same connection, after an asynchronous EncodingError (the decoder closes, its queued frames never
 // come out), the viewer must keep asking for updates, draw nothing for the lost frames, wait for a key
-// frame, and show the next key frame and what follows on a new decoder. No reconnect. That handled
+// frame, ask the server for one (a full request, at most one a second), and show the next key frame and
+// what follows on a new decoder; after a few such failures it lists no H.264 any more. No reconnect. That handled
 // EncodingError is logged once with its cause (console.error) and is no page error; a decoder error
 // of another kind and a replaced decoder's late error are still thrown (page errors), a late output
 // leaves the new decoder alone, a decode() that throws at once does not hold the queue either, and
@@ -57,7 +58,7 @@ const sessions = [];
 server.on('upgrade', (req, socket) => {
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: binary\r\n\r\n');
-  const s = { url: req.url, requests: 0, waiters: [], send: d => socket.write(frame(d)) };
+  const s = { url: req.url, requests: 0, full: 0, encs: [], waiters: [], send: d => socket.write(frame(d)) };
   s.request = (n, ms = 5000) => new Promise(ok => { if (s.requests >= n) return ok(true); const t = setTimeout(() => ok(false), ms); s.waiters.push(() => s.requests >= n && (clearTimeout(t), ok(true), true)); });
   sessions.push(s);
   socket.on('error', () => {});
@@ -75,7 +76,9 @@ server.on('upgrade', (req, socket) => {
       if (t === 251) { if (input.length < 8) return; n = 8 + input[6] * 16; }
       if (!n) { input = Buffer.alloc(0); return; }
       if (input.length < n) return;
-      input = input.subarray(n);
+      const m = input.subarray(0, n); input = input.subarray(n);
+      if (t === 2) s.encs = Array.from({ length: (n - 4) / 4 }, (_, i) => m.readInt32BE(4 + i * 4));
+      if (t === 3 && !m[1] && m.readUInt16BE(6) === W && m.readUInt16BE(8) === H) s.full++;
       if (t === 3) { s.requests++; s.waiters = s.waiters.filter(w => !w()); }
     }
   } };
@@ -119,7 +122,7 @@ run: try {
       step() {
         if (this.state === 'closed') return; if (window.hold) { setTimeout(() => this.step(), 20); return; } const j = this.queue.shift(); if (!j) return; this.decodeQueueSize--;
         if (j.fail) { this.state = 'closed'; this.queue = []; this.decodeQueueSize = 0; this.init.error(new DOMException(j.fail === 'EncodingError' ? 'Decoder failure' : 'Operation failed', j.fail)); return; }
-        this.init.output(picture(j.colour, j.timestamp));
+        this.init.output(picture(j.colour, j.timestamp - (window.skew || 0)));
       }
       flush() { return new Promise(ok => { const t = () => (this.queue.length ? setTimeout(t, 5) : ok()); t(); }); }
       close() { this.state = 'closed'; this.queue = []; }
@@ -141,6 +144,10 @@ run: try {
 
   // A normal start: key frame, then a P frame.
   await send(idr(0), 1, 'key frame (colour 0)'); check(await shows(0), 'key frame drawn');
+  // WebKit's frames can come out a microsecond off: still that frame.
+  await page.evaluate(() => { window.skew = 1; });
+  await send(p(7), 0, 'P frame a microsecond off (colour 7)'); check(await shows(7), 'a frame whose time comes back a microsecond off is drawn');
+  await page.evaluate(() => { window.skew = 0; });
   await send(p(1), 0, 'P frame (colour 1)'); check(await shows(1), 'P frame drawn');
   // One update with two frames: the first fails asynchronously, so the second never comes out either.
   const errs0 = errors.length;
@@ -164,9 +171,15 @@ run: try {
   check(near(await colour(), 1), 'nothing drawn for the two lost frames (still colour 1)');
   // Until a key frame: skipped with the usual warning.
   const w0 = (await page.evaluate(() => warns.length));
+  const full0 = s.full;
   await send(p(3), 0, 'P frame after the error (colour 3)');
   check(!!await wait(k => warns.slice(k).some(w => w.includes('Missing key frame')), w0), 'a P frame waits for a key frame');
   check(near(await colour(), 1), 'the P frame is not drawn');
+  // Asked for once: servers send a key frame only on request, and frames keep coming meanwhile.
+  const until = async (fn, ms = 3000) => { const t = Date.now(); while (!fn() && Date.now() - t < ms) await new Promise(r => setTimeout(r, 20)); return fn(); };
+  check(await until(() => s.full > full0), 'the viewer asks the server for a key frame (a full request)');
+  await send(p(3), 0, 'another P frame before the key frame'); await new Promise(r => setTimeout(r, 200));
+  check(s.full === full0 + 1, `and doesn't ask again at once (${s.full - full0} full requests)`);
   // The next key frame on the same connection: a new decoder, drawn; then its P frames.
   await send(idr(4), 0, 'key frame on the same connection (colour 4)'); check(await shows(4), 'drawing resumes with the key frame');
   await send(p(5), 0, 'P frame (colour 5)'); check(await shows(5), 'and the frames after it');
@@ -219,6 +232,20 @@ run: try {
     const l4 = (await page.evaluate(k => cerrs.slice(k), logs4)).filter(e => e.includes('Failed to decode frame:'));
     check(l4.length === 1 && l4[0].includes('(EncodingError; 1 frame(s) dropped'), `reset update: its cause is logged once (${l4.join(' | ')})`);
     await send(p(6), 0, 'P frame on the new context (colour 6)'); check(await shows(6), 'reset update: the new context goes on');
+  }
+  // A decoder that fails again and again: after a few key frames the viewer goes on without H.264.
+  {
+    check(s.encs.includes(50), 'H.264 is still listed after the failures so far');
+    let rounds = 0;
+    for (; rounds < 5 && s.encs.includes(50); rounds++) {
+      await new Promise(r => setTimeout(r, 1050));
+      const f = s.full, closed = await page.evaluate(() => decoders.filter(d => d.state === 'closed').length);
+      await send(idr(1), 0, `round ${rounds + 1}: key frame`); await send(pFail(), 0, `round ${rounds + 1}: a failing frame`);
+      check(!!await wait(k => decoders.filter(d => d.state === 'closed').length > k, closed), `round ${rounds + 1}: the decoder closed`);
+      await send(p(2), 0, `round ${rounds + 1}: a frame without its key frame`);
+      check(await until(() => s.full > f), `round ${rounds + 1}: a full request`);
+    }
+    check(!s.encs.includes(50) && s.encs.includes(16) && rounds >= 2, `H.264 leaves the list, ZRLE stays (after ${rounds} more failures)`);
   }
   // An unrelated script error still reaches the page.
   const errs3 = errors.length;
