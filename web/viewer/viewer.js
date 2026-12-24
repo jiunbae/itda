@@ -1560,7 +1560,7 @@ function renderTools() {
   const sh = $('#sheet');
   t.innerHTML = [
     ...(APP ? [] : [['back', 'back', T('viewer.status.list')], 'sep', ['keyboard', 'keyboard', T('viewer.tool.keyboard')]]),
-    ['keys', 'command', T(isWin(S.host) ? 'viewer.tip.keys.win' : 'viewer.tip.keys.mac')],
+    ['keys', 'command', byDev('viewer.tip.keys.mac', 'viewer.tip.keys.win', 'viewer.tip.keys.device')],
     ...(macHost(S.host) ? [['mac-actions', 'mission', T('viewer.tip.macActions')]] : []),
     ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'monitor', T('viewer.tip.appleScreenSharing')]] : []),
     ...(APP && S.hpMode && macHost(S.host) ? [['hp-info', 'monitor', hpInfoMode()]] : []),
@@ -1710,7 +1710,21 @@ const WIN_COMBOS = [
   ['Tab', '', [XK.tab]],
   ['⌫', 'viewer.keys.backspace', [XK.back]],
 ];
-const combos = () => (isWin(S.host) ? WIN_COMBOS : COMBOS);
+// What Linux desktops have in common.
+const LINUX_COMBOS = [
+  ['Alt Tab', 'viewer.keys.switchApps', [XK.alt, XK.tab]],
+  ['Ctrl C', 'viewer.keys.copy', [XK.ctrl, 0x63]],
+  ['Ctrl V', 'viewer.keys.paste', [XK.ctrl, 0x76]],
+  ['Ctrl Z', 'viewer.keys.undo', [XK.ctrl, 0x7a]],
+  ['Alt F4', 'viewer.keys.closeWindow', [XK.alt, XK.f4]],
+  ['Super', '', [XK.win]],
+  ['Ctrl Alt Del', '', [XK.ctrl, XK.alt, XK.del]],
+  ['Esc', '', [XK.esc]],
+  ['Tab', '', [XK.tab]],
+  ['⌫', 'viewer.keys.backspace', [XK.back]],
+];
+const isLinux = (h) => !!h && kindOf(h) === 'linux' && !isWin(h);
+const combos = () => (isWin(S.host) ? WIN_COMBOS : isLinux(S.host) ? LINUX_COMBOS : COMBOS);
 
 function sendCombo(keys) {
   const r = S.rfb;
@@ -1731,8 +1745,8 @@ function toggleSheet(kind) {
   if (kind === 'hp-info') { renderHpInfo(sh); }
   else if (kind === 'mac-actions') { sh.innerHTML = macMenu(); } else if (kind === 'monitors') { sh.innerHTML = monitors.menu(); monitors.bindMenu(sh); } else if (kind === 'keys') {
     const mod = (k, label) => `<button data-mod="${k}" class="${S.mods.has(k) ? 'on' : ''}">${label}</button>`;
-    const mods = isWin(S.host)
-      ? mod('ctrl', 'Ctrl') + mod('alt', 'Alt') + mod('shift', '⇧') + mod('win', '⊞')
+    const mods = isWin(S.host) || isLinux(S.host)
+      ? mod('ctrl', 'Ctrl') + mod('alt', 'Alt') + mod('shift', '⇧') + mod('win', isWin(S.host) ? '⊞' : 'Super')
       : mod('cmd', '⌘') + mod('opt', '⌥') + mod('ctrl', '⌃') + mod('shift', '⇧');
     sh.innerHTML = `<h3>${T('viewer.keys.hold')}</h3><div class="mods">${mods}</div>
       <h3>${T('viewer.keys.send')}</h3><div class="keys">${combos().map((c, i) => `<button data-combo="${i}">${esc(c[0])}${c[1] ? `<small>${esc(T(c[1]))}</small>` : ''}</button>`).join('')}</div>`;
@@ -1775,7 +1789,7 @@ $('#sheet').addEventListener('click', async (e) => {
   }
   if (a.dataset.a === 'send') {
     const t = $('#clipOut').value;
-    if (S.rfb && t && !S.viewOnly && opt('clipboard', true)) { S.rfb.clipboardPasteFrom(t); toast(T(isWin(S.host) ? 'viewer.toast.clipSent.pc' : 'viewer.toast.clipSent.mac')); }
+    if (S.rfb && t && !S.viewOnly && opt('clipboard', true)) { S.rfb.clipboardPasteFrom(t); toast(byDev('viewer.toast.clipSent.mac', 'viewer.toast.clipSent.pc', 'viewer.toast.clipSent.device')); }
   } else if (a.dataset.a === 'copy' && !S.viewOnly && opt('clipboard', true)) {
     const box = $('#clipIn');
     try { await navigator.clipboard.writeText(box.value); toast(T('viewer.toast.copied')); }
