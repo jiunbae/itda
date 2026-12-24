@@ -336,6 +336,29 @@ fn rd_by<const N: usize>(c: &mut TcpStream, deadline: Instant) -> io::Result<[u8
     Ok(b)
 }
 
+/// How long the person at this PC has to answer "allow this connection?".
+pub(crate) const ASK_TIME: Duration = Duration::from_secs(60);
+
+/// Whether the other side closed `c` (looked at without waiting or taking anything from it).
+fn hung_up(c: &TcpStream) -> bool {
+    if c.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let looked = c.peek(&mut [0u8]);
+    let back = c.set_nonblocking(false);
+    match looked {
+        Ok(n) => n == 0 || back.is_err(),
+        Err(e) => !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) || back.is_err(),
+    }
+}
+
+/// Asks the person at this PC. The question goes away, as a no, when its time is up or the
+/// viewer left: an answer would come too late, and one more would open with each retry.
+fn ask_user(c: &TcpStream, peer: &SocketAddr) -> io::Result<bool> {
+    let (c, until) = (c.try_clone()?, Instant::now() + ASK_TIME);
+    Ok(platform::ask_user(peer, move || Instant::now() >= until || hung_up(&c)))
+}
+
 fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicBool, place: Option<Place>) -> io::Result<()> {
     c.set_nodelay(true)?;
     crate::keepalive::watch(&c, crate::keepalive::VIEWER);
@@ -369,8 +392,8 @@ fn serve_viewer(mut c: TcpStream, peer: SocketAddr, cfg: &Config, stop: &AtomicB
     if trusted && cfg.ask {
         crate::log!("share {peer}: nearby device, no prompt");
     }
-    if cfg.ask && !trusted && !platform::ask_user(&peer) {
-        crate::log!("share {peer}: refused by the user");
+    if cfg.ask && !trusted && !ask_user(&c, &peer)? {
+        crate::log!("share {peer}: refused, or not answered in time");
         return deny(&mut c, "The person at this PC declined");
     }
     // A platform that can't show the screen yet (macOS: Screen Recording not granted) says so
@@ -1239,6 +1262,55 @@ mod tests {
         assert_eq!(ask(CLIP_PROVIDE | CLIP_TEXT), None);
         assert_eq!(ask(CLIP_PEEK), Some(clip_msg(CLIP_NOTIFY, &[])), "says it has none");
         assert_eq!(on_clip(&(CLIP_NOTIFY | CLIP_TEXT).to_be_bytes(), false), Some(clip_msg(CLIP_REQUEST | CLIP_TEXT, &[])));
+    }
+
+    /// The question about a viewer goes away once it left, not while it waits (or has sent
+    /// something already); looking takes nothing from it.
+    #[test]
+    fn a_viewer_that_left_is_noticed() {
+        use super::*;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut viewer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut c, _) = listener.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(!hung_up(&c), "waiting");
+        viewer.write_all(&[7]).unwrap();
+        assert_eq!(c.peek(&mut [0u8]).unwrap(), 1);
+        assert!(!hung_up(&c), "it spoke early");
+        assert_eq!(rd::<1>(&mut c).unwrap(), [7]);
+        drop(viewer);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !hung_up(&c) {
+            assert!(Instant::now() < end, "it left unnoticed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A viewer waits for the person at the PC longer than for a server that says nothing.
+    #[test]
+    fn a_slow_yes_at_the_pc_still_connects() {
+        use super::*;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let host = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            c.write_all(b"RFB 003.008\n").unwrap();
+            let _: [u8; 12] = rd(&mut c).unwrap();
+            c.write_all(&[1, 2]).unwrap();
+            let _: [u8; 1] = rd(&mut c).unwrap();
+            c.write_all(&[0; 16]).unwrap();
+            let _: [u8; 16] = rd(&mut c).unwrap();
+            std::thread::sleep(Duration::from_secs(21)); // the person comes back and says yes
+            let mut m = 0u32.to_be_bytes().to_vec();
+            m.extend_from_slice(&[0, 8, 0, 8]);
+            m.extend_from_slice(&PIXEL_FORMAT);
+            m.extend_from_slice(&2u32.to_be_bytes());
+            m.extend_from_slice(b"PC");
+            let _ = c.write_all(&m);
+        });
+        let raw = crate::rfb::open(&addr, &crate::rfb::Creds { user: String::new(), pass: "fixture".into() });
+        assert_eq!(raw.map(|r| r.name).map_err(|e| e.to_string()), Ok("PC".into()));
+        host.join().unwrap();
     }
 
     /// A client that sends its login a byte at a time is dropped at the login's deadline.

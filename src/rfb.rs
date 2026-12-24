@@ -239,6 +239,12 @@ fn refused_by_service(reason: String) -> io::Error {
     kinded(io::ErrorKind::Other, class, tr!("rfb.refused", reason = reason))
 }
 
+/// How long a server may say nothing while signing in.
+const QUIET: Duration = Duration::from_secs(20);
+/// How long the answer to a password may take: the person at a shared PC may be asked first,
+/// and has `server::ASK_TIME` to answer.
+const ANSWER: Duration = Duration::from_secs(crate::server::ASK_TIME.as_secs() + 15);
+
 fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     progress("resolve");
     let mut addrs: Vec<_> = addr.to_socket_addrs()?.collect();
@@ -268,7 +274,7 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     s.set_nodelay(true)?;
     crate::keepalive::watch(&s, crate::keepalive::DEVICE);
     // A server that accepts but never speaks shouldn't hang the connect forever.
-    s.set_read_timeout(Some(Duration::from_secs(20)))?;
+    s.set_read_timeout(Some(QUIET))?;
     let mut w = s.try_clone()?;
     let mut r = BufReader::with_capacity(1 << 20, Rx(s));
 
@@ -326,7 +332,11 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
         t => return err(tr!("rfb.authType", kind = t)),
     }
     if sec != 1 || minor == 8 {
+        if sec == 2 {
+            w.set_read_timeout(Some(ANSWER))?;
+        }
         let status = rd_u32(&mut r)?;
+        w.set_read_timeout(Some(QUIET))?;
         if status != 0 {
             let why = if minor == 8 { rd_reason(&mut r).unwrap_or_default() } else { String::new() };
             return Err(security_refusal(status, &why));
