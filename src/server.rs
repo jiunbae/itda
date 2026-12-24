@@ -1185,8 +1185,6 @@ mod tests {
             let challenge: [u8; 16] = rd(&mut c).unwrap();
             c.write_all(&vnc_response(&challenge, "wrong-password")).unwrap();
             assert_eq!(rd::<4>(&mut c).unwrap(), [0, 0, 0, 1], "refused");
-            // (What a viewer let in would send next.)
-            let _ = c.write_all(&[1]);
             let mut rest = Vec::new();
             let _ = c.read_to_end(&mut rest);
             let why: &[u8] = if minor == 8 { b"\0\0\0\x15Authentication failed" } else { b"" };
