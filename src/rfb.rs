@@ -3,7 +3,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// 32bpp, depth 24, little-endian, R<<16 G<<8 B — identical to a Windows BGRX DIB,
@@ -363,7 +363,7 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     server_init.extend_from_slice(&pf);
     server_init.extend_from_slice(&(n as u32).to_be_bytes());
     server_init.extend_from_slice(&name_bytes);
-    Ok(Raw { reader: r, writer: w, width, height, name, server_init })
+    Ok(Raw { reader: r, writer: w, width, height, name, server_init, ended: None })
 }
 
 /// The most a server's desktop name may take (it declares up to 4 GB, allocated before reading).
@@ -390,6 +390,8 @@ pub struct Raw {
     pub name: String,
     /// The ServerInit message as received (to replay to a proxied client).
     pub server_init: Vec<u8>,
+    /// Why the device ended the session, if it says (RDP).
+    pub ended: Option<Arc<OnceLock<crate::rdp::Ended>>>,
 }
 
 /// Authenticate and stop after ServerInit (the web gateway relays from there).

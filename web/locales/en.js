@@ -919,6 +919,7 @@ I18N.add('en', {
   'viewer.rdp.verifyText': 'Compare this SHA-256 fingerprint of the server public key with the value from the PC administrator. Saved sign-in details are sent only after you confirm.',
   'viewer.rdp.confirmButton': 'Fingerprint matches. Connect',
   'viewer.rdp.confirmInApp': 'Ask the Itda owner to verify this PC before you connect.',
+  'viewer.rdp.overTitle': 'The Remote Desktop session ended',
   'viewer.rdp.changedTitle': 'The PC’s key has changed',
   'viewer.rdp.changedText': 'Verify the change with the PC administrator. To accept a replacement, clear the saved key from the device menu in the Itda app.',
   'viewer.status.reconnect': 'Reconnect',
@@ -2292,5 +2293,8 @@ I18N.add('en', {
   'srv.hpPasswordChanged': 'The remote Mac’s high-performance sharing password changed',
   'srv.hpLocked': 'That Mac’s screen is locked — reconnecting with standard Screen Sharing',
   'srv.hpOtherUser': 'Another user started using that Mac’s screen — reconnecting with standard Screen Sharing',
+  'srv.rdpSignedOut': 'You signed out or disconnected on the PC.',
+  'srv.rdpTakenOver': 'Another device connected to this PC with the same account.',
+  'srv.rdpEndedByPc': 'An administrator or a time limit on the PC ended it.',
   'srv.deviceClosed': 'Lost the connection to the remote device',
 });

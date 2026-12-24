@@ -676,10 +676,25 @@ impl Input {
 
 const CF_UNICODETEXT: u32 = 13;
 
-pub(crate) fn clipboard_get() -> Option<String> {
+/// Opens the clipboard, which only one program can have open at a time: a clipboard manager or
+/// Office often looks at a copy just as we do, so a refusal is tried again, 10 ms apart.
+pub(crate) unsafe fn open_clipboard(h: HWND, tries: u32) -> bool {
+    for i in 0..tries {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if OpenClipboard(h) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn clipboard_get() -> Result<Option<String>, crate::server::ClipBusy> {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return None;
+        // (Few tries: the pump that asks also sends the picture, and it asks again.)
+        if !open_clipboard(null_mut(), 3) {
+            return Err(crate::server::ClipBusy);
         }
         let mut out = None;
         let mem = GetClipboardData(CF_UNICODETEXT);
@@ -695,7 +710,7 @@ pub(crate) fn clipboard_get() -> Option<String> {
             }
         }
         CloseClipboard();
-        out.filter(|s| !s.is_empty())
+        Ok(out.filter(|s| !s.is_empty()))
     }
 }
 
@@ -703,7 +718,8 @@ pub(crate) fn clipboard_set(text: &str) {
     let t = text.replace("\r\n", "\n").replace('\n', "\r\n");
     let w: Vec<u16> = t.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
+        if !open_clipboard(null_mut(), 20) {
+            crate::log!("clipboard: another program has it open; the viewer's text wasn't put there");
             return;
         }
         EmptyClipboard();
@@ -740,6 +756,36 @@ mod tests {
         });
         let (yes, took) = rx.recv_timeout(Duration::from_secs(20)).expect("the question stayed on the screen");
         assert!(!yes && took > Duration::from_millis(500), "it was never shown: {took:?}");
+    }
+
+    /// While another program has the clipboard open it can't be read (and says so); one that
+    /// lets go soon is waited for. (Nothing is written: other tests watch for changes.)
+    #[test]
+    fn a_clipboard_open_elsewhere_is_waited_for() {
+        let hold = |ms: u64| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = std::thread::spawn(move || unsafe {
+                // (With a window, as a program has: two openers without one don't exclude each other.)
+                let class = crate::ui::wide("STATIC");
+                let h = CreateWindowExW(0, class.as_ptr(), null_mut(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null_mut());
+                assert!(!h.is_null() && open_clipboard(h, 100));
+                tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(ms));
+                CloseClipboard();
+                DestroyWindow(h);
+            });
+            rx.recv().unwrap();
+            t
+        };
+        let t = hold(500);
+        assert_eq!(clipboard_get(), Err(crate::server::ClipBusy));
+        t.join().unwrap();
+        let t = hold(50);
+        unsafe {
+            assert!(open_clipboard(null_mut(), 100));
+            CloseClipboard();
+        }
+        t.join().unwrap();
     }
 
     /// Keys a viewer sends by their X11 number press the Windows key they stand for, never the

@@ -242,13 +242,31 @@ enum Msg {
 // ---------------------------------------------------------------- extended clipboard
 // (Messages and text: rfb.rs, shared with the RDP bridge.)
 
+/// Another program has this machine's clipboard open (Windows lets one at a time): what's in
+/// it can't be read now, which isn't the same as having no text.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))] // (no such lock on macOS)
+pub(crate) struct ClipBusy;
+
+/// The text to offer the viewer when the clipboard changed since `seen`. A change that can't
+/// be read yet stays unseen, so the next look tries again.
+fn clip_changed(seen: &mut u64, seq: u64, get: impl FnOnce() -> Result<Option<String>, ClipBusy>) -> Option<String> {
+    if seq == *seen {
+        return None;
+    }
+    let text = get().ok()?;
+    *seen = seq;
+    text
+}
+
 /// The viewer's extended clipboard message: the reply to send, if any.
 fn on_clip(p: &[u8], view_only: bool) -> Option<Vec<u8>> {
     let flags = u32::from_be_bytes(p.get(..4)?.try_into().ok()?);
     if flags & CLIP_CAPS != 0 {
         None // its capabilities: nothing to answer
     } else if flags & CLIP_REQUEST != 0 && flags & CLIP_TEXT != 0 {
-        (!view_only).then(|| clip_provide(&platform::clipboard_get().unwrap_or_default()))
+        // (No answer when it can't be read: an empty one would say it has no text.)
+        if view_only { None } else { platform::clipboard_get().ok().map(|t| clip_provide(&t.unwrap_or_default())) }
     } else if flags & CLIP_PEEK != 0 {
         Some(clip_msg(CLIP_NOTIFY | if view_only { 0 } else { CLIP_TEXT }, &[]))
     } else if flags & CLIP_NOTIFY != 0 {
@@ -895,12 +913,10 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         // Local clipboard changed → offer it to the viewer (not one that may only watch).
         if !view_only && clip_check.elapsed() > Duration::from_millis(500) {
             clip_check = Instant::now();
-            let seq = platform::clipboard_seq();
-            if seq != clip_seq {
-                clip_seq = seq;
-                if let Some(t) = platform::clipboard_get().filter(|_| ext_clip) {
+            if let Some(t) = clip_changed(&mut clip_seq, platform::clipboard_seq(), platform::clipboard_get) {
+                if ext_clip {
                     out.send(clip_provide(&t))?;
-                } else if let Some(t) = platform::clipboard_get() {
+                } else {
                     let b = t.replace("\r\n", "\n").into_bytes();
                     let mut m = vec![3, 0, 0, 0];
                     m.extend_from_slice(&(b.len() as u32).to_be_bytes());
@@ -1311,6 +1327,20 @@ mod tests {
         let raw = crate::rfb::open(&addr, &crate::rfb::Creds { user: String::new(), pass: "fixture".into() });
         assert_eq!(raw.map(|r| r.name).map_err(|e| e.to_string()), Ok("PC".into()));
         host.join().unwrap();
+    }
+
+    /// A copy made while another program had the clipboard open is offered at the next look;
+    /// one without text (a picture) is looked at once.
+    #[test]
+    fn a_copy_that_could_not_be_read_is_offered_later() {
+        use super::*;
+        let mut seen = 1;
+        assert_eq!(clip_changed(&mut seen, 1, || panic!("nothing changed")), None);
+        assert_eq!(clip_changed(&mut seen, 2, || Err(ClipBusy)), None);
+        assert_eq!(clip_changed(&mut seen, 2, || Ok(Some("copied".into()))).as_deref(), Some("copied"));
+        assert_eq!(clip_changed(&mut seen, 2, || panic!("already offered")), None);
+        assert_eq!(clip_changed(&mut seen, 3, || Ok(None)), None);
+        assert_eq!(clip_changed(&mut seen, 3, || panic!("it has no text")), None);
     }
 
     /// A client that sends its login a byte at a time is dropped at the login's deadline.
