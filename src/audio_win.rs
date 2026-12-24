@@ -111,12 +111,16 @@ unsafe fn session(stop: &AtomicBool, sink: &mut Sink) -> windows::core::Result<(
             while capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
-                let sound = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 && !data.is_null() && frames > 0;
-                if sound {
+                let sound = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 && !data.is_null();
+                if !sound {
+                    // (Its data isn't to be read. How long it lasts matters: a short pause is sent.)
+                    buf.clear();
+                    buf.resize(frames as usize * channels, 0.0);
+                } else {
                     to_f32(kind, std::slice::from_raw_parts(data, frames as usize * align), align, channels, &mut buf);
                 }
                 capture.ReleaseBuffer(frames)?;
-                if sound {
+                if frames > 0 {
                     sink(&buf, rate, channels);
                 }
             }
