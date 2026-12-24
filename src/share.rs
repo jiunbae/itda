@@ -122,6 +122,11 @@ pub(crate) struct Capture {
     /// duplication only refreshes what changed on the screen.
     under: Option<([i32; 4], Vec<u32>)>,
     gdi_logged: bool,
+    /// Why Windows keeps the screen from us (blocked.rs), when to look again, and whether the
+    /// picture says so yet.
+    blocked: Option<crate::blocked::Why>,
+    blocked_check: Instant,
+    notice: bool,
     /// A picture set by a test, instead of the screen.
     #[cfg(test)]
     fixed: Option<Vec<u32>>,
@@ -134,7 +139,7 @@ unsafe impl Send for Capture {}
 #[cfg(test)]
 pub(crate) fn fixed_capture(w: usize, h: usize, pixels: Vec<u32>) -> Capture {
     assert_eq!(pixels.len(), w * h);
-    Capture { x: 0, y: 0, w, h, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false, fixed: Some(pixels) }
+    Capture { x: 0, y: 0, w, h, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false, blocked: None, blocked_check: Instant::now(), notice: false, fixed: Some(pixels) }
 }
 
 /// (Windows has no frame-arrival signal: its pump captures on a timer.)
@@ -209,7 +214,7 @@ pub(crate) fn cursor_shape(shape: usize) -> Option<crate::enc::Cursor> {
 
 impl Capture {
     fn new() -> Capture {
-        let mut c = Capture { x: 0, y: 0, w: 0, h: 0, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false, #[cfg(test)] fixed: None };
+        let mut c = Capture { x: 0, y: 0, w: 0, h: 0, mdc: null_mut(), bmp: null_mut(), bits: null_mut(), dup: None, dup_retry: Instant::now(), under: None, gdi_logged: false, blocked: None, blocked_check: Instant::now(), notice: false, #[cfg(test)] fixed: None };
         c.fit();
         c
     }
@@ -254,6 +259,7 @@ impl Capture {
         self.dup = None;
         self.dup_retry = Instant::now();
         self.under = None;
+        self.notice = false;
     }
 
     /// The pointer in framebuffer coordinates (server.rs: viewers that draw it get its shape).
@@ -281,6 +287,27 @@ impl Capture {
         unsafe {
             let (w, h) = (self.w, self.h);
             let px = std::slice::from_raw_parts_mut(self.bits, w * h);
+            if Instant::now() >= self.blocked_check {
+                self.blocked_check = Instant::now() + Duration::from_millis(250);
+                let blocked = crate::blocked::now();
+                if blocked != self.blocked {
+                    crate::log!("capture: the screen {}", blocked.map_or("can be shown again".into(), |b| format!("can't be shown ({b:?})")));
+                    // Either way the next picture is a whole new one.
+                    (self.blocked, self.notice) = (blocked, false);
+                    (self.dup, self.dup_retry, self.under) = (None, Instant::now(), None);
+                }
+            }
+            if let Some(why) = self.blocked {
+                if !self.notice {
+                    let screens: Vec<[i32; 4]> = monitors().iter().map(|&(_, l, t, r, b)| [l - self.x, t - self.y, r - self.x, b - self.y]).collect();
+                    crate::blocked::draw(self.mdc, w as i32, h as i32, &screens, why);
+                    for p in px.iter_mut() {
+                        *p &= 0x00ff_ffff;
+                    }
+                    self.notice = true;
+                }
+                return (w, h, px);
+            }
             if let Some(([x, y, cw, ch], saved)) = self.under.take() {
                 for r in 0..ch as usize {
                     let o = (y as usize + r) * w + x as usize;

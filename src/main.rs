@@ -62,6 +62,8 @@ mod yuv;
 
 // Windows app: home window, native session windows, "Share this PC".
 #[cfg(windows)]
+mod blocked;
+#[cfg(windows)]
 mod clip;
 #[cfg(windows)]
 mod dxgi;
