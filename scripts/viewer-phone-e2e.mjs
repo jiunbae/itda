@@ -514,6 +514,27 @@ try {
     await app.close();
   }
 
+  // Each system gets its own keys and words: a Linux device isn't a Mac.
+  const others = st.hosts;
+  st.hosts = ["mac", "windows", "linux"].map((os) => ({ id: `keys-${os}`, label: os, host: `${os}.local`, user: "kim", os, kind: "vnc", has_pw: true, account: "" }));
+  for (const [id, copy, mods, sent] of [["keys-mac", "⌘ C", "⌘⌥⌃⇧", /⌘V/], ["keys-windows", "Ctrl C", "CtrlAlt⇧⊞", /PC에서 Ctrl\+V/], ["keys-linux", "Ctrl C", "CtrlAlt⇧Super", /기기에서 Ctrl\+V/]]) {
+    const dev = await ctx.newPage();
+    await dev.addInitScript(() => { window.closeDelay = 60000; });
+    await dev.goto(base);
+    await dev.locator(`.host[data-id=${id}] .open`).tap();
+    await dev.locator("#tools [data-t=keys]").tap({ timeout: 5000 }).catch(async () => assert(false, `${id} didn't open: ${await dev.locator("body").innerText()}`));
+    const keys = await dev.locator("#sheet").innerText();
+    assert(keys.includes(copy) && (copy.startsWith("⌘") || !/⌘|⌥|Spotlight/.test(keys)), `${id}'s shortcuts: ${keys}`);
+    const held = (await dev.locator("#sheet [data-mod]").allInnerTexts()).join("");
+    assert(held === mods, `${id}'s keys to hold: ${held}`);
+    await dev.locator("#tools [data-t=clip]").tap();
+    await dev.fill("#clipOut", "abc");
+    await dev.locator("#sheet [data-a=send]").tap();
+    await dev.waitForFunction((r) => new RegExp(r).test(document.body.innerText), sent.source, { timeout: 3000 }).catch(() => assert(false, `${id}: where to paste isn't said`));
+    await dev.close();
+  }
+  st.hosts = others;
+
   st.restricted = true;
   st.hosts = [st.hosts[0]];
   await page.waitForSelector("#list:not([hidden])");
