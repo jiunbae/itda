@@ -49,12 +49,12 @@ use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp_pdu::WriteBuf;
 use ironrdp_session::image::DecodedImage;
-use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
@@ -250,8 +250,10 @@ fn connect(
     // Per handle on Windows: set it on the stream the bridge reads, not a clone.
     framed.get_inner_mut().0.sock.set_read_timeout(Some(POLL))?;
     let host = host.to_string();
+    let ended = Arc::new(OnceLock::new());
+    let why = ended.clone();
     std::thread::spawn(move || {
-        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events, sound.then_some(sound_events))).and_then(Bridge::run);
+        let r = theirs.try_clone().and_then(|c| Bridge::new(framed, result, c, clip_events, sound.then_some(sound_events), why)).and_then(Bridge::run);
         let _ = theirs.shutdown(Shutdown::Both);
         let _ = sock.shutdown(Shutdown::Both);
         match r {
@@ -267,6 +269,7 @@ fn connect(
         height: h,
         name: title,
         server_init,
+        ended: Some(ended),
     })
 }
 
@@ -460,7 +463,37 @@ fn read_client(mut r: BufReader<TcpStream>, tx: Sender<Msg>) -> io::Result<()> {
     }
 }
 
+/// The PC ended the session on purpose: signing in again on its own would undo that (or push
+/// out whoever took the session over).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ended {
+    /// The user signed out or disconnected in the session.
+    SignedOut,
+    /// Another device connected to the same session.
+    TakenOver,
+    /// An administrator or a time limit ended it.
+    ByPc,
+}
+
+/// None: the session ended for some other reason (a restart, a failure), so it may come back.
+fn ended(reason: &GracefulDisconnectReason) -> Option<Ended> {
+    use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode as Code};
+    // (The library hands on only the code's description.)
+    let is = |c: Code| matches!(reason, GracefulDisconnectReason::Other(d) if *d == ErrorInfo::ProtocolIndependentCode(c).description());
+    if matches!(reason, GracefulDisconnectReason::UserInitiated) || is(Code::LogoffByUser) || is(Code::RpcInitiatedDisconnectByuser) {
+        Some(Ended::SignedOut)
+    } else if is(Code::DisconnectedByOtherconnection) {
+        Some(Ended::TakenOver)
+    } else if [Code::RpcInitiatedDisconnect, Code::RpcInitiatedLogoff, Code::IdleTimeout, Code::LogonTimeout].into_iter().any(is) {
+        Some(Ended::ByPc)
+    } else {
+        None
+    }
+}
+
 struct Bridge {
+    /// Why the host ended the session, for the gateway.
+    ended: Arc<OnceLock<Ended>>,
     framed: Framed<Tls>,
     stage: ActiveStage,
     factory: ConnectionActivationFactory,
@@ -507,7 +540,7 @@ struct Bridge {
 
 impl Bridge {
     /// `sound`: the host's sound, when it was asked for (RDPSND may be there for the drive only).
-    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>, sound: Option<SoundEvents>) -> io::Result<Bridge> {
+    fn new(framed: Framed<Tls>, r: ironrdp_connector::ConnectionResult, client: TcpStream, clip: Option<ClipEvents>, sound: Option<SoundEvents>, ended: Arc<OnceLock<Ended>>) -> io::Result<Bridge> {
         let (tx, rx) = channel();
         let reader = BufReader::new(client.try_clone()?);
         std::thread::spawn(move || {
@@ -534,6 +567,7 @@ impl Bridge {
         }
         .build();
         Ok(Bridge {
+            ended,
             framed,
             stage,
             factory: r.activation_factory,
@@ -657,6 +691,9 @@ impl Bridge {
                 ActiveStageOutput::PointerHidden => self.cursor = Some(Cursor::hidden()),
                 ActiveStageOutput::Terminate(reason) => {
                     crate::log!("rdp: host ended the session ({reason:?})");
+                    if let Some(e) = ended(&reason) {
+                        let _ = self.ended.set(e);
+                    }
                     return Ok(false);
                 }
                 ActiveStageOutput::DeactivateAll => self.reactivate()?,
@@ -2182,6 +2219,73 @@ mod tests {
         for want in [io::ErrorKind::TimedOut, io::ErrorKind::BrokenPipe] {
             assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("still waiting"), Some(want));
         }
+    }
+
+    /// Reasons as they arrive from a host: signing out, being taken over and an administrator's
+    /// disconnect are final; a restart or a crash isn't.
+    #[test]
+    fn a_session_ended_on_purpose_is_told_apart() {
+        use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ServerSetErrorInfoPdu};
+        use GracefulDisconnectReason::{Other, ServerInitiated, UserInitiated};
+        let code = |n: u32| {
+            let pdu: ServerSetErrorInfoPdu = ironrdp_core::decode(&n.to_le_bytes()).unwrap();
+            let info: ErrorInfo = pdu.0;
+            ended(&Other(info.description()))
+        };
+        assert_eq!([0xb, 0xc].map(code), [Some(Ended::SignedOut); 2]);
+        assert_eq!(code(0x5), Some(Ended::TakenOver));
+        assert_eq!([0x1, 0x2, 0x3, 0x4].map(code), [Some(Ended::ByPc); 4]);
+        assert_eq!([0x6, 0x10, 0x17, 0x18, 0x10c9].map(code), [None; 5]);
+        assert_eq!(ended(&UserInitiated), Some(Ended::SignedOut));
+        assert_eq!(ended(&ServerInitiated), None);
+    }
+
+    /// What a real Windows host says when it ends a session: `ITDA_RDP_TEST="host:port|user|-"`
+    /// (the password on stdin). A second connection takes the first one over, then types
+    /// `logoff` into Win+R there: use a test PC with nothing open.
+    #[test]
+    #[ignore]
+    fn bridge_ended() {
+        let cfg = std::env::var("ITDA_RDP_TEST").expect("ITDA_RDP_TEST");
+        let mut it = cfg.split('|');
+        let (host, user) = (it.next().unwrap(), it.next().unwrap());
+        let mut pass = String::new();
+        io::stdin().read_line(&mut pass).unwrap();
+        crate::log::init("rdptest");
+        let start = || {
+            let mut raw = open(host, user, pass.trim_end_matches(['\r', '\n']), Some((800, 600)), false, false, None, |_| Ok(())).expect("open");
+            raw.writer.write_all(&[3, 0, 0, 0, 0, 0, 3, 32, 2, 88]).unwrap();
+            raw
+        };
+        // Reads until the bridge ends, then says why.
+        let end = |mut raw: Raw| {
+            raw.reader.get_ref().0.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let mut b = vec![0u8; 1 << 16];
+            while raw.reader.read(&mut b).expect("still open after 60 s") > 0 {}
+            raw.ended.unwrap().get().copied()
+        };
+        let first = start();
+        std::thread::sleep(Duration::from_secs(8));
+        let mut second = start();
+        assert_eq!(end(first), Some(Ended::TakenOver));
+        println!("taken over");
+        std::thread::sleep(Duration::from_secs(8));
+        let mut key = |down: bool, sym: u32| {
+            let mut m = vec![4, down as u8, 0, 0];
+            m.extend_from_slice(&sym.to_be_bytes());
+            second.writer.write_all(&m).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+        };
+        for (down, sym) in [(true, 0xffeb), (true, 'r' as u32), (false, 'r' as u32), (false, 0xffeb)] {
+            key(down, sym);
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        for sym in "logoff".chars().map(|c| c as u32).chain([0xff0d]) {
+            key(true, sym);
+            key(false, sym);
+        }
+        assert_eq!(end(second), Some(Ended::SignedOut));
+        println!("signed out");
     }
 
     #[test]
