@@ -132,12 +132,16 @@ impl Drop for UpdateDir {
 pub fn install(r: &Release, progress: &dyn Fn(&str)) -> io::Result<()> {
     #[cfg(windows)]
     let exe = std::env::current_exe()?;
-    // Keep the Windows candidate and backup on the install volume so the helper
-    // can use renames after shutdown without exposing a partially copied exe.
+    // Keep the candidate on the install volume (the Mac's too, see `beside`) so the helper
+    // only renames after shutdown and never exposes a partially copied app.
     #[cfg(windows)]
     let mut staging = UpdateDir::create(exe.parent().ok_or_else(|| io::Error::other(tr!("update.noAppPath")))?)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", tr!("update.notWritable", path = exe.display()))))?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let app = current_app()?;
+    #[cfg(target_os = "macos")]
+    let mut staging = beside(&app)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let mut staging = UpdateDir::create(&std::env::temp_dir())?;
     let dir = &staging.path;
     progress(tr!("update.downloading"));
@@ -154,7 +158,7 @@ pub fn install(r: &Release, progress: &dyn Fn(&str)) -> io::Result<()> {
     #[cfg(windows)]
     drop(windows_helper(std::process::id(), &exe, dir, &failure_note())?);
     #[cfg(target_os = "macos")]
-    swap(dir, &file)?;
+    swap(&app, dir, &file)?;
     #[cfg(not(any(windows, target_os = "macos")))]
     return Err(io::Error::from(io::ErrorKind::Unsupported));
     #[cfg(any(windows, target_os = "macos"))]
@@ -196,19 +200,24 @@ fn trusted(current: Option<&str>, new: Option<&str>) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn swap(dir: &Path, zip: &Path) -> io::Result<()> {
-    let app = current_app()?;
-    let new = stage(&app, dir, zip)?;
-    replace_after(std::process::id(), &app, &new, dir, true)
+fn swap(app: &Path, dir: &Path, zip: &Path) -> io::Result<()> {
+    let new = stage(app, dir, zip)?;
+    // On disk before the app goes: the renames must not outlive the data in a power cut.
+    let _ = Command::new("/bin/sync").status();
+    replace_after(std::process::id(), app, &new, dir, true)
+}
+
+/// A scratch directory in the app's own folder: the new bundle is unpacked and checked there
+/// while Itda still runs, so the swap is a rename and not a copy that can be cut short.
+#[cfg(target_os = "macos")]
+fn beside(app: &Path) -> io::Result<UpdateDir> {
+    let parent = app.parent().ok_or_else(|| io::Error::other(tr!("update.noAppPath")))?;
+    UpdateDir::create(parent).map_err(|_| io::Error::other(tr!("update.notWritableAdmin", path = parent.display())))
 }
 
 /// Unpack and check the new bundle beside the download; the running app is untouched.
 #[cfg(target_os = "macos")]
 fn stage(app: &Path, dir: &Path, zip: &Path) -> io::Result<PathBuf> {
-    let parent = app.parent().ok_or_else(|| io::Error::other(tr!("update.noAppPath")))?;
-    let probe = parent.join(".itda-update-probe");
-    std::fs::write(&probe, b"").map_err(|_| io::Error::other(tr!("update.notWritableAdmin", path = parent.display())))?;
-    let _ = std::fs::remove_file(&probe);
     let x = dir.join("x");
     if !Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(zip).arg(&x).status()?.success() {
         return Err(io::Error::other(tr!("update.unzipFailed")));
@@ -225,17 +234,18 @@ fn stage(app: &Path, dir: &Path, zip: &Path) -> io::Result<PathBuf> {
 
 /// $1 pid to wait for, $2 app, $3 new bundle, $4 download dir, $5 launch (1/0), $6 failure note,
 /// $7-$10 the notes for: a stuck backup, a stuck app, an unrestorable app, a failed copy.
-/// The current app is only removed after it was moved aside; any failure leaves (or puts back)
-/// the current app, keeps the download for inspection, writes the note and still relaunches.
+/// The new bundle is on the app's volume, so both moves are renames: at any moment the app is
+/// the whole old one, the whole new one or (between the two) absent with the old one beside it.
+/// Any failure leaves (or puts back) the current app, writes the note and still relaunches.
 #[cfg(target_os = "macos")]
 const HELPER: &str = r#"pid=$1 app=$2 new=$3 dl=$4 launch=$5 note=$6
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-fail() { printf '%s\n' "$1" > "$note"; [ "$launch" = 1 ] && /usr/bin/open "$app"; exit 1; }
+fail() { printf '%s\n' "$1" > "$note"; rm -rf "$dl"; [ "$launch" = 1 ] && /usr/bin/open "$app"; exit 1; }
 if [ -e "$app.old" ]; then rm -rf "$app.old" || fail "$7"; fi
 [ -e "$app.old" ] && fail "$7"
+[ -d "$new" ] || fail "${10}"
 mv "$app" "$app.old" || fail "$8"
-if ! /usr/bin/ditto "$new" "$app"; then
-  rm -rf "$app"
+if ! mv "$new" "$app"; then
   mv "$app.old" "$app" || { printf '%s\n' "$9" > "$note"; exit 1; }
   fail "${10}"
 fi
@@ -405,12 +415,58 @@ pub fn take_failure() -> Option<String> {
     Some(text.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// Remove the fixed backup left by earlier Windows updaters.
+/// Remove what earlier updates left next to the app: the fixed backup of old Windows updaters,
+/// and staging folders whose update was cut short (or whose backup was still in use).
 pub fn cleanup() {
+    #[cfg(target_os = "macos")]
+    let app = current_app().ok();
+    #[cfg(not(target_os = "macos"))]
+    let app = std::env::current_exe().ok();
+    if let Some(folder) = app.as_deref().and_then(Path::parent) {
+        remove_stale(folder, std::time::Duration::from_secs(24 * 3600));
+    }
     #[cfg(windows)]
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_extension("exe.old"));
     }
+}
+
+/// Staging folders older than `age`; a younger one may belong to an update still running.
+fn remove_stale(folder: &Path, age: std::time::Duration) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().and_then(|n| n.strip_prefix(".itda-update-"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        // (DirEntry's metadata doesn't follow a link.)
+        let old = entry.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age)));
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn test_release(version: &str) -> Release {
+    Release { version: version.into(), page: String::new(), asset: format!("a/{version}"), sums: String::new() }
+}
+
+/// What an install finds when it asks again right before downloading.
+#[derive(Debug, PartialEq)]
+pub enum Recheck {
+    /// Still the release the person agreed to.
+    Same,
+    /// Withdrawn (None) or replaced since: offer that instead, install nothing.
+    Changed(Option<Release>),
+}
+pub fn recheck(agreed: &Release, latest: Option<Release>) -> Recheck {
+    if latest.as_ref() == Some(agreed) { Recheck::Same } else { Recheck::Changed(latest) }
+}
+
+/// How long after an automatic check the next one is due: a day after an answer, sooner after
+/// a failure (no network yet at login, GitHub busy).
+pub fn next_check(failures: u32) -> std::time::Duration {
+    let minutes = match failures { 0 => 24 * 60, n => (15u64 << (n - 1).min(4)).min(240) };
+    std::time::Duration::from_secs(minutes * 60)
 }
 
 /// A Windows tool from the system folder by full path, so a file of the same name next to
@@ -588,6 +644,7 @@ mod tests {
     #[test]
     fn helper_never_loses_the_current_app() {
         let root = std::env::temp_dir().join(format!("itda-helper-test-{}", std::process::id()));
+        let inode = |p: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
         let run = |case: &str, setup: &dyn Fn(&Path)| -> (bool, String, Option<String>, bool) {
             let d = root.join(case);
             let (app, new, dl, note) = (d.join("Itda.app"), d.join("stage/Itda.app"), d.join("dl"), d.join("note"));
@@ -609,11 +666,53 @@ mod tests {
             std::fs::write(old.join("who"), "stale").unwrap();
             Command::new("/bin/chmod").arg("0500").arg(&old).status().unwrap();
         });
-        assert!(!ok && who == "current" && note.is_some() && dl, "stuck backup must keep the current app: ok={ok} who={who} note={note:?} dl={dl}");
+        assert!(!ok && who == "current" && note.is_some() && !dl, "stuck backup must keep the current app: ok={ok} who={who} note={note:?} dl={dl}");
+        // A rename, not a copy: a copy cut short (shutdown, power) would leave half an app.
+        let moved = std::cell::Cell::new(0);
+        let (ok, ..) = run("rename", &|d| moved.set(inode(&d.join("stage/Itda.app"))));
+        assert!(ok && inode(&root.join("rename/Itda.app")) == moved.get(), "the new app was copied into place");
         let (ok, who, note, _) = run("copy", &|d| { std::fs::remove_dir_all(d.join("stage")).unwrap(); });
         assert!(!ok && who == "current" && note.is_some(), "failed copy must restore the current app: {who}");
         Command::new("/bin/chmod").arg("-R").arg("u+w").arg(&root).status().unwrap();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The new bundle is prepared in the app's own folder (same volume).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_staging_is_beside_the_app() {
+        let root = UpdateDir::create(&std::env::temp_dir()).unwrap();
+        let staging = beside(&root.path.join("Itda.app")).unwrap();
+        assert_eq!(staging.path.parent(), Some(root.path.as_path()));
+        assert!(beside(&root.path.join("missing/Itda.app")).is_err());
+    }
+
+    #[test]
+    fn only_old_staging_folders_are_removed() {
+        let root = UpdateDir::create(&std::env::temp_dir()).unwrap();
+        let mut left = UpdateDir::create(&root.path).unwrap();
+        left.handed_off = true;
+        fs::write(left.path.join("previous.exe"), b"x").unwrap();
+        let other = root.path.join(".itda-update-notes");
+        fs::create_dir(&other).unwrap();
+        remove_stale(&root.path, std::time::Duration::from_secs(3600));
+        assert!(left.path.exists(), "removed an update that may still be running");
+        remove_stale(&root.path, std::time::Duration::ZERO);
+        assert!(!left.path.exists() && other.exists());
+    }
+
+    #[test]
+    fn a_withdrawn_or_replaced_release_is_not_installed() {
+        let r = test_release;
+        assert_eq!(recheck(&r("9.0.1"), Some(r("9.0.1"))), Recheck::Same);
+        assert_eq!(recheck(&r("9.0.1"), None), Recheck::Changed(None));
+        assert_eq!(recheck(&r("9.0.1"), Some(r("9.0.2"))), Recheck::Changed(Some(r("9.0.2"))));
+    }
+
+    #[test]
+    fn a_failed_check_is_retried_the_same_day() {
+        let minutes = |n| next_check(n).as_secs() / 60;
+        assert_eq!([0, 1, 2, 3, 5, 6, 60].map(minutes), [1440, 15, 30, 60, 240, 240, 240]);
     }
 
     #[cfg(target_os = "macos")]

@@ -108,6 +108,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("hp.remoteNotInstalled", "Itda isn’t installed on the remote Mac"),
     ("hp.notMac", "It isn’t a Mac"),
     ("hp.consoleUser", "To turn on high-performance mode, connect with the account signed in on this Mac’s screen ({user})"),
+    ("hp.installFailed", "Couldn’t install the new Itda on that Mac, so its current version was kept. Check its free disk space and try again"),
     ("hp.badBundle", "The installer file is invalid"),
     ("hp.downloadFailed", "Couldn’t download Itda"),
     ("hp.checksum", "The downloaded Itda’s checksum doesn’t match"),
