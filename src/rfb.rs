@@ -340,6 +340,9 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     check_size(width as usize, height as usize)?;
     let pf = rd_vec(&mut r, 16)?;
     let n = rd_u32(&mut r)? as usize;
+    if n > MAX_NAME {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "desktop name too long"));
+    }
     let name_bytes = rd_vec(&mut r, n)?;
     let name = String::from_utf8_lossy(&name_bytes).into_owned();
     crate::log!("ServerInit {width}x{height} pf={pf:02x?} name={name:?}");
@@ -352,6 +355,8 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     Ok(Raw { reader: r, writer: w, width, height, name, server_init })
 }
 
+/// The most a server's desktop name may take (it declares up to 4 GB, allocated before reading).
+const MAX_NAME: usize = 64 << 10;
 /// The most a server's screen may be: wider than any monitor row people use, and no more
 /// pixels than a few 8K displays (a 32-bit picture of it is ~400 MB).
 pub const MAX_SIDE: usize = 32768;
@@ -533,6 +538,35 @@ mod tests {
             let error = super::open(&addr, &credentials).err().expect("screen should not open");
             server.join().unwrap();
             assert_eq!(super::classify(&error), expected);
+        }
+    }
+
+    /// The name's length comes from the server: a huge one is refused, not allocated.
+    #[test]
+    fn a_huge_desktop_name_is_refused() {
+        use std::io::{Read, Write};
+        for (declared, ok) in [(4u32, true), (super::MAX_NAME as u32 + 1, false), (u32::MAX, false)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                s.write_all(b"RFB 003.008\n").unwrap();
+                s.read_exact(&mut [0; 12]).unwrap();
+                s.write_all(&[1, 1]).unwrap(); // no authentication
+                s.read_exact(&mut [0; 1]).unwrap();
+                s.write_all(&[0; 4]).unwrap();
+                s.read_exact(&mut [0; 1]).unwrap();
+                s.write_all(&[2, 0, 1, 0]).unwrap();
+                s.write_all(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]).unwrap();
+                s.write_all(&declared.to_be_bytes()).unwrap();
+                s.write_all(b"test").unwrap();
+            });
+            let opened = super::open(&addr, &super::Creds { user: String::new(), pass: String::new() });
+            server.join().unwrap();
+            match opened {
+                Ok(raw) => assert!(ok && raw.name == "test"),
+                Err(e) => assert!(!ok && e.kind() == std::io::ErrorKind::InvalidData, "{declared}: {e}"),
+            }
         }
     }
 
