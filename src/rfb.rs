@@ -333,10 +333,10 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     }
     if sec != 1 || minor == 8 {
         if sec == 2 {
-            w.set_read_timeout(Some(ANSWER))?;
+            r.get_ref().0.set_read_timeout(Some(ANSWER))?; // (not on `w`: on Windows a clone has its own)
         }
         let status = rd_u32(&mut r)?;
-        w.set_read_timeout(Some(QUIET))?;
+        r.get_ref().0.set_read_timeout(Some(QUIET))?;
         if status != 0 {
             let why = if minor == 8 { rd_reason(&mut r).unwrap_or_default() } else { String::new() };
             return Err(security_refusal(status, &why));
