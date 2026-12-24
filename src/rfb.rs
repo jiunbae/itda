@@ -266,6 +266,7 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     }
     let Some(s) = sock else { return Err(last.unwrap()) };
     s.set_nodelay(true)?;
+    crate::keepalive::watch(&s, crate::keepalive::DEVICE);
     // A server that accepts but never speaks shouldn't hang the connect forever.
     s.set_read_timeout(Some(Duration::from_secs(20)))?;
     let mut w = s.try_clone()?;
