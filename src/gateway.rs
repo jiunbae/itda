@@ -1945,6 +1945,44 @@ mod tests {
         sign_out(value);
     }
 
+    /// A screen on which nothing happens for longer than the sign-in may take stays connected.
+    #[test]
+    fn a_quiet_screen_stays_open() {
+        use super::*;
+        use std::io::Read;
+        let ((mut device, ours), (mut browser, served)) = (socket_pair(), socket_pair());
+        browser.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(300))).unwrap(); // (as rfb::open leaves it, but shorter)
+        let writer = ours.try_clone().unwrap();
+        let raw = rfb::Raw { reader: BufReader::new(rfb::Rx(ours)), writer, width: 1, height: 1, name: String::new(), server_init: vec![7; 24] };
+        let tx = ws::Sender::new(served.try_clone().unwrap());
+        let relaying = std::thread::spawn(move || relay(served, raw, tx, "quiet-screen-test", None, false, None, 0));
+        // The browser's side: a whole message each way (unmasked by a zero mask).
+        let mut read = |n: usize| {
+            let mut head = [0u8; 2];
+            browser.read_exact(&mut head).unwrap();
+            assert_eq!(head, [0x82, n as u8], "a message of {n} bytes");
+            let mut b = vec![0; n];
+            browser.read_exact(&mut b).unwrap();
+            for part in if n == 12 { vec![&b"RFB 003.008\n"[..]] } else if n == 2 { vec![&[1u8][..]] } else if n == 4 { vec![&[1u8][..]] } else { vec![] } {
+                let mut m = vec![0x82, 0x80 | part.len() as u8, 0, 0, 0, 0];
+                m.extend_from_slice(part);
+                browser.write_all(&m).unwrap();
+            }
+            b
+        };
+        read(12);
+        read(2);
+        read(4);
+        assert_eq!(read(24), [7; 24]);
+        std::thread::sleep(Duration::from_millis(1200));
+        device.write_all(b"new!!").unwrap();
+        assert_eq!(read(5), b"new!!");
+        drop(device);
+        let _ = browser.shutdown(Shutdown::Both);
+        let _ = relaying.join().unwrap();
+    }
+
     /// Someone who asks for a page and never reads it doesn't hold the connection for good.
     #[test]
     fn an_unread_answer_is_given_up() {
