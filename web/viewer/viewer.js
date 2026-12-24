@@ -639,16 +639,21 @@ const CLOSE_TEXT = {
   4020: (h) => [T('viewer.err.4020.title'), T(kindOf(h) === 'mac' ? 'viewer.err.4020.mac' : 'viewer.err.4020.other')],
   4021: () => [T('viewer.err.4021.title'), T('viewer.err.4021.text')],
   4026: () => [T('ssh.verify.title'), T('error.sshUnknown.lead')],
+  4027: () => [T('error.declined.title'), T('error.declined.lead')],
+  4028: () => [T('error.notVnc.title'), T('error.notVnc.lead')],
   4022: () => [T('viewer.err.4022.title'), T('viewer.err.4022.text')],
+  4023: () => [T('error.sshMissing.title'), T('error.sshMissing.lead')],
   4024: () => [T('viewer.err.4024.title'), T('viewer.err.4024.text')],
   4025: () => [T('error.rfbRefused.title'), T('error.rfbRefused.lead')],
   4040: () => [T('viewer.rdp.overTitle'), T('srv.rdpSignedOut')],
   4041: () => [T('viewer.rdp.overTitle'), T('srv.rdpTakenOver')],
   4042: () => [T('viewer.rdp.overTitle'), T('srv.rdpEndedByPc')],
+  4043: () => [T('error.rdpAccess.title'), T('error.rdpAccess.lead')],
+  4044: () => [T('error.rdpNla.title'), T('error.rdpNla.lead')],
 };
 // Failures that the same saved login can't fix: offer to correct it instead of only retrying
 // (the editor never shows a saved password; it only replaces it).
-const FIX_LOGIN = new Set([4001, 4010, 4011, 4020]);
+const FIX_LOGIN = new Set([4001, 4010, 4011, 4020, 4043]);
 
 // `title` and `text` may be functions (the card follows a language change).
 function status(kind, title, text, code = 0) {
@@ -697,9 +702,10 @@ $('#status').addEventListener('click', (e) => {
 // Refused, no answer, no such name, SSH refused, reset: a device that is still starting up or
 // joining its network again looks like this for a while.
 const COMING_BACK = new Set([4012, 4013, 4014, 4022, 4024]);
-const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing', 4024: 'reset', 4025: 'rfb_refused', 4026: 'ssh_unknown_key' };
-// Remote Desktop sessions ended on purpose: reconnecting on its own would sign in again.
-const SESSION_OVER = new Set([4040, 4041, 4042]);
+const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing', 4024: 'reset', 4025: 'rfb_refused', 4026: 'ssh_unknown_key', 4027: 'declined', 4028: 'not_vnc', 4043: 'rdp_access', 4044: 'rdp_nla' };
+// Someone's answer, not a fault: a Remote Desktop session ended on purpose (reconnecting on its
+// own would sign in again), or the person at the PC said no (it would ask them again and again).
+const SESSION_OVER = new Set([4027, 4040, 4041, 4042]);
 const RETRIES = 10;
 
 // High-performance video this browser can't decode (some Mac's encoder output it rejects) left
@@ -893,9 +899,11 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
       const reason = closeInfo && closeInfo.reason;
       const say = () => code === 4020 && reason?.startsWith('srv.sshAuth')
         ? [T('viewer.err.4020.title'), srvText(reason)]
-        : known ? known(h) : [T('viewer.err.lost.title'), srvText(reason) || T('viewer.err.lost.text')];
+        : known ? known(h) : [T('error.other.title'), srvText(reason)];
       // (Coming back from a drop, a device that isn't up yet isn't the answer: keep trying.)
       if (known && !(recovering && COMING_BACK.has(code))) return status('error', () => say()[0], () => say()[1], code);
+      // Refused for a reason with no words of its own here (4099): show it as it came.
+      if (code === 4099 && reason && !recovering) return status('error', () => say()[0], () => say()[1], code);
       // No reason given: the device dropped, or the computer running Itda went away (asleep,
       // Itda quit, this phone on another network). Find out which, and keep trying.
       recover(h, gen);
@@ -1029,7 +1037,7 @@ function appDropped(h, info, gen) {
     reconnectTimer = setTimeout(() => { if (S.gen === gen && !S.rfb) open(h); }, Math.min(S.tries * 2000, 10000));
     return;
   }
-  post({ ev: 'error', kind: 'lost', msg });
+  post({ ev: 'error', kind: code === 4027 ? KIND_OF[code] : 'lost', msg });
 }
 
 // The card picture in the app's address book: a small copy of the screen now and then.
