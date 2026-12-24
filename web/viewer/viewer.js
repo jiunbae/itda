@@ -691,6 +691,9 @@ $('#status').addEventListener('click', (e) => {
 });
 
 // Close codes → the app's error kinds (the same words the Windows viewer reports).
+// Refused, no answer, no such name, SSH refused, reset: a device that is still starting up or
+// joining its network again looks like this for a while.
+const COMING_BACK = new Set([4012, 4013, 4014, 4022, 4024]);
 const KIND_OF = { 4010: 'auth', 4011: 'need_user', 4012: 'refused', 4013: 'unreachable', 4014: 'dns', 4020: 'ssh_auth', 4021: 'ssh_hostkey', 4022: 'ssh_refused', 4023: 'ssh_missing', 4024: 'reset', 4025: 'rfb_refused', 4026: 'ssh_unknown_key' };
 const RETRIES = 10;
 
@@ -886,7 +889,8 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
       const say = () => code === 4020 && reason?.startsWith('srv.sshAuth')
         ? [T('viewer.err.4020.title'), srvText(reason)]
         : known ? known(h) : [T('viewer.err.lost.title'), srvText(reason) || T('viewer.err.lost.text')];
-      if (known) return status('error', () => say()[0], () => say()[1], code);
+      // (Coming back from a drop, a device that isn't up yet isn't the answer: keep trying.)
+      if (known && !(recovering && COMING_BACK.has(code))) return status('error', () => say()[0], () => say()[1], code);
       // No reason given: the device dropped, or the computer running Itda went away (asleep,
       // Itda quit, this phone on another network). Find out which, and keep trying.
       recover(h, gen);

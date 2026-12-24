@@ -443,7 +443,10 @@ try {
   await page.evaluate(() => { window.closeCode = 1006; window.closeDelay = 0; });
   await page.locator(".host[data-id=mom] .open").tap();
   await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
+  // (Not up yet when tried again: no answer isn't the end of it, as on the first try.)
+  await page.evaluate(() => { window.closeCode = 4013; });
   await page.waitForFunction(() => /4초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
+  await page.evaluate(() => { window.closeCode = 1006; });
   // (The viewer's noVNC instance is told it connected, as a working session would be.)
   await page.evaluate(() => {
     window.closeDelay = 2500;
@@ -455,6 +458,9 @@ try {
   await page.waitForFunction(() => /연결했습니다/.test(document.querySelector("#toast")?.textContent || ""), null, { timeout: 5000 });
   await page.evaluate(() => { window.closeDelay = 0; });
   await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
+  // A login the device refuses on the way back does end it.
+  await page.evaluate(() => { window.closeCode = 4010; });
+  await page.waitForSelector("#status [data-a=fix]", { timeout: 10000 });
   await page.evaluate(() => { window.closeCode = 4012; });
   await page.locator("#status [data-a=list]").tap();
   await page.waitForSelector("#list:not([hidden])");

@@ -46,6 +46,7 @@ static ALLOC: bigalloc::Alloc = bigalloc::Alloc;
 #[cfg(any(windows, target_os = "macos"))]
 mod memwatch;
 mod img;
+mod keepalive;
 mod log;
 mod mdns;
 mod rdp;

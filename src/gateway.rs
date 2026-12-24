@@ -287,6 +287,7 @@ fn serve(
                     };
                     // Small frames (cursor, one tile) must not wait for Nagle + delayed ACK.
                     let _ = c.set_nodelay(true);
+                    crate::keepalive::watch(&c, crate::keepalive::VIEWER);
                     let policy = policy.clone();
                     let credentials = credentials.clone();
                     let stop = stop.clone();
@@ -927,8 +928,9 @@ thread_local! {
     static AUDIO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// The viewer of this request is this machine's own app (not a browser elsewhere).
     static LOCAL_VIEWER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// This connection is to the Mac's high-performance sharing (not Screen Sharing).
-    static HP_LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This connection is to the Mac's high-performance sharing (not Screen Sharing): the saved
+    /// connection it goes through, which may be another one of the same Mac.
+    static HP_LIVE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 /// How long the Screen Sharing session that unlocked a Mac outlives the last connection to it:
 /// the viewer may be reconnecting (to high-performance once it's unlocked, back to Screen
@@ -1272,7 +1274,7 @@ fn handle(
             let attempt: String = req.query.split('&').find_map(|kv| kv.strip_prefix("attempt=")).unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
             ATTEMPT.with(|a| *a.borrow_mut() = attempt);
             LOCKED_FALLBACK.with(|l| l.set(false));
-            HP_LIVE.with(|l| l.set(false));
+            HP_LIVE.with(|l| l.borrow_mut().take());
             NO_HP.with(|n| n.set(req.query.split('&').any(|kv| kv == "nohp=1")));
             LOCAL_VIEWER.with(|l| l.set(local));
             AUDIO.with(|a| a.set(req.query.split('&').find_map(|kv| match kv {
@@ -1338,8 +1340,8 @@ fn proxy(c: TcpStream, id: &str, peer: SocketAddr, local: bool, size: Option<(u3
     // locked (the capture there shows only the lock screen's picture) or another user took it
     // closes with LOCKED_CLOSE, and the viewer reconnects at once, getting Screen Sharing
     // (where a locked screen can be unlocked).
-    let probe = tunnel.clone().filter(|_| HP_LIVE.with(|l| l.get())).map(|t| {
-        let id = id.to_string();
+    let probe = tunnel.clone().zip(HP_LIVE.with(|l| l.borrow().clone())).map(|(t, id)| {
+        // (Its password is saved under the connection used, not the one opened.)
         Box::new(move || hp_unavailable(&t, &id)) as Probe
     });
     relay(c, raw, tx, id, tunnel, local, probe, conn.1)
@@ -1420,7 +1422,7 @@ fn open_host(profile: &store::Host, hosts: &[store::Host], login: &store::Login,
         match open_hp(route.as_ref().unwrap_or(host), login, &pass) {
             Ok((t, raw)) => {
                 *tunnel = Some(t);
-                HP_LIVE.with(|l| l.set(true));
+                HP_LIVE.with(|l| *l.borrow_mut() = Some(route.as_ref().unwrap_or(host).id.clone()));
                 record_mode(&host.id, json!({"hp": true}));
                 // (Screen Sharing kept from unlocking this Mac lasts as long as this connection.)
                 if keeps_unlocked(&host.id) {
