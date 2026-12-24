@@ -1565,8 +1565,7 @@ impl Keys {
             // it types arrives as its own character).
             return Vec::new();
         } else {
-            let cp = if sym >= 0x0100_0000 { sym & 0x00ff_ffff } else { sym };
-            let Some(ch) = char::from_u32(cp) else { return Vec::new() };
+            let Some(ch) = crate::keysym::typed(sym) else { return Vec::new() };
             match us_scancode(ch) {
                 // Shortcuts (Ctrl+C, Alt+F…) and space need real keys, not characters.
                 Some(sc) if ch == ' ' || self.modifiers_held() => Pressed::Scan(sc, false),
@@ -1977,6 +1976,8 @@ mod tests {
         }
         assert!(k.key(true, 0xfe03).is_empty() && k.key(false, 0xfe03).is_empty());
         assert!(matches!(k.key(true, 0x0100_ff31)[..], [FastPathInputEvent::UnicodeKeyboardEvent(_, 0xff31)]));
+        // А by its older number typed another character.
+        assert!(matches!(k.key(true, 0x06e1)[..], [FastPathInputEvent::UnicodeKeyboardEvent(_, 0x0410)]));
     }
 
     #[test]

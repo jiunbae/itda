@@ -1534,6 +1534,24 @@ fn keycode(sym: u32) -> Option<(u16, Option<CGEventFlags>)> {
         0xff53 => k(124),
         0xff54 => k(125),
         0xff52 => k(126),
+        0xff63 | 0xff9e => k(114), // Insert: Help is that key here
+        // The number pad without NumLock (7 is Home…), then with it.
+        0xff95 => k(115),
+        0xff96 => k(123),
+        0xff97 => k(126),
+        0xff98 => k(124),
+        0xff99 => k(125),
+        0xff9a => k(116),
+        0xff9b => k(121),
+        0xff9c => k(119),
+        0xff9f => k(117),
+        0xffaa => k(67),
+        0xffab => k(69),
+        0xffad => k(78),
+        0xffae => k(65),
+        0xffaf => k(75),
+        0xffb0..=0xffb9 => k([82, 83, 84, 85, 86, 87, 88, 89, 91, 92][(sym - 0xffb0) as usize]),
+        0xffbd => k(81),
         0xffbe..=0xffc9 => k([122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111][(sym - 0xffbe) as usize]),
         _ => {
             let c = char::from_u32(sym).filter(|c| c.is_ascii())?.to_ascii_lowercase();
@@ -1553,11 +1571,12 @@ fn keycode(sym: u32) -> Option<(u16, Option<CGEventFlags>)> {
 }
 
 /// The flags a real keyboard puts on these keys: arrows are keypad + Fn keys, function and
-/// navigation keys Fn keys. macOS's own shortcuts match them with these flags (Mission
+/// navigation keys Fn keys, the number pad keypad keys. macOS's own shortcuts match them with these flags (Mission
 /// Control is ⌃↑ *with* the arrow's flags), so without them ⌃↑, ⌃←, F11… do nothing.
 fn key_flags(code: u16) -> CGEventFlags {
     match code {
         123..=126 => CGEventFlags(CGEventFlags::MaskNumericPad.0 | CGEventFlags::MaskSecondaryFn.0),
+        65 | 67 | 69 | 75 | 78 | 81..=89 | 91 | 92 => CGEventFlags::MaskNumericPad,
         96..=101 | 103 | 105..=107 | 109 | 111 | 113 | 115..=122 => CGEventFlags::MaskSecondaryFn,
         _ => CGEventFlags(0),
     }
@@ -1717,7 +1736,7 @@ impl Input {
             None => {
                 // Not on the keyboard map: type the character itself.
                 if down {
-                    if let Some(ch) = char::from_u32(if sym >= 0x0100_0000 { sym - 0x0100_0000 } else { sym }) {
+                    if let Some(ch) = crate::keysym::typed(sym) {
                         type_char(ch);
                     }
                 }
@@ -1952,6 +1971,18 @@ mod action_tests {
         assert_eq!((code(0xffeb), code(0xffec)), (Some(55), Some(54)));
         assert_eq!((code(0xffe9), code(0xffea)), (Some(58), Some(61)));
         assert_eq!((code(0xff7e), code(0xfe03)), (Some(58), Some(61)));
+    }
+
+    /// The number pad presses its keys, with NumLock (5, Enter) and without (Home); its numbers
+    /// typed characters ('ﾵ' for 5).
+    #[test]
+    fn number_pad_keysyms() {
+        let code = |sym| super::keycode(sym).map(|k| k.0);
+        assert_eq!((code(0xffb0), code(0xffb5), code(0xffb9)), (Some(82), Some(87), Some(92)));
+        assert_eq!((code(0xff8d), code(0xff95), code(0xffae)), (Some(36), Some(115), Some(65)));
+        for sym in 0xfd00..=0xffff {
+            assert_eq!(crate::keysym::typed(sym), None, "{sym:#x}");
+        }
     }
 }
 
