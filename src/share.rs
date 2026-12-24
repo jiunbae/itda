@@ -391,6 +391,18 @@ enum Pressed {
     Unicode(u16),
 }
 
+/// What tests would have typed and clicked: (virtual key, flags) or (0, mouse flags).
+#[cfg(test)]
+thread_local!(static SENT: std::cell::RefCell<Vec<(u16, u32)>> = const { std::cell::RefCell::new(Vec::new()) });
+
+#[cfg(test)]
+fn send(inputs: &[INPUT]) {
+    SENT.with(|s| s.borrow_mut().extend(inputs.iter().map(|i| unsafe {
+        if i.r#type == INPUT_KEYBOARD { (i.Anonymous.ki.wVk, i.Anonymous.ki.dwFlags) } else { (0, i.Anonymous.mi.dwFlags) }
+    })));
+}
+
+#[cfg(not(test))]
 fn send(inputs: &[INPUT]) {
     let n = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
     if n == 0 {
@@ -466,8 +478,23 @@ impl Input {
             0xffe7 | 0xffe9 => (VK_LMENU, false),
             0xffe8 | 0xffea => (VK_RMENU, true),
             0xffeb | 0xffec if self.cmd_as_ctrl => (VK_LCONTROL, false),
-            0xffeb => (VK_LWIN, true),
-            0xffec => (VK_RWIN, true),
+            0xffeb | crate::enc::XK_WIN_L => (VK_LWIN, true),
+            0xffec | crate::enc::XK_WIN_R => (VK_RWIN, true),
+            0xff7e => (VK_LMENU, false), // Mode_switch: a Mac's left ⌥, as noVNC sends it
+            0xff31 => (VK_HANGUL, false),
+            0xff34 => (VK_HANJA, false),
+            // The number pad with NumLock off.
+            0xff95 => (VK_HOME, false),
+            0xff96 => (VK_LEFT, false),
+            0xff97 => (VK_UP, false),
+            0xff98 => (VK_RIGHT, false),
+            0xff99 => (VK_DOWN, false),
+            0xff9a => (VK_PRIOR, false),
+            0xff9b => (VK_NEXT, false),
+            0xff9c => (VK_END, false),
+            0xff9d => (VK_CLEAR, false),
+            0xff9e => (VK_INSERT, false),
+            0xff9f => (VK_DELETE, false),
             _ => return None,
         })
     }
@@ -518,6 +545,10 @@ impl Input {
         }
         let pressed = if let Some((vk, ext)) = self.special(sym) {
             Pressed::Vk(vk, ext)
+        } else if (0xfd00..=0xffff).contains(&sym) {
+            // Another function key: not the character with its number ('ｾ' for a Mac's ⌥). AltGr
+            // (0xfe03) too: what it types arrives as its own character.
+            return;
         } else {
             let cp = if sym >= 0x0100_0000 { sym & 0x00ff_ffff } else { sym };
             let Some(ch) = char::from_u32(cp) else { return };
@@ -612,7 +643,8 @@ impl Input {
             Self::release(p);
         }
         if self.buttons & 7 != 0 {
-            self.pointer(0, 0, 0);
+            // Where the pointer is: moved to a corner first, what was being dragged landed there.
+            self.pointer_relative(0, 0, 0);
         }
     }
 }
@@ -667,6 +699,46 @@ pub(crate) fn clipboard_set(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sent(f: impl FnOnce()) -> Vec<(u16, u32)> {
+        SENT.with(|s| s.borrow_mut().clear());
+        f();
+        SENT.with(|s| s.take())
+    }
+
+    /// Keys a viewer sends by their X11 number press the Windows key they stand for, never the
+    /// character that happens to have that number.
+    #[test]
+    fn function_keysyms_press_keys_not_characters() {
+        let mut i = Input::new(true, false);
+        for (sym, vk) in [(0xff7e, VK_LMENU), (0xff31, VK_HANGUL), (0xff34, VK_HANJA), (0xff95, VK_HOME), (0xff9f, VK_DELETE), (0xff9d, VK_CLEAR)] {
+            assert_eq!(sent(|| { i.key(true, sym); i.key(false, sym) }), [(vk, 0), (vk, KEYEVENTF_KEYUP)], "{sym:#x}");
+        }
+        for sym in [0xfe03, 0xfe20, 0xff20, 0xffbd] {
+            assert!(sent(|| { i.key(true, sym); i.key(false, sym) }).is_empty(), "{sym:#x}");
+        }
+        assert_eq!(sent(|| i.key(true, 0x0100_ff31)), [(0, KEYEVENTF_UNICODE)], "a real 'Ｑ' is still typed");
+    }
+
+    /// ⌘ is Ctrl when set so; the Windows key a viewer names itself always is the Windows key
+    /// (⊞D shows the desktop, Ctrl+D deletes a file).
+    #[test]
+    fn the_windows_key_is_not_command() {
+        for (cmd_as_ctrl, command) in [(true, (VK_LCONTROL, 0)), (false, (VK_LWIN, KEYEVENTF_EXTENDEDKEY))] {
+            let mut i = Input::new(cmd_as_ctrl, false);
+            assert_eq!(sent(|| i.key(true, 0xffeb)), [command]);
+            let mut i = Input::new(cmd_as_ctrl, false);
+            assert_eq!(sent(|| { i.key(true, crate::enc::XK_WIN_L); i.key(true, 'd' as u32) }), [(VK_LWIN, KEYEVENTF_EXTENDEDKEY), (b'D' as u16, 0)]);
+        }
+    }
+
+    /// A connection lost while dragging lets go where the pointer is.
+    #[test]
+    fn a_lost_drag_is_dropped_in_place() {
+        let mut i = Input::new(true, false);
+        i.pointer(1, 300, 200);
+        assert_eq!(sent(|| i.release_all()), [(0, MOUSEEVENTF_LEFTUP)]);
+    }
 
     /// The system arrow and I-beam come out as shapes a viewer can draw: the arrow with
     /// opaque pixels at its hotspot, the I-beam dark with a light outline.

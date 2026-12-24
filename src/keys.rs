@@ -16,8 +16,14 @@ pub fn ctrl_sym(right: bool, swap: bool) -> u32 {
         (true, true) => XK_SUPER_R,
     }
 }
-pub fn win_sym(right: bool, swap: bool) -> u32 {
-    ctrl_sym(right, !swap)
+/// `own`: a server sharing a Windows PC that takes the Windows key as itself, not as ⌘
+/// (ENC_ITDA_WIN_KEY).
+pub fn win_sym(right: bool, swap: bool, own: bool) -> u32 {
+    match (own && !swap, right) {
+        (true, false) => crate::enc::XK_WIN_L,
+        (true, true) => crate::enc::XK_WIN_R,
+        _ => ctrl_sym(right, !swap),
+    }
 }
 
 pub fn keysym(vk: u32, scan: u32, ext: bool, swap: bool) -> Option<u32> {
