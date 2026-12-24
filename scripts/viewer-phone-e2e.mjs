@@ -497,7 +497,28 @@ try {
     await page.locator("#status [data-a=list]").tap();
     await page.waitForSelector("#list:not([hidden])");
   }
-  for (const [code, again] of [[1000, true], [4040, false]]) {
+  // An answer isn't a dropped line: the person at the PC said no (trying again by itself would
+  // ask them again and again), or it can't be done as it is. It is said, and the trying stops.
+  for (const [code, why, reason] of [[4027, /‘아니요’/, ""], [4028, /다른 서비스/, ""], [4043, /원격 데스크톱 로그인을 허용하지/, ""], [4044, /네트워크 수준 인증/, ""], [4099, /a reason from the gateway/, "a reason from the gateway"]]) {
+    await page.evaluate(([c, r]) => { window.closeCode = c; window.closeReason = r; window.closeDelay = 0; }, [code, reason]);
+    await page.locator(".host[data-id=rdp] .open").tap();
+    await page.waitForSelector("#status [data-a=retry]", { timeout: 5000 });
+    await page.waitForFunction((r) => new RegExp(r).test(document.querySelector("#status")?.textContent || ""), why.source, { timeout: 3000 }).catch(async () => assert(false, `${code}: ${await text("#status")}`));
+    const opened = await page.evaluate(() => wsUrls.length);
+    await page.waitForTimeout(2600);
+    assert(await page.evaluate(() => wsUrls.length) === opened, `tried again by itself after ${code}`);
+    await page.locator("#status [data-a=list]").tap();
+    await page.waitForSelector("#list:not([hidden])");
+  }
+  // The same no on the way back from a drop.
+  await page.evaluate(() => { window.closeCode = 1006; window.closeReason = ""; });
+  await page.locator(".host[data-id=rdp] .open").tap();
+  await page.waitForFunction(() => /2초 뒤 다시 시도/.test(document.querySelector("#status")?.textContent || ""), null, { timeout: 10000 });
+  await page.evaluate(() => { window.closeCode = 4027; });
+  await page.waitForFunction(() => /거절/.test(document.querySelector("#status h2")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator("#status [data-a=list]").tap();
+  await page.waitForSelector("#list:not([hidden])");
+  for (const [code, again] of [[1000, true], [4040, false], [4027, false]]) {
     const app = await ctx.newPage();
     await app.addInitScript((c) => {
       window.sent = []; window.ipc = { postMessage: (m) => window.sent.push(JSON.parse(m)) };
@@ -510,7 +531,7 @@ try {
     await app.goto(`${base}?open=rdp`);
     await app.waitForFunction(() => sent.some((m) => m.ev === "reconnecting" || m.ev === "error"), null, { timeout: 10000 });
     const said = await app.evaluate(() => sent.find((m) => m.ev === "reconnecting" || m.ev === "error"));
-    assert(again ? said.ev === "reconnecting" : said.ev === "error" && said.kind === "lost" && /로그아웃/.test(said.msg), `app window after ${code}: ${JSON.stringify(said)}`);
+    assert(again ? said.ev === "reconnecting" : said.ev === "error" && (code === 4040 ? said.kind === "lost" && /로그아웃/.test(said.msg) : said.kind === "declined"), `app window after ${code}: ${JSON.stringify(said)}`);
     await app.close();
   }
 

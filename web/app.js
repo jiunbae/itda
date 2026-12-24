@@ -1967,6 +1967,8 @@ const ERRORS = () => ({
   ssh_unknown_key: [T('ssh.verify.title'), T('error.sshUnknown.lead'), []],
   ssh_missing: [T('error.sshMissing.title'), T('error.sshMissing.lead'), [T('error.sshMissing.tip1')]],
   declined: [T('error.declined.title'), T('error.declined.lead'), [T('error.declined.tip1')]],
+  rdp_access: [T('error.rdpAccess.title'), T('error.rdpAccess.lead'), [T('error.rdpAccess.tip1')]],
+  rdp_nla: [T('error.rdpNla.title'), T('error.rdpNla.lead'), [T('error.rdpNla.tip1')]],
   need_user: [T('error.needUser.title'), T('error.needUser.lead'), [T('error.needUser.tip1')]],
   refused: [T('error.refused.title'), T('error.refused.lead'), [T('error.refused.tip1'), T('error.refused.tip2')]],
   timeout: [T('error.timeout.title'), T('error.timeout.lead'), [T('error.timeout.tip1'), T('error.timeout.tip2'), T('error.timeout.tip3')]],
