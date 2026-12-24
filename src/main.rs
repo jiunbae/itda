@@ -47,6 +47,7 @@ static ALLOC: bigalloc::Alloc = bigalloc::Alloc;
 mod memwatch;
 mod img;
 mod keepalive;
+mod keysym;
 mod log;
 mod mdns;
 mod rdp;
@@ -61,6 +62,8 @@ mod ws;
 mod yuv;
 
 // Windows app: home window, native session windows, "Share this PC".
+#[cfg(windows)]
+mod blocked;
 #[cfg(windows)]
 mod clip;
 #[cfg(windows)]

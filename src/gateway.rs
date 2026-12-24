@@ -1710,15 +1710,31 @@ fn kind_code(kind: &str) -> u16 {
         "reset" => 24,
         "rfb_refused" => 25,
         "ssh_unknown_key" => 26,
+        "declined" => 27,
+        "not_vnc" => 28,
         "rdp_confirm_key" => 35,
         "rdp_needs_owner" => 36,
         "rdp_changed_key" => 37,
+        // (4040-4042: a session that ended, see rdp_ended.)
+        "rdp_access" => 43,
+        "rdp_nla" => 44,
         _ => 99,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// Answers the page must not take for a dropped line, or for a wrong password.
+    #[test]
+    fn refusals_have_codes_of_their_own() {
+        use super::*;
+        let declined = rfb::denied("The person at this PC declined");
+        assert_eq!(4000 + kind_code(rfb::classify(&declined)), 4027);
+        assert_eq!(4000 + kind_code("not_vnc"), 4028);
+        assert_eq!(4000 + kind_code("rdp_access"), 4043);
+        assert_eq!(4000 + kind_code("rdp_nla"), 4044);
+    }
+
     #[test]
     fn hp_fallback_codes_require_observed_failures() {
         use super::*;

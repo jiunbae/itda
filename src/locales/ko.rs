@@ -443,6 +443,9 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("ui.lost.close", "연결 닫기"),
     ("pcshare.askText", "{peer}에서 이 PC의 화면을 보고 조작하려고 합니다.\n\n허용할까요?\n\n(허용하면 연결이 끝날 때까지 화면과 입력이 공유되고, 상대가 소리를 켜면 이 PC의 소리도 들립니다. 알림 영역의 Itda에서 언제든 끊을 수 있습니다.)"),
     ("pcshare.askTitle", "Itda — 화면 공유 요청"),
+    ("pcshare.locked", "이 PC가 잠겨 있습니다.\n\nPC에서 잠금을 풀면 여기에 화면이 보입니다."),
+    ("pcshare.secure", "Windows가 권한 확인 창처럼 공유할 수 없는 보호된 화면을 띄웠습니다.\n\nPC에서 응답하면 이어서 볼 수 있습니다."),
+    ("pcshare.away", "이 PC의 사용자 화면이 지금 표시되고 있지 않습니다(원격 데스크톱 연결이 끊겼거나 다른 사용자로 전환됨).\n\n그 사용자로 다시 로그인하면 여기에 화면이 보입니다."),
     ("pcshare.portBusy", "포트 {port}을(를) 열 수 없습니다: {error}"),
     ("pcshare.off", "이 PC 공유가 꺼져 있습니다"),
 

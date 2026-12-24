@@ -443,6 +443,9 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("ui.lost.close", "Close"),
     ("pcshare.askText", "{peer} wants to see and control this PC’s screen.\n\nAllow it?\n\n(If you allow it, the screen and input are shared until the connection ends, and if they turn sound on, they also hear this PC’s sound. You can disconnect anytime from Itda in the notification area.)"),
     ("pcshare.askTitle", "Itda — Screen sharing request"),
+    ("pcshare.locked", "This PC is locked.\n\nUnlock it at the PC to see its screen here."),
+    ("pcshare.secure", "Windows is showing a permission prompt or another protected screen that can’t be shared.\n\nAnswer it at the PC to go on."),
+    ("pcshare.away", "This PC’s user isn’t on its screen now (disconnected from Remote Desktop, or another user is signed in).\n\nSign in to that user again to see the screen here."),
     ("pcshare.portBusy", "Can’t open port {port}: {error}"),
     ("pcshare.off", "Sharing this PC is off"),
 

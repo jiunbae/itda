@@ -288,11 +288,11 @@ pub(crate) fn split_endpoint(host: &str) -> (String, u16) {
 fn conn_err(e: ironrdp_connector::ConnectorError) -> io::Error {
     crate::log!("rdp connector: {e:?}");
     match e.kind() {
-        ConnectorErrorKind::AccessDenied => rfb::denied(tr!("rdp.accessDenied")),
+        ConnectorErrorKind::AccessDenied => rfb::kinded(io::ErrorKind::PermissionDenied, "rdp_access", tr!("rdp.accessDenied")),
         ConnectorErrorKind::Credssp(_) => rfb::denied(tr!("rdp.authFailed")),
-        ConnectorErrorKind::Negotiation(f) => io::Error::other(tr!("rdp.negotiation", error = f)),
+        ConnectorErrorKind::Negotiation(f) => rfb::kinded(io::ErrorKind::Other, "rdp_nla", tr!("rdp.negotiation", error = f)),
         // The server chose a protocol without NLA, which wasn't offered.
-        _ if e.to_string().contains("but server selected") => rfb::denied(tr!("rdp.noNla")),
+        _ if e.to_string().contains("but server selected") => rfb::kinded(io::ErrorKind::PermissionDenied, "rdp_nla", tr!("rdp.noNla")),
         _ => {
             // Keep the socket error's kind (reset, timeout…) when there is one underneath.
             let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
@@ -1565,8 +1565,7 @@ impl Keys {
             // it types arrives as its own character).
             return Vec::new();
         } else {
-            let cp = if sym >= 0x0100_0000 { sym & 0x00ff_ffff } else { sym };
-            let Some(ch) = char::from_u32(cp) else { return Vec::new() };
+            let Some(ch) = crate::keysym::typed(sym) else { return Vec::new() };
             match us_scancode(ch) {
                 // Shortcuts (Ctrl+C, Alt+F…) and space need real keys, not characters.
                 Some(sc) if ch == ' ' || self.modifiers_held() => Pressed::Scan(sc, false),
@@ -1977,6 +1976,8 @@ mod tests {
         }
         assert!(k.key(true, 0xfe03).is_empty() && k.key(false, 0xfe03).is_empty());
         assert!(matches!(k.key(true, 0x0100_ff31)[..], [FastPathInputEvent::UnicodeKeyboardEvent(_, 0xff31)]));
+        // А by its older number typed another character.
+        assert!(matches!(k.key(true, 0x06e1)[..], [FastPathInputEvent::UnicodeKeyboardEvent(_, 0x0410)]));
     }
 
     #[test]
