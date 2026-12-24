@@ -108,6 +108,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("hp.remoteNotInstalled", "원격 Mac에 Itda가 설치되어 있지 않습니다"),
     ("hp.notMac", "Mac이 아닙니다"),
     ("hp.consoleUser", "이 Mac 화면에 로그인한 계정({user})으로 연결해야 고성능 모드를 켤 수 있습니다"),
+    ("hp.installFailed", "그 Mac에 새 Itda를 설치하지 못해 기존 버전을 유지했습니다. 디스크 여유 공간을 확인한 뒤 다시 시도해 주세요"),
     ("hp.badBundle", "설치 파일이 올바르지 않습니다"),
     ("hp.downloadFailed", "Itda를 내려받지 못했습니다"),
     ("hp.checksum", "내려받은 Itda의 체크섬이 맞지 않습니다"),

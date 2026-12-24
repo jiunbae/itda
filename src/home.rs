@@ -286,17 +286,36 @@ fn start_update_checks() {
     *UPDATE_FAILED.lock().unwrap() = crate::update::take_failure();
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(20));
+        // By the clock, looked at every minute: a sleeping Mac's timers stand still, and
+        // turning the automatic check on takes effect at once when one is due.
+        let (mut last, mut failures) = (None::<std::time::SystemTime>, 0u32);
         loop {
-            if home(|m| m.settings.auto_update) {
-                if let Ok(Some(r)) = crate::update::check() {
-                    let fresh = UPDATE.lock().unwrap().as_ref() != Some(&r);
-                    *UPDATE.lock().unwrap() = Some(r.clone());
-                    if fresh { post(Event::Page(json!({"type": "update", "available": update_json(&Some(r)), "found": true}))); }
+            // (A clock set back makes `elapsed` fail: check then too.)
+            let due = last.is_none_or(|t| t.elapsed().map_or(true, |e| e >= crate::update::next_check(failures)));
+            if due && home(|m| m.settings.auto_update) {
+                match crate::update::check() {
+                    Ok(r) => {
+                        failures = 0;
+                        if let Some(news) = found_update(r) { post(Event::Page(news)); }
+                    }
+                    Err(e) => {
+                        failures = failures.saturating_add(1);
+                        crate::log!("update: check failed ({failures}): {e}");
+                    }
                 }
+                last = Some(std::time::SystemTime::now());
             }
-            std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
+            std::thread::sleep(std::time::Duration::from_secs(60));
         }
     });
+}
+/// The background check's answer: what to tell the page, if anything changed. A release that
+/// was withdrawn is no longer offered.
+fn found_update(latest: Option<crate::update::Release>) -> Option<Value> {
+    let mut known = UPDATE.lock().unwrap();
+    if *known == latest { return None }
+    *known = latest;
+    Some(json!({"type": "update", "available": update_json(&known), "found": known.is_some()}))
 }
 fn update_check() {
     std::thread::spawn(|| {
@@ -321,6 +340,20 @@ fn start_update_install(r: crate::update::Release) {
     debug_assert!(UPDATING.load(std::sync::atomic::Ordering::SeqCst));
     std::thread::spawn(move || {
         let stage = |s: &str| post(Event::Page(json!({"type": "update", "stage": s})));
+        // The offer may be a day old: a release withdrawn or replaced since isn't installed.
+        match crate::update::check().map(|latest| crate::update::recheck(&r, latest)) {
+            Ok(crate::update::Recheck::Same) => {}
+            Ok(crate::update::Recheck::Changed(latest)) => {
+                crate::log!("update: {} is no longer the latest release; not installed", r.version);
+                *UPDATE.lock().unwrap() = latest.clone();
+                update_install_failed();
+                return post(Event::Page(json!({"type": "update", "checked": true, "available": update_json(&latest)})));
+            }
+            Err(e) => {
+                update_install_failed();
+                return post(Event::Page(json!({"type": "update", "error": e.to_string()})));
+            }
+        }
         match crate::update::install(&r, &stage) {
             Ok(()) => {
                 crate::log!("update: installing {}, quitting", r.version);
@@ -872,7 +905,9 @@ fn quit_choice(choice: &str, reason: QuitReason, ticket: u64) {
                 resume_admissions_locked(&pending);
                 (stopping, cancelled)
             };
-            post(Event::Page(json!({"type": "quit_pending", "count": 0, "cancelled": cancelled, "stopped": stopping})));
+            // (No update goes on after this, unless one is already installing.)
+            let updating = UPDATING.load(std::sync::atomic::Ordering::SeqCst);
+            post(Event::Page(json!({"type": "quit_pending", "count": 0, "cancelled": cancelled, "stopped": stopping, "updating": updating})));
         }
     }
 }
@@ -2728,6 +2763,20 @@ mod quit_tests {
         let captured = events.clone();
         crate::files::dispatch(json!({"op":"transfer","from":"local","to":"local","source":"/never-read","destination":"/never-write","names":["fixture"],"policy":"keep","window":"gate-closed"}), Host::default(), store::Login::default(), std::sync::Arc::new(move |v| captured.lock().unwrap().push(v)));
         assert!(events.lock().unwrap().iter().any(|v| v["state"]=="failed" && v["error"]==crate::files::CLOSING), "late transfer was not explicitly refused");
+    }
+
+    /// The background check: a new release is offered once, a withdrawn one no longer.
+    #[test]
+    fn a_withdrawn_release_is_no_longer_offered() {
+        let r = crate::update::test_release("99.0.0");
+        *UPDATE.lock().unwrap() = None;
+        assert!(found_update(None).is_none());
+        let news = found_update(Some(r.clone())).unwrap();
+        assert!(news["found"] == true && news["available"]["version"] == "99.0.0");
+        assert!(found_update(Some(r)).is_none(), "offered the same release again");
+        let gone = found_update(None).unwrap();
+        assert!(gone["found"] == false && gone["available"].is_null());
+        assert!(UPDATE.lock().unwrap().is_none());
     }
 
     #[test]
