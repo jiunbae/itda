@@ -1506,6 +1506,10 @@ impl Keys {
         }
         let p = if let Some((sc, ext)) = special(sym) {
             Pressed::Scan(sc, ext)
+        } else if (0xfd00..=0xffff).contains(&sym) {
+            // Another function key, not the character with its number (AltGr, 0xfe03, too: what
+            // it types arrives as its own character).
+            return Vec::new();
         } else {
             let cp = if sym >= 0x0100_0000 { sym & 0x00ff_ffff } else { sym };
             let Some(ch) = char::from_u32(cp) else { return Vec::new() };
@@ -1583,6 +1587,19 @@ fn special(sym: u32) -> Option<(u8, bool)> {
         0xffe8 | 0xffea => (0x38, true),                          // Meta_R, Alt_R
         0xffeb => (0x5b, true),                                   // Super_L
         0xffec => (0x5c, true),                                   // Super_R
+        0xff7e => (0x38, false),                                  // Mode_switch: a Mac's left ⌥, as noVNC sends it
+        // The number pad with NumLock off.
+        0xff95 => (0x47, false),
+        0xff96 => (0x4b, false),
+        0xff97 => (0x48, false),
+        0xff98 => (0x4d, false),
+        0xff99 => (0x50, false),
+        0xff9a => (0x49, false),
+        0xff9b => (0x51, false),
+        0xff9c => (0x4f, false),
+        0xff9d => (0x4c, false),
+        0xff9e => (0x52, false),
+        0xff9f => (0x53, false),
         _ => return None,
     })
 }
@@ -1898,6 +1915,14 @@ mod tests {
         assert_eq!(us_scancode('한'), None);
         assert_eq!(special(0xffc9), Some((0x58, false)));
         assert_eq!(special(0xffbe + 9), Some((0x44, false)));
+        // A Mac's ⌥ and the number pad without NumLock typed 'ｾ' and 'ﾕ'.
+        let mut k = Keys::default();
+        for (sym, sc) in [(0xff7e, 0x38), (0xff95, 0x47), (0xff9f, 0x53)] {
+            assert!(matches!(k.key(true, sym)[..], [FastPathInputEvent::KeyboardEvent(_, c)] if c == sc), "{sym:#x}");
+            assert_eq!(k.key(false, sym).len(), 1);
+        }
+        assert!(k.key(true, 0xfe03).is_empty() && k.key(false, 0xfe03).is_empty());
+        assert!(matches!(k.key(true, 0x0100_ff31)[..], [FastPathInputEvent::UnicodeKeyboardEvent(_, 0xff31)]));
     }
 
     #[test]

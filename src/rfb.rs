@@ -22,7 +22,7 @@ pub const ENC_EXT_CLIPBOARD: i32 = 0xc0a1_e5ce_u32 as i32;
 /// 'ITDS': this viewer scales an H.264 picture smaller than its rectangle (same aspect, even
 /// size) up to fill it, so the server may encode fewer pixels than it shows. Every size change
 /// comes as H264_RESET with an IDR.
-pub use crate::enc::ENC_ITDA_SCALED_VIDEO;
+pub use crate::enc::{ENC_ITDA_SCALED_VIDEO, ENC_ITDA_WIN_KEY};
 
 /// Total bytes received from the server (for the stats display).
 pub static RX_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -411,7 +411,7 @@ fn h264_ok() -> bool {
 /// don't know it and pick ZRLE as before. With it, scaled video (the viewer scales smaller
 /// pictures up) and, below full size, how large it shows the screen (`view_scale`, thousandths).
 pub fn set_encodings(h264: bool, view_scale: u32) -> Vec<u8> {
-    let encs = [ENC_ZRLE, ENC_COPYRECT, ENC_RAW, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_EXT_CLIPBOARD];
+    let encs = [ENC_ZRLE, ENC_COPYRECT, ENC_RAW, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_EXT_CLIPBOARD, ENC_ITDA_WIN_KEY];
     // How large it shows the screen (thousandths), with H.264 only, and below full size only.
     let view = (h264 && (1..1000).contains(&view_scale)).then(|| crate::enc::ENC_ITDA_VIEW_SCALE + view_scale as i32);
     let encs: Vec<i32> = h264.then_some(ENC_H264).into_iter().chain(encs).chain(h264.then_some(ENC_ITDA_SCALED_VIDEO)).chain(view).collect();
@@ -545,6 +545,7 @@ mod tests {
         };
         let plain = ids(super::set_encodings(false, 500));
         assert_eq!(plain[0], super::ENC_ZRLE);
+        assert!(plain.contains(&super::ENC_ITDA_WIN_KEY) && super::ENC_ITDA_WIN_KEY.to_be_bytes() == *b"ITDK");
         assert!(!plain.contains(&super::ENC_H264) && !plain.contains(&super::ENC_ITDA_SCALED_VIDEO));
         let video = ids(super::set_encodings(true, 1000));
         assert_eq!(video[0], super::ENC_H264);

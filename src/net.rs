@@ -107,6 +107,8 @@ pub struct Shared {
     scale_told: AtomicU32,
     /// This connection's server has sent H.264 (only Itda's do): it may hear the view scale.
     video_seen: AtomicBool,
+    /// This connection's server takes the Windows key as its own key (ENC_ITDA_WIN_KEY).
+    pub win_key: AtomicBool,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -144,6 +146,7 @@ pub fn init(out: TcpStream, w: u16, h: u16) -> io::Result<()> {
         view_scale: Mutex::new((1000, Instant::now())),
         scale_told: AtomicU32::new(1000),
         video_seen: AtomicBool::new(false),
+        win_key: AtomicBool::new(false),
     };
     let _ = SHARED.set(s);
     Ok(())
@@ -387,6 +390,7 @@ pub fn spawn(mut reader: BufReader<Rx>, dial: Dial, creds: Creds) {
                     s.sock.store(sess.writer.as_raw_socket(), Relaxed);
                     s.ext_clip.store(false, Relaxed);
                     s.video_seen.store(false, SeqCst);
+                    s.win_key.store(false, Relaxed);
                     s.scale_told.store(1000, SeqCst);
                     s.video_took(Duration::ZERO);
                     *s.not_before.lock().unwrap() = None;
@@ -558,6 +562,7 @@ fn recv_loop(mut r: BufReader<Rx>) -> io::Result<()> {
                             *s.cursor.lock().unwrap() = Some(make_cursor(w, h, x, y, &pix, &mask));
                             s.post(WM_CURSOR);
                         }
+                        ENC_ITDA_WIN_KEY => s.win_key.store(true, Relaxed),
                         ENC_DESKTOP_SIZE => {
                             crate::rfb::check_size(w, h)?;
                             resize(s, w, h)?;

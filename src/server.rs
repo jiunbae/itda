@@ -21,7 +21,7 @@
 //! sound output (audio.rs): raw PCM between updates, never waiting for them or holding them up.
 
 use crate::demand::{self, Demand};
-use crate::enc::{ext_desktop_size, is_view_hint, screens_in, view_scale_of, Encoder, PixelFormat, Screen, Update, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_H264, ENC_ITDA_BACKGROUND, ENC_ITDA_SCALED_VIDEO, ENC_VMWARE_CURSOR, ENC_ZRLE, BACKGROUND_FRAME};
+use crate::enc::{ext_desktop_size, is_view_hint, screens_in, view_scale_of, Encoder, PixelFormat, Screen, Update, ENC_CURSOR, ENC_EXT_DESKTOP_SIZE, ENC_H264, ENC_ITDA_BACKGROUND, ENC_ITDA_SCALED_VIDEO, ENC_ITDA_WIN_KEY, ENC_VMWARE_CURSOR, ENC_ZRLE, BACKGROUND_FRAME};
 use crate::outbox::Outbox;
 use crate::rfb::{clip_msg, clip_provide, clip_text, vnc_response, CLIP_CAPS, CLIP_MAX, CLIP_NOTIFY, CLIP_PEEK, CLIP_PROVIDE, CLIP_REQUEST, CLIP_TEXT, ENC_EXT_CLIPBOARD, PIXEL_FORMAT};
 use std::io::{self, BufReader, Read, Write};
@@ -700,6 +700,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
     // Pointer Motion Change: what the viewer was last told (None: nothing yet), and since when
     // the pointer has been hidden here.
     let mut motion_told: Option<bool> = None;
+    let mut win_key_told = false;
     let mut hidden_since: Option<Instant> = None;
     let mut audio = crate::audio::Stream::new(&crate::audio::HUB, platform::audio_supported(), sound.wake.clone());
     // The pointer's current shape (id and pixels), for sending and for drawing it in.
@@ -849,10 +850,11 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         hidden_since = if pointer.is_some_and(|p| p.shape == 0) { hidden_since.or(Some(now)) } else { None };
         let hidden = hidden_since.is_some_and(|t| now.duration_since(t) >= HIDDEN_FOR);
         let motion_due = !view_only && encs.contains(&ENC_POINTER_MOTION) && motion_told != Some(hidden);
+        let win_key_due = cfg!(windows) && !view_only && !win_key_told && encs.contains(&ENC_ITDA_WIN_KEY);
         // With video and nothing new captured, there is nothing to encode until the still
         // repaint is due: skip the copy and compare of a whole frame.
         // (A viewer whose history was just reset, with `prev` cleared, always grabs.)
-        if video.is_some() && incremental && !prev.is_empty() && last_change.elapsed() < REFINE && !redo && drawn == last_drawn && !motion_due && !cap.lock().unwrap().fresh_since(seen) {
+        if video.is_some() && incremental && !prev.is_empty() && last_change.elapsed() < REFINE && !redo && drawn == last_drawn && !motion_due && !win_key_due && !cap.lock().unwrap().fresh_since(seen) {
             // (A Frame can name a frame this pump already took: back to the fallback poll.)
             arrived = false;
             continue;
@@ -911,6 +913,11 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         }
         if motion_due {
             pointer_motion(&mut u.buf, hidden);
+            u.rects += 1;
+        }
+        if win_key_due {
+            u.buf.extend_from_slice(&[0; 8]);
+            u.buf.extend_from_slice(&ENC_ITDA_WIN_KEY.to_be_bytes());
             u.rects += 1;
         }
         let ext = encs.contains(&ENC_EXT_DESKTOP_SIZE);
@@ -1065,6 +1072,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         if motion_due {
             motion_told = Some(hidden);
         }
+        win_key_told |= win_key_due;
         crate::trace::since("update", last_capture);
         prev.clear();
         prev.extend_from_slice(frame);

@@ -4,7 +4,7 @@
 'use strict';
 import './novnc.min.js';
 import { MonitorController, startMirror } from './monitors.js';
-import { WheelInput, macHost, hpKeys, macActions, macMenu, sendChord, sendMacAction } from './interaction.js';
+import { WheelInput, macHost, hpKeys, hpKeysym, winKeysym, macActions, macMenu, sendChord, sendMacAction } from './interaction.js';
 
 const $ = (s) => document.querySelector(s);
 // Language (web/i18n.js): the app's windows follow the app (window.ITDA_LANG); a browser follows
@@ -814,7 +814,13 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   // as Itda's server reads them, unless this connection is known to have fallen back to Screen
   // Sharing (before the mode is known too: the first ⌘C mustn't go as ⌥C).
   const sendKey = rfb.sendKey?.bind(rfb);
-  if (sendKey) rfb.sendKey = hpKeys(sendKey, () => S.rfb === rfb && macHost(S.host) && (S.hpActual || (hpExpected(S.host) && S.hpMode !== 'fallback')));
+  if (sendKey) rfb.sendKey = hpKeys(sendKey, () => {
+    if (S.rfb !== rfb) return null;
+    if (macHost(S.host)) return S.hpActual || (hpExpected(S.host) && S.hpMode !== 'fallback') ? hpKeysym : null;
+    // A Windows PC shared by Itda (it announces itself), not another VNC server.
+    if (S.host?.kind !== 'rdp' && isWin(S.host) && (rfb.itdaRelativeOk || rfb.itdaWinKey)) return (sym, code) => winKeysym(sym, code, rfb.itdaWinKey);
+    return null;
+  });
   let name = '';
   rfb.addEventListener('desktopname', (e) => { name = (e.detail && e.detail.name) || ''; });
   rfb.addEventListener('connect', () => {

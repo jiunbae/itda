@@ -64,14 +64,18 @@ RFB.prototype.itdaWheel = function(x,y,held,clicks,absolute=false) {
 // Motion Change (-257) carrying Itda's mark in y, and says with x whether its pointer is hidden
 // (x = 0: a game wants relative movement). While the page holds a pointer lock, noVNC's own
 // absolute mouse handling stands aside and the page sends movement through itdaRelative.
+// Windows key (ENC_ITDA_WIN_KEY, 'ITDK'): a server sharing a Windows PC answers with an empty
+// rectangle, and then takes XK_Hyper_L/R as that key (Super is a Mac's ⌘, which it may make Ctrl).
+const WIN_KEY=0x4954444b;
 const POINTER_MOTION=-257, ITDA_MARK=0x4954, sendEncodings=RFB.prototype._sendEncodings;
 RFB.prototype._sendEncodings=function(){
     const enc=RFB.messages.clientEncodings;
-    RFB.messages.clientEncodings=(sock,encs)=>enc(sock,[...encs,POINTER_MOTION]);
+    RFB.messages.clientEncodings=(sock,encs)=>enc(sock,[...encs,POINTER_MOTION,WIN_KEY]);
     try{return sendEncodings.call(this);}finally{RFB.messages.clientEncodings=enc;}
 };
 const handleRect=RFB.prototype._handleRect, handleMouse=RFB.prototype._handleMouse;
 RFB.prototype._handleRect=function(){
+    if(this._FBU.encoding===WIN_KEY){this.itdaWinKey=true;return true;}
     if(this._FBU.encoding!==POINTER_MOTION)return handleRect.call(this);
     if(this._FBU.y===ITDA_MARK){
         this.itdaRelativeOk=true;
