@@ -1163,7 +1163,7 @@ mod tests {
 
     /// A wrong password gets a refusal and nothing else: no picture, no place among the viewers.
     #[test]
-    fn a_wrong_password_is_refused() {
+    fn nothing_follows_a_refused_password() {
         use super::*;
         let cfg = Config { port: 0, password: "right-password".into(), ask: false, trust_near: false, cmd_as_ctrl: false, view_only: false, local_only: true };
         let peer: SocketAddr = "192.0.2.77:5000".parse().unwrap();
