@@ -8,11 +8,42 @@
 use crate::server::{Video, VideoEncode};
 use std::io;
 use std::sync::OnceLock;
+use std::time::Instant;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 
 const FPS: u64 = 60;
 const TICKS: i64 = 10_000_000 / FPS as i64; // 100 ns units per frame
+/// The most a slow stream's pictures may grow (reached at 15 frames a second): a larger one
+/// would take a slow link so long that the rate control (rate.rs) saw congestion in it.
+const MOST_PER_PICTURE: i64 = 4;
+
+/// How far apart frames come, in 100 ns units. The encoder gives each picture 1/60 of its
+/// bitrate however few there are (real sample times hardly change that), so 10 frames a second
+/// got a sixth of it. Never more than the last gap: the stream never exceeds its bitrate.
+struct Pace {
+    last: Option<Instant>,
+    gap: i64,
+}
+
+impl Pace {
+    fn new() -> Pace {
+        Pace { last: None, gap: TICKS }
+    }
+
+    fn frame(&mut self, now: Instant) {
+        let Some(last) = self.last.replace(now) else { return };
+        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((MOST_PER_PICTURE * TICKS) as u128) as i64;
+        let gap = gap.max(TICKS);
+        // Faster counts at once, slower bit by bit: a pause is no slow stream.
+        self.gap = if gap < self.gap { gap } else { self.gap + (gap - self.gap) / 4 };
+    }
+
+    /// What to ask of the encoder for `bps`.
+    fn ask(&self, bps: u32) -> u32 {
+        (bps as u64 * self.gap as u64 / TICKS as u64).min(u32::MAX as u64) as u32
+    }
+}
 
 struct Mft {
     t: IMFTransform,
@@ -33,6 +64,9 @@ pub struct H264 {
     /// ICodecAPI refused a bitrate change once (logged once).
     dynamic_failed: bool,
     frame: i64,
+    pace: Pace,
+    /// The bitrate the encoder was last given.
+    asked: u32,
     /// This encoder has given output: a forced key must start a fresh one (until then, its
     /// first output is an IDR anyway).
     produced: bool,
@@ -149,7 +183,7 @@ impl H264 {
             return Err("Media Foundation unavailable".into());
         }
         let mft = open(w, h, bitrate).map_err(|e| format!("H.264 encoder: {e}"))?;
-        Ok(H264 { mft, w, h, src: (src_w, src_h), small: Vec::new(), bitrate, start_bitrate: bitrate, dynamic_failed: false, frame: 0, produced: false, nv12: vec![0; w * h * 3 / 2] })
+        Ok(H264 { mft, w, h, src: (src_w, src_h), small: Vec::new(), bitrate, start_bitrate: bitrate, dynamic_failed: false, frame: 0, pace: Pace::new(), asked: bitrate, produced: false, nv12: vec![0; w * h * 3 / 2] })
     }
 
     /// BGRA (0x00RRGGBB) to NV12, BT.709 limited range: what decoders assume of an HD stream
@@ -181,10 +215,28 @@ impl H264 {
         }
     }
 
-    fn encode_frame(&mut self, px: &[u32], stride: usize, key: bool) -> windows::core::Result<Vec<u8>> {
-        if key && self.produced {
+    /// Give the running encoder its bitrate at this pace, unless it's about that already.
+    fn ask(&mut self) {
+        let ask = self.pace.ask(self.bitrate);
+        if ask.abs_diff(self.asked) <= self.asked / 32 {
+            return;
+        }
+        self.asked = ask;
+        if !mean_bitrate(&self.mft.t, ask) && !self.dynamic_failed {
+            self.dynamic_failed = true;
+            crate::log!("share: H.264 encoder can't change bitrate while running");
+        }
+    }
+
+    fn encode_at(&mut self, now: Instant, px: &[u32], stride: usize, key: bool) -> windows::core::Result<Vec<u8>> {
+        self.pace.frame(now);
+        // A bitrate set before the first picture has no effect on the encoder: make it again.
+        if (key && self.produced) || (!self.produced && self.asked != self.bitrate) {
             self.mft = open(self.w, self.h, self.bitrate)?;
-            (self.frame, self.produced) = (0, false);
+            (self.frame, self.produced, self.asked) = (0, false, self.bitrate);
+        }
+        if self.produced {
+            self.ask();
         }
         let (sw, sh) = self.src;
         if (sw & !1, sh & !1) != (self.w, self.h) {
@@ -270,17 +322,13 @@ impl VideoEncode for H264 {
     fn bitrate(&self) -> u32 {
         self.start_bitrate
     }
-    /// Through ICodecAPI on the running encoder when it allows that; else the next encoder
-    /// (made at the next forced key frame) starts at it.
+    /// From the next frame, through ICodecAPI on the running encoder when it allows that; else
+    /// the next encoder (made at the next forced key frame) starts at it.
     fn set_bitrate(&mut self, bps: u32) {
         self.bitrate = bps;
-        if !mean_bitrate(&self.mft.t, bps) && !self.dynamic_failed {
-            self.dynamic_failed = true;
-            crate::log!("share: H.264 encoder can't change bitrate while running");
-        }
     }
     fn encode(&mut self, px: &[u32], stride: usize, key: bool) -> io::Result<Vec<u8>> {
-        self.encode_frame(px, stride, key).map_err(io::Error::other)
+        self.encode_at(Instant::now(), px, stride, key).map_err(io::Error::other)
     }
 }
 
@@ -300,6 +348,7 @@ pub fn video(w: usize, h: usize, vw: usize, vh: usize) -> Option<Video> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// The SEI and IDR can use shorter prefixes than the parameter sets.
     #[test]
@@ -340,12 +389,76 @@ mod tests {
         assert!(next.len() < first.len(), "{} vs {}", next.len(), first.len());
         // The rate control's bitrate changes reach the running encoder.
         e.set_bitrate(1_000_000);
-        assert!(!e.dynamic_failed, "CODECAPI_AVEncCommonMeanBitRate refused");
         px[2000] ^= 0xffffff;
         e.encode(&px, 640, false).unwrap();
+        assert!(!e.dynamic_failed && e.asked < 4_000_000, "CODECAPI_AVEncCommonMeanBitRate refused");
         // Scaled: 640x360 frames as a 426x240 picture.
         let mut s = H264::scaled(640, 360, 426, 240, 1_000_000).unwrap();
         assert_eq!(s.size(), (426, 240));
         assert!(!s.encode(&px, 640, true).unwrap().is_empty() || !s.encode(&px, 640, false).unwrap().is_empty());
+    }
+
+    /// Mbit/s in each second of noise at `fps`, after a flat first picture (a large first one
+    /// is paid back over the next seconds).
+    fn noise(e: &mut H264, start: Instant, from: u64, fps: u64, secs: u64) -> Vec<f64> {
+        let (w, h) = e.src;
+        let mut seed = 7u32;
+        let mut sizes = Vec::new();
+        for i in 0..fps * secs {
+            let flat = from == 0 && i == 0;
+            let px: Vec<u32> = (0..w * h)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    if flat { 0x808080 } else { seed >> 8 }
+                })
+                .collect();
+            let now = start + Duration::from_secs(from) + Duration::from_micros(1_000_000 * i / fps);
+            sizes.push(e.encode_at(now, &px, w, flat).unwrap().len());
+        }
+        sizes.chunks(fps as usize).map(|c| c.iter().sum::<usize>() as f64 * 8.0 / 1e6).collect()
+    }
+
+    #[test]
+    fn pictures_grow_with_the_time_between_them() {
+        let mut now = Instant::now();
+        let mut pace = Pace::new();
+        let mut run = |ms: u64, n: usize| {
+            for _ in 0..n {
+                now += Duration::from_millis(ms);
+                pace.frame(now);
+            }
+            pace.ask(6_000_000) as f64 / 1e6
+        };
+        assert_eq!(run(10, 20), 6.0, "never less than asked");
+        assert!((run(33, 30) - 12.0).abs() < 0.3, "30 a second: twice as much each");
+        assert!((run(1000, 40) - 24.0).abs() < 0.1, "at most four times");
+        assert_eq!(run(16, 1), 6.0, "at once when it speeds up");
+        assert!(run(5000, 1) < 11.0, "one pause isn't a slow stream");
+    }
+
+    #[test]
+    fn a_slow_stream_gets_its_bitrate() {
+        let mut e = match H264::new(640, 360, 6_000_000) {
+            Ok(e) => e,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let start = Instant::now();
+        let slow = noise(&mut e, start, 0, 10, 6);
+        let fast = noise(&mut e, start, 6, 60, 3);
+        eprintln!("6 Mbit/s asked: {slow:.2?} at 10 frames a second, then {fast:.2?} at 60");
+        assert!(slow[3..].iter().all(|s| (3.0..6.6).contains(s)), "{slow:?}");
+        assert!(fast.iter().all(|s| (4.5..7.5).contains(s)), "{fast:?}");
+    }
+
+    #[test]
+    fn a_bitrate_set_before_the_first_picture_counts() {
+        let mut e = match H264::new(640, 360, 6_000_000) {
+            Ok(e) => e,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        e.set_bitrate(3_000_000);
+        let got = noise(&mut e, Instant::now(), 0, 60, 4);
+        eprintln!("3 Mbit/s asked before the first picture: {got:.2?}");
+        assert!(got[2..].iter().all(|s| *s < 3.6), "{got:?}");
     }
 }
