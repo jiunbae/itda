@@ -979,7 +979,7 @@ I18N.add('en', {
   'viewer.hp.info.setup': 'Set up high-performance',
   'viewer.hp.info.check': 'Check again',
   'viewer.hp.info.retry': 'Retry high-performance',
-  'viewer.hp.info.access': 'Keyboard and mouse control (Accessibility) is off on the remote Mac, or allowed for some apps only. The screen may be visible while keyboard and mouse control are unavailable.',
+  'viewer.hp.info.access': 'Accessibility is off on the remote Mac, or allowed for some apps only. The screen may be visible while keyboard and mouse control are unavailable.',
   'viewer.hp.info.opening': 'Opening settings on the remote Mac…',
   'viewer.hp.info.opened': 'Settings opened on the remote Mac. Allow Itda there.',
   'viewer.hp.quality.current': 'Current capture',

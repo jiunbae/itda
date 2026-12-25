@@ -979,7 +979,7 @@ I18N.add('ko', {
   'viewer.hp.info.setup': '고성능 설정',
   'viewer.hp.info.check': '다시 확인',
   'viewer.hp.info.retry': '고성능 다시 시도',
-  'viewer.hp.info.access': '원격 Mac에서 키보드·마우스 조작(손쉬운 사용) 권한이 꺼져 있거나 일부 앱에만 허용되어 있습니다. 화면이 보여도 키보드와 마우스를 사용할 수 없을 수 있습니다.',
+  'viewer.hp.info.access': '원격 Mac에서 손쉬운 사용 권한이 꺼져 있거나 일부 앱에만 허용되어 있습니다. 화면이 보여도 키보드와 마우스를 사용할 수 없을 수 있습니다.',
   'viewer.hp.info.opening': '원격 Mac에서 설정을 여는 중…',
   'viewer.hp.info.opened': '원격 Mac에서 설정을 열었습니다. 그 Mac에서 Itda를 허용하세요.',
   'viewer.hp.quality.current': '현재 캡처',
