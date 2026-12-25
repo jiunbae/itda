@@ -642,8 +642,6 @@ fn small_change(w: usize, h: usize) -> usize {
 }
 /// The most bytes such a lossless change may take (else video is cheaper and goes instead).
 const SMALL_BYTES: usize = 64 * 1024;
-/// Largest picture sent as video (hardware encoders and the viewers' decoders handle this).
-const VIDEO_MAX: usize = 4096;
 
 /// The bitrate a viewer's video starts at, and the most its rate control (rate.rs) asks for:
 /// about 2 bits a pixel a second, within 3–16 Mbit/s (a 4K screen: 16, 1080p: 4). It was
@@ -1045,7 +1043,6 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         }
         let full = !incremental || prev.len() != frame.len();
         let zrle = encs.contains(&ENC_ZRLE);
-        let want_video = video_ok && encs.contains(&ENC_H264) && w <= VIDEO_MAX && h <= VIDEO_MAX;
         // The picture size: the screen's, or for a viewer that scales video what the bitrate
         // can fill. (The rate control's ceiling is the screen's: it stays the same for any size.)
         let ceiling = video_bitrate(w, h);
@@ -1054,6 +1051,8 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         } else {
             (w & !1, h & !1)
         };
+        // (The picture's size, not the screen's: a 5120-wide one is sent smaller.)
+        let want_video = video_ok && encs.contains(&ENC_H264) && coded.0.max(coded.1) <= crate::vscale::MOST;
         let was_cap = std::mem::replace(&mut bitrate_cap, if encs.contains(&ENC_ITDA_SCALED_VIDEO) && scaler.view_limited() { video_bitrate(coded.0, coded.1) } else { u32::MAX });
         if bitrate_cap != was_cap {
             if let (Some(r), Some(v)) = (rate.as_ref(), video.as_mut().filter(|v| v.size() == coded)) {
