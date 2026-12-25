@@ -1513,15 +1513,16 @@ mod tests {
     #[test]
     fn scaled_video_for_viewers_that_scale() {
         use super::*;
-        let (w, h) = (1920, 1080);
-        let frame: Vec<u32> = (0..w * h).map(|i| if (i % w / 64 + i / w / 64) % 2 == 0 { 0xffffff } else { 0x202020 }).collect();
         let half = crate::enc::ENC_ITDA_VIEW_SCALE + 500;
-        for (encs, picture) in [
-            (vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE], (1440, 810)),
-            (vec![ENC_H264, ENC_ZRLE], (1920, 1080)),
+        for ((w, h), encs, picture) in [
+            ((1920, 1080), vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE], (1440, 810)),
+            ((1920, 1080), vec![ENC_H264, ENC_ZRLE], (1920, 1080)),
             // Shown at half size: no larger than that.
-            (vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE, half], (960, 540)),
+            ((1920, 1080), vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE, half], (960, 540)),
+            // Wider than an encoder takes: the picture isn't.
+            ((5120, 1440), vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE], (3840, 1080)),
         ] {
+            let frame: Vec<u32> = (0..w * h).map(|i| if (i % w / 64 + i / w / 64) % 2 == 0 { 0xffffff } else { 0x202020 }).collect();
             let cap = Mutex::new(platform::fixed_capture(w, h, frame.clone()));
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
