@@ -14,11 +14,15 @@
 //!
 //! A viewer may also say how large it shows the screen (ENC_ITDA_VIEW_SCALE): a 4K screen in a
 //! 1280-pixel-wide window needs no more than 1/3 of it, whatever the bitrate allows.
+//!
+//! A screen wider or taller than an encoder takes (MOST) goes out at a step that isn't.
 
 use std::time::{Duration, Instant};
 
 /// Scale steps (numerator, denominator), largest first.
 pub const STEPS: [(usize, usize); 5] = [(1, 1), (3, 4), (2, 3), (1, 2), (1, 3)];
+/// Largest picture sent as video (hardware encoders and the viewers' decoders handle this).
+pub const MOST: usize = 4096;
 /// Bits a second per pixel of the budget, as a fraction (3.5): a 4K screen at its 16 Mbit/s
 /// goes out at 2/3 (2560x1440), 1080p at its 4.1 Mbit/s at 3/4 (1440x810).
 const BITS_PER_PIXEL: (u64, u64) = (7, 2);
@@ -53,9 +57,17 @@ fn fit(w: usize, h: usize, budget: u64, margin: f64) -> usize {
     (0..STEPS.len()).find(|&i| pixels(w, h, i) as f64 * margin <= budget as f64).unwrap_or(STEPS.len() - 1)
 }
 
+/// The largest step within MOST (the smallest when none is: no video then).
+fn within(w: usize, h: usize) -> usize {
+    (0..STEPS.len()).find(|&i| {
+        let (sw, sh) = scaled(w, h, i);
+        sw <= MOST && sh <= MOST
+    }).unwrap_or(STEPS.len() - 1)
+}
+
 /// The step for a w×h screen at `bps`, without hysteresis.
 pub fn choose(w: usize, h: usize, bps: u32) -> usize {
-    fit(w, h, budget(bps), 1.0)
+    fit(w, h, budget(bps), 1.0).max(within(w, h))
 }
 
 /// The smallest step a viewer showing the screen at `view` (thousandths of its size) still
@@ -98,7 +110,7 @@ impl Scaler {
         }
         let b = budget(bps);
         let result = self.step_for(w, h, b, bps, max, now);
-        self.by_view = self.view > 0 && self.step >= self.view && fit(w, h, b, 1.0) < self.step;
+        self.by_view = self.view > 0 && self.step >= self.view && fit(w, h, b, 1.0).max(within(w, h)) < self.step;
         result
     }
 
@@ -109,11 +121,12 @@ impl Scaler {
     }
 
     fn step_for(&mut self, w: usize, h: usize, b: u64, bps: u32, max: u32, now: Instant) -> (usize, usize) {
-        let down = fit(w, h, b, 1.0).max(self.view);
+        let least = self.view.max(within(w, h));
+        let down = fit(w, h, b, 1.0).max(least);
         let target = if down > self.step {
             down
         } else if down < self.step {
-            fit(w, h, b, if bps >= max { 1.0 } else { UP_MARGIN }).max(self.view).min(self.step)
+            fit(w, h, b, if bps >= max { 1.0 } else { UP_MARGIN }).max(least).min(self.step)
         } else {
             self.step
         };
@@ -305,6 +318,34 @@ mod tests {
         assert_eq!(sc.size(3840, 2160, 3_000_000, MAX, t3 + s(2.0)), (1280, 720));
         // Another screen size starts over at once.
         assert_eq!(sc.size(1920, 1080, MAX, MAX, t3 + s(2.5)), (1920, 1080));
+    }
+
+    /// However much the bitrate allows, never a picture larger than an encoder takes.
+    #[test]
+    fn a_very_wide_screen_stays_within_the_encoder() {
+        let s = |secs: f64| Duration::from_secs_f64(secs);
+        const PLENTY: u32 = 100_000_000;
+        let t0 = Instant::now();
+        for (w, h, picture) in [
+            (5120, 1440, (3840, 1080)),
+            (5120, 800, (3840, 600)),
+            (6016, 3384, (4010, 2256)),
+            (7680, 2160, (3840, 1080)),
+            (1440, 5120, (1080, 3840)),
+            (4096, 2160, (4096, 2160)),
+        ] {
+            let mut sc = Scaler::new(t0);
+            assert_eq!(sc.size(w, h, PLENTY, PLENTY, t0), picture);
+            assert!(!sc.view_limited());
+            // Down with the bitrate, and back up no further than that.
+            sc.size(w, h, 1_000_000, PLENTY, t0 + s(6.0));
+            let low = sc.size(w, h, 1_000_000, PLENTY, t0 + s(9.0));
+            assert!(low.0 < picture.0, "{w}x{h}: {low:?}");
+            sc.size(w, h, PLENTY, PLENTY, t0 + s(20.0));
+            assert_eq!(sc.size(w, h, PLENTY, PLENTY, t0 + s(23.0)), picture);
+        }
+        // Past three times that, no step is small enough.
+        assert!(Scaler::new(t0).size(15360, 2160, PLENTY, PLENTY, t0).0 > MOST);
     }
 
     #[test]
