@@ -260,14 +260,12 @@ pub(super) fn handle(v: Value, target: &EventLoopWindowTarget<Wake>) {
                 }
                 open(target)?;
                 if let Some(permission) = v["permission"].as_str() {
-                    request(permission)?;
-                    start_guide(permission, target)?;
+                    ask(permission, target)?;
                 }
             }
             "permission_request" => {
                 let permission = v["permission"].as_str().unwrap_or("");
-                request(permission)?;
-                start_guide(permission, target)?;
+                ask(permission, target)?;
             }
             "permission_status" => {
                 // Manual checks may be frequent; the ordinary poll remains bounded.
@@ -338,14 +336,29 @@ fn restart_app() -> Result<(), String> {
     })
 }
 
-fn request(permission: &str) -> Result<(), String> {
+/// Ask macOS for a permission, then show its list in System Settings with the guide beside it.
+/// Settings opens last: creating the guide's web view brings Itda to the front, which left a
+/// Settings window that was already open behind Itda.
+fn ask(permission: &str, target: &EventLoopWindowTarget<Wake>) -> Result<(), String> {
+    let url = request(permission)?;
+    let guide = start_guide(permission, target);
+    std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn()
+        .map(crate::tunnel::reap_detached)
+        .map_err(|e| e.to_string())?;
+    guide
+}
+
+/// Register the request with macOS; returns the address of the permission's list in Settings.
+fn request(permission: &str) -> Result<&'static str, String> {
     crate::host_mac::capture_support().map_err(str::to_owned)?;
     if matches!(permission, "screen" | "access") {
         let _ = std::fs::write(pending_marker(), permission);
         REQUESTED.with(|r| *r.borrow_mut() = Some(permission.into()));
         REQUEST_SEQ.with(|r| r.set(r.get().wrapping_add(1)));
     }
-    let url = match permission {
+    Ok(match permission {
         "screen" => {
             crate::host_mac::request_permission("screen");
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -355,13 +368,7 @@ fn request(permission: &str) -> Result<(), String> {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         }
         _ => return Err(tr!("hp.badPermission").into()),
-    };
-    std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .spawn()
-        .map(crate::tunnel::reap_detached)
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    })
 }
 pub(super) fn event(id: WindowId, event: &WindowEvent<'_>) -> bool {
     if GUIDE.with(|g| g.borrow().as_ref().is_some_and(|g| g.pane.window.id() == id)) {
@@ -642,8 +649,7 @@ fn guide_granted(permission: &str) -> (bool, bool) {
 fn advance(permission: &str, target: &EventLoopWindowTarget<Wake>) {
     let other = if permission == "screen" { "access" } else { "screen" };
     if !guide_granted(other).0 {
-        let next = request(other).and_then(|()| start_guide(other, target));
-        if let Err(e) = next {
+        if let Err(e) = ask(other, target) {
             guide_reply(json!({"type":"guide","state":e,"error":true}));
             close_guide();
         }
