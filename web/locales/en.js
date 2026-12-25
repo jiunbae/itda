@@ -810,6 +810,7 @@ I18N.add('en', {
   'viewer.kindText.linuxSsh': 'Linux · SSH encrypted',
 
   'viewer.hosts.noneAllowed': 'The Itda owner hasn’t shared any devices with this browser.',
+  'viewer.hosts.none': 'Devices saved in the Itda app appear here. To see the Windows PC running Itda itself, turn on Share → Share this PC in Itda on that PC, then refresh.',
   'viewer.hosts.add': 'Add device',
   'viewer.hosts.addSub': 'Mac or Windows PC',
   'viewer.hosts.open': 'Open {name}',

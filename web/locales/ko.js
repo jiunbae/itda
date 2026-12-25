@@ -810,6 +810,7 @@ I18N.add('ko', {
   'viewer.kindText.linuxSsh': 'Linux · SSH 암호화',
 
   'viewer.hosts.noneAllowed': 'Itda에서 브라우저에 공유한 기기가 없습니다.',
+  'viewer.hosts.none': 'Itda 앱에 저장한 기기가 여기에 나옵니다. Itda가 켜진 Windows PC의 화면을 보려면 그 PC의 Itda에서 ‘공유 → 이 PC 공유’를 켠 뒤 새로 고치세요.',
   'viewer.hosts.add': '기기 추가',
   'viewer.hosts.addSub': 'Mac 또는 Windows PC',
   'viewer.hosts.open': '{name} 열기',
