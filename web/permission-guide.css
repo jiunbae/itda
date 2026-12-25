@@ -2,6 +2,7 @@
 *{box-sizing:border-box}body{margin:0;user-select:none;-webkit-user-select:none}main{padding:16px 16px 18px}
 .step{margin:0;font-size:11px;font-weight:600;color:var(--accent)}h1{font-size:16px;margin:4px 0 6px;line-height:1.35}.lead{margin:0 0 12px;color:var(--muted);font-size:12px;line-height:1.55}
 .pull{display:flex;gap:10px;align-items:center;padding:11px 12px;border-radius:11px;background:var(--soft)}.pull b{display:block;font-size:13px;margin-bottom:3px}.pull span{font-size:11.5px;color:var(--muted);line-height:1.5}.pull .name{color:var(--text);font-size:inherit}
+.per-app{padding:11px 12px;border-radius:11px;background:var(--soft)}.per-app ol{margin:0;padding-left:18px;font-size:13px;line-height:1.6}.per-app li+li{margin-top:5px}.per-app p{margin:9px 0 0;font-size:11.5px;color:var(--muted);line-height:1.55}.per-app .partial{margin:0 0 9px;color:var(--text);font-weight:600}
 .arrow{font-size:26px;color:var(--accent);animation:nudge 1.2s ease-in-out infinite}.arrow.right{animation-name:nudge-r}
 @keyframes nudge{50%{transform:translateX(-5px)}}@keyframes nudge-r{50%{transform:translateX(5px)}}
 .app{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;margin:12px 0;padding:14px 10px 10px;border:1.5px dashed var(--accent);border-radius:14px;background:var(--card);color:var(--text);cursor:grab;font:inherit;touch-action:none;-webkit-user-drag:none}
