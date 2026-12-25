@@ -64,7 +64,7 @@ impl Rate {
     /// Starting (and highest) bitrate.
     pub fn new(max: u32, now: Instant) -> Rate {
         let min = (max / FLOOR_SHARE).max(FLOOR).min(max);
-        Rate { max, min, cur: max, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, last_tick: now, last_down: None, last_change: now, spare: true, quiet: Duration::ZERO, spare_after: SPARE_AFTER }
+        Rate { max, min, cur: max, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, last_tick: now, last_down: None, last_change: now, spare: false, quiet: Duration::ZERO, spare_after: SPARE_AFTER }
     }
 
     pub fn bitrate(&self) -> u32 {
@@ -250,8 +250,10 @@ mod tests {
     fn larger_pictures_only_on_a_link_with_room() {
         let mut t = Instant::now();
         let mut r = Rate::new(20_000_000, t);
-        run(&mut r, &mut t, 10, 30 * MS, false);
-        assert!(r.spare(), "from the start, on a link that carries them");
+        run(&mut r, &mut t, 3, 30 * MS, false);
+        assert!(!r.spare(), "not before the link has shown it");
+        run(&mut r, &mut t, 7, 30 * MS, false);
+        assert!(r.spare(), "on a link that carries them");
         // Seconds until they're tried again after the link filled.
         let mut again = || {
             run(&mut r, &mut t, 2, 200 * MS, false);
