@@ -226,7 +226,7 @@ I18N.add('en', {
   'share.vnc.newPassword': 'New password',
   'share.vnc.nearbyName': 'Other Itdas list it under Nearby as {name} (Windows · Itda). Leave the account name empty and enter just this password.',
   'share.vnc.ask': 'Ask every time',
-  'share.vnc.ask.desc': 'When someone tries to connect, this PC asks whether to allow it (recommended)',
+  'share.vnc.ask.desc': 'When someone tries to connect, this PC asks whether to allow it (recommended). It doesn’t ask for the web viewer, which signs in with the access PIN.',
   'share.vnc.trustNear': 'Don’t ask for my devices',
   'share.vnc.trustNear.desc': 'Devices on the same Wi-Fi or wired network and your Tailscale devices connect right away with the right sharing password. Turn this off on networks others use, like a café or office (an address alone can’t tell whether a device is yours).',
   'share.vnc.cmdAsCtrl': 'Mac ⌘ as Ctrl',
