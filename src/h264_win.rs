@@ -68,7 +68,10 @@ pub struct H264 {
     dynamic_failed: bool,
     frame: i64,
     pace: Pace,
-    /// The bitrate the encoder was last given.
+    /// The bitrate the encoder was last given. One given before the first picture has no effect,
+    /// which is left so: a new picture size starts with a large picture, and charged to the low
+    /// bitrate of a slow link it leaves the next seconds of scrolling text at the worst quality
+    /// (1 dB lower over 2 Mbit/s). The rate control's next change reaches the encoder.
     asked: u32,
     /// This encoder has given output: a forced key must start a fresh one (until then, its
     /// first output is an IDR anyway).
@@ -233,8 +236,7 @@ impl H264 {
 
     fn encode_at(&mut self, now: Instant, px: &[u32], stride: usize, key: bool) -> windows::core::Result<Vec<u8>> {
         self.pace.frame(now);
-        // A bitrate set before the first picture has no effect on the encoder: make it again.
-        if (key && self.produced) || (!self.produced && self.asked != self.bitrate) {
+        if key && self.produced {
             self.mft = open(self.w, self.h, self.bitrate)?;
             (self.frame, self.produced, self.asked) = (0, false, self.bitrate);
         }
@@ -329,6 +331,9 @@ impl VideoEncode for H264 {
     /// the next encoder (made at the next forced key frame) starts at it.
     fn set_bitrate(&mut self, bps: u32) {
         self.bitrate = bps;
+        if !self.produced {
+            self.asked = bps;
+        }
     }
     fn set_spare(&mut self, spare: bool) {
         self.pace.most = if spare { MOST_PER_PICTURE } else { 1 };
