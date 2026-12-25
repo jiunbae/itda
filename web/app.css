@@ -416,7 +416,9 @@ fieldset.web-devices { display: flex; flex-wrap: wrap; gap: 8px 16px; min-inline
 .viewers .i { color: var(--warn); }
 .viewers span { color: var(--text-2); font-size: 13px; }
 .viewers .btn { margin-left: auto; }
-.kind-seg { width: fit-content; }
+/* Five names don't fit on one line of the dialog: whole names move to the next line, never half of one. */
+.kind-seg { width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.kind-seg button { white-space: nowrap; }
 .url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pin-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pin-row > span { color: var(--text-2); font-size: 13px; }
