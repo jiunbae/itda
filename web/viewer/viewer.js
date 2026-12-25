@@ -385,7 +385,7 @@ function renderHosts() {
             ${h.has_pw ? `<span class="kind">${esc(KIND_TEXT(h))}</span>` : `<span class="warn">${T('viewer.hosts.needPw')}</span>`}</div>
         </button>
         ${h.this || S.canEdit === false ? '' : `<button class="more" data-edit="${esc(h.id)}" title="${T('viewer.hosts.edit')}" aria-label="${T('viewer.hosts.editName', { name: esc(h.label) })}">${icon('edit')}</button>`}
-      </div>`).join('') + add;
+      </div>`).join('') + add + (S.hosts.length ? '' : `<p class="none">${T('viewer.hosts.none')}</p>`);
   el.querySelectorAll('img').forEach((img) => {
     const old = shown.get(img.getAttribute('src'));
     if (old) img.replaceWith(old);
@@ -906,7 +906,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
       if (code === 4099 && reason && !recovering) return status('error', () => say()[0], () => say()[1], code);
       // No reason given: the device dropped, or the computer running Itda went away (asleep,
       // Itda quit, this phone on another network). Find out which, and keep trying.
-      recover(h, gen);
+      recover(h, gen, known ? code : 0);
     }, 50);
   });
   rfb.addEventListener('clipboard', (e) => {
@@ -952,20 +952,21 @@ function lockedDrop(h, info) {
 // cancellable request) and one timer at a time. The attempt count grows the wait (2, 4,
 // 8 … 30 s) across automatic reconnects of the same screen. Opening a new attempt
 // manually, connecting successfully, leaving the screen or signing in again ends it.
-const rec = { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false };
+const rec = { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false, why: 0 };
 function endRecovery() {
   clearTimeout(rec.timer);
   rec.ctl?.abort();
-  Object.assign(rec, { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false });
+  Object.assign(rec, { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false, why: 0 });
 }
 
 // A drop with no reason: find out what happened, say what to do, and keep trying while the
 // page is visible. The session cookie is kept: when the computer is back and the session
 // still valid the screen reopens by itself; a session that ended goes to sign-in (with the
 // transport notice the sign-in page shows), and nothing more is asked after that.
-function recover(h, gen) {
+// `why`: the close code of a device that answered no, or not at all, when it was tried again.
+function recover(h, gen, why = 0) {
   if (rec.h?.id !== h.id) Object.assign(rec, { n: 0, away: false });
-  Object.assign(rec, { h, gen });
+  Object.assign(rec, { h, gen, why });
   recoverStep();
 }
 
@@ -1000,7 +1001,8 @@ async function recoverStep() {
   const [title, text] = state === 'offline' ? [T('viewer.recover.offline.title'), T('viewer.recover.offline.text')]
     : state === 0 ? [T('viewer.recover.away.title'), T('viewer.recover.away.text')]
       : state !== 200 ? [T('viewer.recover.error.title'), T('viewer.recover.error.text', { code: state })]
-        : [T('viewer.status.dropped', { name: h.label }), T('viewer.recover.dropped.text')];
+        // (What to check there: sharing turned off on that PC, say, stays so until it's turned on.)
+        : CLOSE_TEXT[rec.why]?.(h) || [T('viewer.status.dropped', { name: h.label }), T('viewer.recover.dropped.text')];
   status('error', title, `${text} ${T('viewer.recover.retryIn', { count: wait })}`, 0);
   rec.timer = setTimeout(() => {
     rec.timer = 0;

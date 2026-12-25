@@ -100,6 +100,7 @@ svg.ic.osm .cut { fill: var(--os-cut, #fff); }
 .host.add svg.ic { width: 28px; height: 28px; color: var(--accent); }
 .host.add b { color: var(--fg); }
 .host.add span { font-size: 13px; }
+.hosts .none { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 14px; }
 
 /* tabs, hint, accounts */
 .tabs { display: flex; gap: 4px; padding: 3px; margin: 2px 0 14px; background: var(--surface-2); border-radius: 12px; width: fit-content; }
