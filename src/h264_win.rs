@@ -35,6 +35,8 @@ impl FrameClock {
     }
 }
 
+thread_local!(static TRY: std::cell::Cell<(Option<u32>, Option<u32>, u64)> = const { std::cell::Cell::new((None, None, 60)) });
+
 struct Mft {
     t: IMFTransform,
     provides_samples: bool,
@@ -54,8 +56,8 @@ pub struct H264 {
     /// ICodecAPI refused a bitrate change once (logged once).
     dynamic_failed: bool,
     clock: FrameClock,
-    /// Trying out: (real sample times, bitrate scaled for the frame rate), frames so far.
-    try_: (bool, bool),
+    /// Trying out: a frame's time.
+    try_: i64,
     n: i64,
     /// This encoder has given output: a forced key must start a fresh one (until then, its
     /// first output is an IDR anyway).
@@ -130,7 +132,15 @@ fn open(w: usize, h: usize, bitrate: u32) -> windows::core::Result<Mft> {
             crate::log!("share: H.264 encoder keeps its own number of reference pictures");
         }
         let size = ((w as u64) << 32) | h as u64;
-        let rate = (FPS << 32) | 1;
+        let (mode, buffer, fps) = TRY.get();
+        if let Some(m) = mode {
+            if !codec_u32(&t, &CODECAPI_AVEncCommonRateControlMode, m) { eprintln!("TRY mode {m} refused"); }
+            if !codec_u32(&t, &CODECAPI_AVEncCommonMeanBitRate, bitrate) { eprintln!("TRY mean refused"); }
+        }
+        if let Some(b) = buffer {
+            if !codec_u32(&t, &CODECAPI_AVEncCommonBufferSize, b) { eprintln!("TRY buffer {b} refused"); }
+        }
+        let rate = (fps << 32) | 1;
         let out = MFCreateMediaType()?;
         out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
@@ -173,7 +183,7 @@ impl H264 {
             return Err("Media Foundation unavailable".into());
         }
         let mft = open(w, h, bitrate).map_err(|e| format!("H.264 encoder: {e}"))?;
-        Ok(H264 { mft, w, h, src: (src_w, src_h), small: Vec::new(), bitrate, start_bitrate: bitrate, dynamic_failed: false, clock: FrameClock::default(), try_: (true, false), n: 0, produced: false, nv12: vec![0; w * h * 3 / 2] })
+        Ok(H264 { mft, w, h, src: (src_w, src_h), small: Vec::new(), bitrate, start_bitrate: bitrate, dynamic_failed: false, clock: FrameClock::default(), try_: TICKS, n: 0, produced: false, nv12: vec![0; w * h * 3 / 2] })
     }
 
     /// BGRA (0x00RRGGBB) to NV12, BT.709 limited range: what decoders assume of an HD stream
@@ -229,10 +239,9 @@ impl H264 {
             buf.SetCurrentLength(self.nv12.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buf)?;
-            let t = self.clock.next(Instant::now());
-            sample.SetSampleTime(if self.try_.0 { t } else { self.n * TICKS })?;
+            sample.SetSampleTime(self.n * self.try_)?;
             self.n += 1;
-            sample.SetSampleDuration(TICKS)?;
+            sample.SetSampleDuration(self.try_)?;
             self.mft.t.ProcessInput(0, &sample, 0)?;
             let mut out = Vec::new();
             loop {
@@ -386,28 +395,38 @@ mod tests {
 
     #[test]
     fn a_slow_stream_gets_its_bitrate() {
-        use std::time::Duration;
         let (w, h) = (640, 360);
-        let mut seed = 7u32;
-        // A flat first picture leaves no debt; the noise takes at least 41 kbit a picture.
-        for (bps, real, scaled, fps) in [
-            (6_000_000u32, false, false, 60u64), (12_000_000, false, false, 60),
-            (6_000_000, false, false, 10), (6_000_000, true, false, 10), (6_000_000, false, true, 10), (6_000_000, true, true, 10),
-        ] {
-            let mut e = H264::new(w, h, bps).unwrap();
-            e.try_ = (real, scaled);
-            if scaled {
-                assert!(mean_bitrate(&e.mft.t, bps * 60 / fps as u32));
-            }
-            let start = Instant::now();
-            let mut sizes = Vec::new();
-            for i in 0..6 * fps {
-                let px: Vec<u32> = (0..w * h).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); if i == 0 { 0x808080 } else { seed >> 8 } }).collect();
-                std::thread::sleep((start + Duration::from_micros(1_000_000 / fps * i)).saturating_duration_since(Instant::now()));
-                sizes.push(e.encode(&px, w, i == 0).unwrap().len() * 8);
-            }
-            let secs: Vec<usize> = sizes.chunks(fps as usize).map(|c| c.iter().sum::<usize>() / 1000).collect();
-            eprintln!("TRY {bps} real={real} scaled={scaled} fps={fps} took {:.1}s kbit each second {secs:?}", start.elapsed().as_secs_f64());
+        // name, mode, buffer, declared fps, real fps, asked at the start, asked after 3 s
+        const M: u32 = 1_000_000;
+        let mut all = Vec::new();
+        for mode in [None, Some(0), Some(1), Some(2), Some(4)] {
+            all.push(("change", mode, None, 60u64, 60u64, 6 * M, Some(3 * M)));
+            all.push(("change", mode, None, 60, 60, 6 * M, Some(12 * M)));
+            all.push(("slow", mode, None, 60, 10, 6 * M, None));
+            all.push(("slow, more", mode, None, 60, 10, 6 * M, Some(24 * M)));
+        }
+        for mode in [None, Some(0), Some(2)] {
+            all.push(("declared", mode, None, 10, 10, 6 * M, None));
+            all.push(("start x6", mode, None, 60, 10, 36 * M, None));
+            all.push(("buffer", mode, Some(12 * M), 60, 10, 6 * M, None));
+        }
+        for part in all.chunks(4) {
+            std::thread::scope(|sc| for &(name, mode, buffer, says, fps, bps, then) in part {
+                sc.spawn(move || {
+                    TRY.set((mode, buffer, says));
+                    let mut e = match H264::new(w, h, bps) { Ok(e) => e, Err(e) => return eprintln!("TRY {name} mode={mode:?}: {e}") };
+                    e.try_ = 10_000_000 / fps as i64;
+                    let (mut seed, mut ok) = (7u32, None);
+                    let mut sizes = Vec::new();
+                    for i in 0..6 * fps {
+                        if i == 3 * fps { ok = then.map(|b| mean_bitrate(&e.mft.t, b)); }
+                        let px: Vec<u32> = (0..w * h).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); if i == 0 { 0x808080 } else { seed >> 8 } }).collect();
+                        sizes.push(e.encode(&px, w, i == 0).unwrap().len() * 8);
+                    }
+                    let secs: Vec<usize> = sizes.chunks(fps as usize).map(|c| c.iter().sum::<usize>() / 1000).collect();
+                    eprintln!("TRY {name} mode={mode:?} buffer={buffer:?} says={says} fps={fps} bps={bps} then={then:?} {ok:?} {secs:?}");
+                });
+            });
         }
         panic!("only measuring");
     }
