@@ -22,6 +22,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ENV_SECRET: &str = "ITDA_ASKPASS_SECRET";
 const ENV_KEYPASS: &str = "ITDA_ASKPASS_KEYPASS";
 const ENV_HOST_KEY: &str = "ITDA_ASKPASS_HOST_KEY";
+/// Whose password ENV_SECRET is: the ssh arguments naming the device, as JSON.
+const ENV_TARGET: &str = "ITDA_ASKPASS_TARGET";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct HostKey {
@@ -133,7 +135,7 @@ fn ssh_command_with_check(c: &SshCfg, check: &str) -> io::Result<Command> {
         .args(if c.user.is_empty() { None } else { Some(["-l", c.user.as_str()]) }.into_iter().flatten())
         .env("LC_ALL", "C")
         .env("SSH_ASKPASS", std::env::current_exe()?).env("SSH_ASKPASS_REQUIRE", "force")
-        .env(ENV_SECRET, &c.pass).env(ENV_KEYPASS, &c.key_pass).env_remove(ENV_HOST_KEY);
+        .env(ENV_SECRET, &c.pass).env(ENV_KEYPASS, &c.key_pass).env(ENV_TARGET, target_args(c)).env_remove(ENV_HOST_KEY);
     if !c.key.is_empty() { cmd.arg("-i").arg(&c.key).args(["-o", "IdentitiesOnly=yes"]); }
     quiet(&mut cmd);
     Ok(cmd)
@@ -599,6 +601,46 @@ impl Drop for Tunnel {
     }
 }
 
+/// The arguments that name a device to ssh, its host last.
+fn target_args(c: &SshCfg) -> String {
+    let mut args = vec!["-p".to_string(), c.port.to_string()];
+    if !c.user.is_empty() {
+        args.extend(["-l".to_string(), c.user.clone()]);
+    }
+    args.push(c.host.clone());
+    serde_json::to_string(&args).unwrap_or_default()
+}
+
+/// The host whose login a prompt is about: "me@host's password: ", or "(me@host) ..." before a
+/// text the server chose. Nothing for a question about a key, or from an older ssh that
+/// passes the server's text on alone.
+fn asking_host(prompt: &str) -> Option<&str> {
+    let login = match prompt.strip_prefix('(') {
+        Some(rest) => rest.split_once(") ")?.0,
+        None => prompt.trim_end().strip_suffix("'s password:")?,
+    };
+    login.rsplit_once('@').map(|(_, host)| host)
+}
+
+/// Which secret answers `prompt`, if any: the password only for the device it belongs to.
+/// ssh also runs this program for a jump host's questions. `resolve` gives the address ssh's
+/// own settings (HostName) turn `target` into, which is the one it then shows.
+fn secret_for(prompt: &str, target: &str, resolve: impl FnOnce() -> Option<String>) -> Option<&'static str> {
+    match asking_host(prompt) {
+        Some(host) => (host.eq_ignore_ascii_case(target) || resolve().is_some_and(|r| host.eq_ignore_ascii_case(&r))).then_some(ENV_SECRET),
+        None if prompt.to_ascii_lowercase().contains("passphrase") => Some(ENV_KEYPASS),
+        None => Some(ENV_SECRET),
+    }
+}
+
+/// The address ssh connects to for these arguments, after its config files.
+fn resolved_host(args: &[String]) -> Option<String> {
+    let mut cmd = Command::new(ssh_exe()?);
+    cmd.arg("-G").args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    let out = quiet(&mut cmd).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(|h| h.trim().to_string()))
+}
+
 /// `itda --askpass <prompt>`: ssh asks for a secret; answer from the environment.
 pub fn askpass(prompt: &str) -> i32 {
     let p = prompt.to_ascii_lowercase();
@@ -611,7 +653,10 @@ pub fn askpass(prompt: &str) -> i32 {
         }
         return 1;
     }
-    let secret = std::env::var(if p.contains("passphrase") { ENV_KEYPASS } else { ENV_SECRET }).unwrap_or_default();
+    let args: Vec<String> = std::env::var(ENV_TARGET).ok().and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default();
+    let target = args.last().map_or("", String::as_str);
+    let Some(name) = secret_for(prompt, target, || resolved_host(&args)) else { return 1 };
+    let secret = std::env::var(name).unwrap_or_default();
     if secret.is_empty() {
         return 1;
     }
@@ -714,6 +759,30 @@ mod tests {
         }
         // (Other tests open and close a few meanwhile.)
         assert!(count() < before + 1000, "{before} handles, then {}", count());
+    }
+
+    #[test]
+    fn a_password_goes_only_to_the_device_it_belongs_to() {
+        let ask = |prompt: &str| secret_for(prompt, "Mac.local", || Some("10.0.0.7".into()));
+        // The device, by the name given or the address ssh's settings have for it.
+        assert_eq!(ask("me@mac.local's password: "), Some(ENV_SECRET));
+        assert_eq!(ask("me@outlook.com@10.0.0.7's password: "), Some(ENV_SECRET));
+        assert_eq!(ask("(me@mac.local) Password:"), Some(ENV_SECRET));
+        // A jump host on the way, whatever it says.
+        assert_eq!(ask("me@jump.example's password: "), None);
+        assert_eq!(ask("(me@jump.example) Password:"), None);
+        assert_eq!(ask("(me@jump.example) me@mac.local's password: "), None);
+        assert_eq!(ask("(me@jump.example) Enter passphrase for key 'a': "), None);
+        // A key's own question, not a server's text about one.
+        assert_eq!(ask("Enter passphrase for key '/k/id': "), Some(ENV_KEYPASS));
+        assert_eq!(ask("(me@mac.local) Enter passphrase for key 'a': "), Some(ENV_SECRET));
+        // An older ssh doesn't say who asks.
+        assert_eq!(ask("Password:"), Some(ENV_SECRET));
+        // Nobody is taken for the device when ssh can't say what its address is.
+        assert_eq!(secret_for("me@h's password: ", "mac", || None), None);
+        let c = SshCfg { port: 2222, ..cfg("me", "mac.local") };
+        assert_eq!(target_args(&c), r#"["-p","2222","-l","me","mac.local"]"#);
+        assert_eq!(target_args(&cfg("", "mac.local")), r#"["-p","22","mac.local"]"#);
     }
 
     #[test]
