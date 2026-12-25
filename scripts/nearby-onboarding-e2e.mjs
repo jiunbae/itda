@@ -254,6 +254,18 @@ try {
     await button(ui.nearby).click();
     await fullTitle.waitFor();
     await addButton(lan[0]);
+
+    // The guide's button for a phone or another browser turns on what it says it does.
+    await button(ui.all).click();
+    await button(ui.guide).click();
+    await page.locator('[data-ob="phone"]').click();
+    await page.locator('[data-ob="phone-on"]').click();
+    assert.deepEqual(errors, []);
+    const saved = await page.evaluate(() => sent.findLast(m => m.cmd === 'settings')?.settings);
+    assert.equal(saved.web?.on, true, 'the web viewer stayed off');
+    // (A Mac's own Screen Sharing is turned on in its settings.)
+    assert.equal(saved.share?.on, lang === 'ko' ? true : undefined);
+    await page.locator('#web-viewer').waitFor();
     assert.deepEqual(errors, []);
     await browser.close();
     browser = undefined;

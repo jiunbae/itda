@@ -544,6 +544,30 @@ mod tests {
         }
     }
 
+    /// A screen wider than the decoder takes comes as a smaller picture for its rectangle.
+    #[test]
+    fn decodes_a_smaller_picture_for_a_very_wide_screen() {
+        use crate::server::VideoEncode;
+        for (w, h) in [(5120, 1440), (7680, 2160)] {
+            let mut e = match crate::h264_win::H264::scaled(w, h, 3840, 1080, 8_000_000) {
+                Ok(e) => e,
+                Err(why) => return eprintln!("skipped: no Media Foundation H.264 encoder here ({why})"),
+            };
+            let mut d = Decoder::new(w, h, false).unwrap_or_else(|why| panic!("{w}x{h}: {why}"));
+            let px = vec![0x404040; w * h];
+            let mut pictures = 0;
+            for i in 0..3 {
+                let data = e.encode(&px, w, i == 0).unwrap();
+                d.decode(&data, i == 0, |pic, _| {
+                    assert_eq!((pic.w, pic.h), (3840, 1080));
+                    pictures += 1;
+                })
+                .unwrap();
+            }
+            assert!(pictures >= 2, "{w}x{h}: {pictures} pictures");
+        }
+    }
+
     fn decode_round_trip(w: usize, h: usize) {
         use crate::server::VideoEncode;
         let mut e = match crate::h264_win::H264::new(w, h, 8_000_000) {

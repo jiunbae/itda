@@ -17,6 +17,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -240,6 +241,10 @@ impl Capture {
                 GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as usize,
             )
         };
+        self.fit_to(x, y, w, h);
+    }
+
+    fn fit_to(&mut self, x: i32, y: i32, mut w: usize, mut h: usize) {
         if (x, y, w, h) == (self.x, self.y, self.w, self.h) && !self.bmp.is_null() {
             return;
         }
@@ -251,7 +256,17 @@ impl Capture {
             let mut bits = null_mut();
             self.bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             self.bits = bits as *mut u32;
-            SelectObject(self.mdc, self.bmp);
+            if self.bmp.is_null() || bits.is_null() {
+                // No memory: one black pixel (`grab`) until the next try, at the next grab.
+                if (self.w, self.h) != (1, 1) {
+                    crate::log!("capture: no memory for {w}x{h} (error {})", GetLastError());
+                }
+                self.free();
+                self.bits = null_mut();
+                (w, h) = (1, 1);
+            } else {
+                SelectObject(self.mdc, self.bmp);
+            }
             ReleaseDC(null_mut(), screen);
         }
         (self.x, self.y, self.w, self.h) = (x, y, w, h);
@@ -283,6 +298,9 @@ impl Capture {
         #[cfg(test)]
         if let Some(px) = &self.fixed {
             return (self.w, self.h, px);
+        }
+        if self.bits.is_null() {
+            return (1, 1, &[0]);
         }
         unsafe {
             let (w, h) = (self.w, self.h);
@@ -427,6 +445,8 @@ pub(crate) struct Input {
     cmd_as_ctrl: bool,
     view_only: bool,
     buttons: u8,
+    /// The buttons were pressed on a PC set to a left-handed mouse.
+    swapped: bool,
     /// keysym → what we pressed for it, so the release matches.
     down: HashMap<u32, Pressed>,
     /// Last key event, for releasing forgotten modifiers.
@@ -452,6 +472,18 @@ fn send(inputs: &[INPUT]) {
     })));
 }
 
+/// Whether this PC swaps the left and right buttons (Windows' "primary button" setting).
+#[cfg(not(test))]
+fn swapped_buttons() -> bool {
+    unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+}
+#[cfg(test)]
+thread_local!(static SWAPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+#[cfg(test)]
+fn swapped_buttons() -> bool {
+    SWAPPED.get()
+}
+
 #[cfg(not(test))]
 fn send(inputs: &[INPUT]) {
     let n = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
@@ -471,9 +503,56 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     i
 }
 
+/// The keyboard layout of the window being typed into, when it is Korean and its input method
+/// is composing Hangul (한/영 is on 한).
+#[cfg(not(test))]
+fn hangul_layout() -> Option<HKL> {
+    unsafe {
+        let window = GetForegroundWindow();
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(window, null_mut()));
+        if layout as usize & 0xffff != 0x0412 {
+            return None;
+        }
+        let ime = ImmGetDefaultIMEWnd(window);
+        // (A program that doesn't answer isn't waited for: its keys are characters, as before.)
+        let ask = |what: usize| {
+            let mut answer = 0usize;
+            let ok = !ime.is_null() && SendMessageTimeoutW(ime, WM_IME_CONTROL, what, 0, SMTO_ABORTIFHUNG, 100, &mut answer) != 0;
+            ok.then_some(answer)
+        };
+        const GET_CONVERSION_MODE: usize = 1;
+        const GET_OPEN_STATUS: usize = 5;
+        const NATIVE: usize = 1;
+        (ask(GET_OPEN_STATUS)? != 0 && ask(GET_CONVERSION_MODE)? & NATIVE != 0).then_some(layout)
+    }
+}
+
+#[cfg(test)]
+thread_local!(static HANGUL_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// (Tests say whether it composes; the keys are found on a US layout, the same as the Korean one.)
+#[cfg(test)]
+fn hangul_layout() -> Option<HKL> {
+    let layout = || unsafe { LoadKeyboardLayoutW(crate::ui::wide("00000409").as_ptr(), KLF_NOTELLSHELL) };
+    HANGUL_ON.with(|on| on.get()).then(layout)
+}
+
+/// The key (and whether with Shift) to press for `ch` instead of typing it as a character,
+/// while the Korean input method composes: it composes from keys only, so a viewer's 'g', 'k',
+/// 's' stayed "gks" with 한 on. Digits, marks and spaces too: typed as characters among keys,
+/// they land out of order ("1 한" for "한 1").
+fn composing_key(ch: char, shortcut: bool) -> Option<(u16, bool)> {
+    if shortcut || !(' '..='~').contains(&ch) {
+        return None;
+    }
+    let key = unsafe { VkKeyScanExW(ch as u16, hangul_layout()?) };
+    // (-1: no such key. More than Shift: AltGr characters, which Korean has none of.)
+    (key != -1 && key >> 8 & !1 == 0).then_some(((key & 0xff) as u16, key >> 8 & 1 != 0))
+}
+
 impl Input {
     pub(crate) fn new(cmd_as_ctrl: bool, view_only: bool) -> Input {
-        Input { cmd_as_ctrl, view_only, buttons: 0, down: HashMap::new(), last_key: Instant::now(), hangul: Default::default() }
+        Input { cmd_as_ctrl, view_only, buttons: 0, swapped: false, down: HashMap::new(), last_key: Instant::now(), hangul: Default::default() }
     }
 
     fn is_modifier(p: &Pressed) -> bool {
@@ -601,6 +680,10 @@ impl Input {
             return;
         } else {
             let Some(ch) = crate::keysym::typed(sym) else { return };
+            if let Some((vk, shift)) = composing_key(ch, self.modifiers_held()) {
+                self.composing(sym, vk, shift);
+                return;
+            }
             if self.modifiers_held() && ch.is_ascii_alphanumeric() {
                 // Shortcuts (Ctrl+C, Alt+F…) need real keys, not Unicode characters.
                 Pressed::Vk(ch.to_ascii_uppercase() as u16, false)
@@ -626,6 +709,30 @@ impl Input {
             Pressed::Unicode(u) => send(&[key_input(0, u, KEYEVENTF_UNICODE)]),
         }
         self.down.insert(sym, pressed);
+    }
+
+    /// Press a real key for the Korean input method (`composing_key`), with Shift as the
+    /// character needs it when that differs from what the viewer holds.
+    fn composing(&mut self, sym: u32, vk: u16, shift: bool) {
+        let held: Vec<u16> = self.down.values().filter_map(|p| match p {
+            Pressed::Vk(vk, _) if [VK_LSHIFT, VK_RSHIFT].contains(vk) => Some(*vk),
+            _ => None,
+        }).collect();
+        // (A letter's case doesn't matter there, only the Shift key: 'R' from Caps Lock is ㄱ.)
+        let letter = (VK_A..=VK_Z).contains(&vk);
+        let press = key_input(vk, 0, 0);
+        match (shift, held.is_empty()) {
+            _ if letter => send(&[press]),
+            (true, true) => send(&[key_input(VK_LSHIFT, 0, 0), press, key_input(VK_LSHIFT, 0, KEYEVENTF_KEYUP)]),
+            (false, false) => {
+                let mut keys: Vec<INPUT> = held.iter().map(|&k| key_input(k, 0, KEYEVENTF_KEYUP)).collect();
+                keys.push(press);
+                keys.extend(held.iter().map(|&k| key_input(k, 0, 0)));
+                send(&keys);
+            }
+            _ => send(&[press]),
+        }
+        self.down.insert(sym, Pressed::Vk(vk, false));
     }
 
     fn release(p: Pressed) {
@@ -662,12 +769,18 @@ impl Input {
         }
         let press = |bit: u8| changed & bit != 0 && mask & bit != 0;
         let lift = |bit: u8| changed & bit != 0 && mask & bit == 0;
-        if press(1) { flags |= MOUSEEVENTF_LEFTDOWN; }
-        if lift(1) { flags |= MOUSEEVENTF_LEFTUP; }
+        // SendInput presses the physical buttons, which Windows swaps for a left-handed mouse;
+        // the viewer already means the click its own settings made of them.
+        if changed & 5 != 0 && self.buttons & 5 == 0 {
+            self.swapped = swapped_buttons();
+        }
+        let (left, right) = if self.swapped { (4, 1) } else { (1, 4) };
+        if press(left) { flags |= MOUSEEVENTF_LEFTDOWN; }
+        if lift(left) { flags |= MOUSEEVENTF_LEFTUP; }
         if press(2) { flags |= MOUSEEVENTF_MIDDLEDOWN; }
         if lift(2) { flags |= MOUSEEVENTF_MIDDLEUP; }
-        if press(4) { flags |= MOUSEEVENTF_RIGHTDOWN; }
-        if lift(4) { flags |= MOUSEEVENTF_RIGHTUP; }
+        if press(right) { flags |= MOUSEEVENTF_RIGHTDOWN; }
+        if lift(right) { flags |= MOUSEEVENTF_RIGHTUP; }
         if press(8) { flags |= MOUSEEVENTF_WHEEL; data = 120; }
         if press(16) { flags |= MOUSEEVENTF_WHEEL; data = -120; }
         if press(32) { flags |= MOUSEEVENTF_HWHEEL; data = -120; }
@@ -769,6 +882,61 @@ mod tests {
         SENT.with(|s| s.borrow_mut().clear());
         f();
         SENT.with(|s| s.take())
+    }
+
+    /// A left click is one on a PC set to a left-handed mouse too, and what was pressed is
+    /// what's let go when the setting changes in between.
+    #[test]
+    fn a_left_click_stays_one_with_swapped_buttons() {
+        let mut i = Input::new(false, false);
+        let mut flags = |mask: u8| sent(|| i.mouse(mask, 0, 0, 0)).iter().map(|s| s.1).collect::<Vec<_>>();
+        assert_eq!([flags(1), flags(0)], [[MOUSEEVENTF_LEFTDOWN], [MOUSEEVENTF_LEFTUP]]);
+        SWAPPED.set(true);
+        assert_eq!([flags(1), flags(0)], [[MOUSEEVENTF_RIGHTDOWN], [MOUSEEVENTF_RIGHTUP]]);
+        assert_eq!([flags(4), flags(5)], [[MOUSEEVENTF_LEFTDOWN], [MOUSEEVENTF_RIGHTDOWN]]);
+        SWAPPED.set(false);
+        assert_eq!(flags(0), [MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP]);
+        assert_eq!(flags(1), [MOUSEEVENTF_LEFTDOWN]);
+    }
+
+    /// No memory for the picture is no picture for now, not the end of the app.
+    #[test]
+    fn a_picture_too_large_for_memory_is_survived() {
+        let mut c = Capture::new();
+        c.fit_to(0, 0, 100_000, 100_000);
+        assert!(c.bits.is_null() && (c.w, c.h) == (1, 1));
+        c.fit();
+        assert!(!c.bits.is_null(), "tried again");
+    }
+
+    /// With 한 on, the viewer's letters, marks and spaces go in as keys, for the PC's input
+    /// method to compose; otherwise (and for anything else) as the characters they are.
+    #[test]
+    fn a_composing_korean_input_method_gets_keys() {
+        let up = KEYEVENTF_KEYUP;
+        let mut i = Input::new(false, false);
+        let tap = |i: &mut Input, sym: u32| sent(|| { i.key(true, sym); i.key(false, sym) });
+        assert_eq!(tap(&mut i, 'g' as u32), [(0, KEYEVENTF_UNICODE), (0, KEYEVENTF_UNICODE | up)]);
+        HANGUL_ON.with(|on| on.set(true));
+        assert_eq!(tap(&mut i, 'g' as u32), [(VK_G, 0), (VK_G, up)]);
+        assert_eq!(tap(&mut i, ' ' as u32), [(VK_SPACE, 0), (VK_SPACE, up)]);
+        assert_eq!(tap(&mut i, '1' as u32), [(VK_1, 0), (VK_1, up)]);
+        // 'R' without Shift is Caps Lock's (ㄱ); with it, ㄲ.
+        assert_eq!(tap(&mut i, 'R' as u32), [(VK_R, 0), (VK_R, up)]);
+        // A mark the viewer's layout has without Shift, or with it.
+        assert_eq!(tap(&mut i, '?' as u32), [(VK_LSHIFT, 0), (VK_OEM_2, 0), (VK_LSHIFT, up), (VK_OEM_2, up)]);
+        sent(|| i.key(true, 0xffe1));
+        assert_eq!(tap(&mut i, 'R' as u32), [(VK_R, 0), (VK_R, up)]);
+        assert_eq!(tap(&mut i, '?' as u32), [(VK_OEM_2, 0), (VK_OEM_2, up)]);
+        assert_eq!(tap(&mut i, '1' as u32), [(VK_LSHIFT, up), (VK_1, 0), (VK_LSHIFT, 0), (VK_1, up)]);
+        sent(|| i.key(false, 0xffe1));
+        // Not on a Korean keyboard: still a character.
+        assert_eq!(tap(&mut i, 0xe9), [(0, KEYEVENTF_UNICODE), (0, KEYEVENTF_UNICODE | up)]);
+        HANGUL_ON.with(|on| on.set(false));
+        assert_eq!(tap(&mut i, 'g' as u32), [(0, KEYEVENTF_UNICODE), (0, KEYEVENTF_UNICODE | up)]);
+        // The 한/영 and 한자 keys themselves.
+        assert_eq!(tap(&mut i, crate::keys::XK_HANGUL), [(VK_HANGUL, 0), (VK_HANGUL, up)]);
+        assert_eq!(tap(&mut i, crate::keys::XK_HANJA), [(VK_HANJA, 0), (VK_HANJA, up)]);
     }
 
     /// The question about a viewer closes by itself, as a no, once it's over.

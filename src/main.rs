@@ -71,6 +71,8 @@ mod dxgi;
 #[cfg(windows)]
 mod fb;
 #[cfg(windows)]
+mod firewall_win;
+#[cfg(windows)]
 mod h264_win;
 #[cfg(windows)]
 mod h264dec_win;
