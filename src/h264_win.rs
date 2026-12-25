@@ -348,4 +348,34 @@ mod tests {
         assert_eq!(s.size(), (426, 240));
         assert!(!s.encode(&px, 640, true).unwrap().is_empty() || !s.encode(&px, 640, false).unwrap().is_empty());
     }
+
+    /// The bitrate is bits a second of the real clock, however few frames a second there are:
+    /// the encoder must not take ten frames a second for sixty and spend a sixth of it.
+    #[test]
+    fn a_slow_stream_gets_its_bitrate() {
+        use std::time::{Duration, Instant};
+        let (w, h, bps, fps) = (640, 360, 1_500_000, 10);
+        let mut e = match H264::new(w, h, bps) {
+            Ok(e) => e,
+            Err(why) => return eprintln!("skipped: no Media Foundation H.264 encoder here ({why})"),
+        };
+        // Noise, another every frame: takes all the bits it's given.
+        let mut seed = 7u32;
+        let mut noise = || -> Vec<u32> {
+            (0..w * h).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 }).collect()
+        };
+        let start = Instant::now();
+        let mut bytes = 0;
+        for i in 0..6 * fps {
+            std::thread::sleep((start + Duration::from_millis(1000 / fps * i)).saturating_duration_since(Instant::now()));
+            let unit = e.encode(&noise(), w, i == 0).unwrap();
+            // The first two seconds are the key frame's and the rate control settling.
+            if i >= 2 * fps {
+                bytes += unit.len();
+            }
+        }
+        let got = bytes as f64 * 8.0 / 4.0;
+        eprintln!("asked for {bps} bit/s at {fps} frames a second, got {got:.0}");
+        assert!((0.6..1.5).contains(&(got / bps as f64)), "{got:.0} bit/s of {bps}");
+    }
 }
