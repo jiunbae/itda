@@ -29,13 +29,13 @@ jobs:
         run: node scripts/raw-decoder-test.mjs
       - name: Test
         run: cargo test --locked --release
+      # Tests that need an H.264 encoder pass without one: here they must really have run.
       - name: The video bitrate at a slow frame rate (Media Foundation), not skipped
         shell: bash
         run: |
-          cargo test --locked --release -- --nocapture --exact h264_win::tests::a_slow_stream_gets_its_bitrate 2>&1 | tee one-test.log
-          grep -q 'test result: ok. 1 passed' one-test.log
+          cargo test --locked --release -- --nocapture --exact h264_win::tests::a_slow_stream_gets_its_bitrate h264_win::tests::a_bitrate_set_before_the_first_picture_counts 2>&1 | tee one-test.log
+          grep -q 'test result: ok. 2 passed' one-test.log
           ! grep -q 'skipped:' one-test.log
-      # Tests that need an H.264 encoder pass without one: here they must really have run.
       - name: Lossless updates after video (Media Foundation), not skipped
         shell: bash
         run: |
