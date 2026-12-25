@@ -14,8 +14,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitiali
 
 const FPS: u64 = 60;
 const TICKS: i64 = 10_000_000 / FPS as i64; // 100 ns units per frame
-/// The most a slow stream's pictures may grow (reached at 15 frames a second): a larger one
-/// would take a slow link so long that the rate control (rate.rs) saw congestion in it.
+/// The most a slow stream's pictures may grow (reached at 15 frames a second), on a link with
+/// room for it (`set_spare`). On one without, each waits for the whole larger picture: a film at
+/// 10 frames a second over 2 Mbit/s came 0.2 s later on average, and up to 0.6 s.
 const MOST_PER_PICTURE: i64 = 4;
 
 /// How far apart frames come, in 100 ns units. The encoder gives each picture 1/60 of its
@@ -24,16 +25,18 @@ const MOST_PER_PICTURE: i64 = 4;
 struct Pace {
     last: Option<Instant>,
     gap: i64,
+    /// The largest gap that counts, in frames (1: every picture gets its 1/60).
+    most: i64,
 }
 
 impl Pace {
     fn new() -> Pace {
-        Pace { last: None, gap: TICKS }
+        Pace { last: None, gap: TICKS, most: MOST_PER_PICTURE }
     }
 
     fn frame(&mut self, now: Instant) {
         let Some(last) = self.last.replace(now) else { return };
-        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((MOST_PER_PICTURE * TICKS) as u128) as i64;
+        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((self.most * TICKS) as u128) as i64;
         let gap = gap.max(TICKS);
         // Faster counts at once, slower bit by bit: a pause is no slow stream.
         self.gap = if gap < self.gap { gap } else { self.gap + (gap - self.gap) / 4 };
@@ -327,6 +330,9 @@ impl VideoEncode for H264 {
     fn set_bitrate(&mut self, bps: u32) {
         self.bitrate = bps;
     }
+    fn set_spare(&mut self, spare: bool) {
+        self.pace.most = if spare { MOST_PER_PICTURE } else { 1 };
+    }
     fn encode(&mut self, px: &[u32], stride: usize, key: bool) -> io::Result<Vec<u8>> {
         self.encode_at(Instant::now(), px, stride, key).map_err(io::Error::other)
     }
@@ -434,6 +440,11 @@ mod tests {
         assert!((run(1000, 40) - 24.0).abs() < 0.1, "at most four times");
         assert_eq!(run(16, 1), 6.0, "at once when it speeds up");
         assert!(run(5000, 1) < 11.0, "one pause isn't a slow stream");
+        assert!((run(100, 40) - 24.0).abs() < 0.1);
+        pace.most = 1;
+        now += Duration::from_millis(100);
+        pace.frame(now);
+        assert_eq!(pace.ask(6_000_000), 6_000_000, "at once when the link has no room");
     }
 
     #[test]
@@ -448,6 +459,10 @@ mod tests {
         eprintln!("6 Mbit/s asked: {slow:.2?} at 10 frames a second, then {fast:.2?} at 60");
         assert!(slow[3..].iter().all(|s| (3.0..6.6).contains(s)), "{slow:?}");
         assert!(fast.iter().all(|s| (4.5..7.5).contains(s)), "{fast:?}");
+        e.set_spare(false);
+        let full = noise(&mut e, start, 9, 10, 4);
+        eprintln!("then {full:.2?} at 10 on a link without room");
+        assert!(full[1..].iter().all(|s| *s < 1.5), "{full:?}");
     }
 
     #[test]

@@ -28,6 +28,10 @@ const BASE_WINDOW: Duration = Duration::from_secs(10);
 const SLACK: Duration = Duration::from_millis(40);
 const DOWN: f32 = 0.7;
 const UP: f32 = 1.15;
+/// How long the link must stay quiet at the full bitrate before larger pictures (`spare`) are
+/// tried again: twice as long each time they fill it, up to SPARE_AFTER_MOST.
+const SPARE_AFTER: Duration = Duration::from_secs(5);
+const SPARE_AFTER_MOST: Duration = Duration::from_secs(80);
 /// Lowest bitrate, as a share of the starting one, and in absolute terms.
 const FLOOR_SHARE: u32 = 10;
 const FLOOR: u32 = 600_000;
@@ -49,17 +53,29 @@ pub struct Rate {
     last_tick: Instant,
     last_down: Option<Instant>,
     last_change: Instant,
+    /// See `spare`; the acknowledged time without congestion at the full bitrate since it went
+    /// away (or since it came back), and how much of it brings it back.
+    spare: bool,
+    quiet: Duration,
+    spare_after: Duration,
 }
 
 impl Rate {
     /// Starting (and highest) bitrate.
     pub fn new(max: u32, now: Instant) -> Rate {
         let min = (max / FLOOR_SHARE).max(FLOOR).min(max);
-        Rate { max, min, cur: max, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, last_tick: now, last_down: None, last_change: now }
+        Rate { max, min, cur: max, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, last_tick: now, last_down: None, last_change: now, spare: true, quiet: Duration::ZERO, spare_after: SPARE_AFTER }
     }
 
     pub fn bitrate(&self) -> u32 {
         self.cur
+    }
+
+    /// Whether the link has shown room for a picture larger than its even part of the bitrate,
+    /// for an encoder that would otherwise leave most of it unused when pictures are few. Never
+    /// on a link that fills: such pictures come in one burst, and each waits for the whole one.
+    pub fn spare(&self) -> bool {
+        self.spare
     }
 
     /// A new encoder whose own starting bitrate is `max` (the screen size changed): keep how
@@ -106,13 +122,28 @@ impl Rate {
         // A still screen sends nothing, so nothing is acknowledged: the last delays say nothing
         // about the link now. (They are often slow ones, too: the last update before a rest is the
         // large lossless repaint.) Kept, they'd cut the bitrate to the floor while nothing moves.
-        if !std::mem::take(&mut self.acked) {
+        let acked = std::mem::take(&mut self.acked);
+        if !acked {
             self.srtt = None;
         }
         let slow = matches!((self.srtt, self.base), (Some(s), Some(b)) if s > b + b / 2 + SLACK);
         let congested = slow || self.held > 0;
         self.held = 0;
         let before = self.cur;
+        if congested {
+            if self.spare {
+                // (Room for a long while: this is a new state of the link, not the same one again.)
+                self.spare_after = if self.quiet > SPARE_AFTER_MOST { SPARE_AFTER } else { (self.spare_after * 2).min(SPARE_AFTER_MOST) };
+                self.spare = false;
+            }
+            self.quiet = Duration::ZERO;
+        } else if acked && self.cur == self.max {
+            self.quiet += TICK;
+            if !self.spare && self.quiet >= self.spare_after {
+                self.spare = true;
+                self.quiet = Duration::ZERO;
+            }
+        }
         if congested {
             if self.last_down.is_none_or(|t| now.duration_since(t) >= BACKOFF_GAP) {
                 self.cur = ((self.cur as f32 * DOWN) as u32).max(self.min);
@@ -213,6 +244,36 @@ mod tests {
         assert!(low >= 14_000_000, "at most the one step for the repaint: {changes:?}");
         assert_eq!(r.bitrate(), 20_000_000, "back at the start by the time it moves again");
         assert!(run(&mut r, &mut t, 5, 20 * MS, false).is_empty(), "the old delay is forgotten");
+    }
+
+    #[test]
+    fn larger_pictures_only_on_a_link_with_room() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(20_000_000, t);
+        run(&mut r, &mut t, 10, 30 * MS, false);
+        assert!(r.spare(), "from the start, on a link that carries them");
+        // Seconds until they're tried again after the link filled.
+        let mut again = || {
+            run(&mut r, &mut t, 2, 200 * MS, false);
+            assert!(!r.spare(), "not once it fills");
+            (1..200).find(|_| { run(&mut r, &mut t, 1, 30 * MS, false); r.spare() }).unwrap()
+        };
+        let waits = [again(), again(), again(), again(), again()];
+        assert!(waits[0] >= 10 && waits[1] >= waits[0] + 9 && waits[2] >= waits[1] + 19, "{waits:?}");
+        assert!(waits[4] <= 100, "never given up for good: {waits:?}");
+    }
+
+    #[test]
+    fn a_still_screen_does_not_show_room() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(20_000_000, t);
+        run(&mut r, &mut t, 2, 30 * MS, false);
+        run(&mut r, &mut t, 2, 200 * MS, false);
+        for _ in 0..60 * 60 {
+            t += Duration::from_micros(16_667);
+            r.tick(t);
+        }
+        assert!(!r.spare());
     }
 
     #[test]
