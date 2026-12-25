@@ -465,15 +465,22 @@ mod tests {
         assert!(full[1..].iter().all(|s| *s < 1.5), "{full:?}");
     }
 
+    /// Over a slow link the picture gets smaller, by a new encoder that is given the link's low
+    /// bitrate before its first picture.
     #[test]
-    fn a_bitrate_set_before_the_first_picture_counts() {
+    fn a_low_bitrate_waits_for_the_change_after_the_first_picture() {
         let mut e = match H264::new(640, 360, 6_000_000) {
             Ok(e) => e,
             Err(e) => return eprintln!("skipped: {e}"),
         };
-        e.set_bitrate(3_000_000);
-        let got = noise(&mut e, Instant::now(), 0, 60, 4);
-        eprintln!("3 Mbit/s asked before the first picture: {got:.2?}");
-        assert!(got[2..].iter().all(|s| *s < 3.6), "{got:?}");
+        e.set_spare(false);
+        e.set_bitrate(600_000);
+        let start = Instant::now();
+        let got = noise(&mut e, start, 0, 15, 4);
+        e.set_bitrate(690_000);
+        let next = noise(&mut e, start, 4, 15, 5);
+        eprintln!("6 Mbit/s encoder given 0.6 before its first picture: {got:.2?}, then 0.69: {next:.2?}");
+        assert!(got[1..].iter().all(|s| *s > 1.0), "{got:?}");
+        assert!(next[4] < got[2] / 2.0, "the next change counts: {next:?}");
     }
 }
