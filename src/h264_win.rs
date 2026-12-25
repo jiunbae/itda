@@ -21,6 +21,8 @@ const MOST_PER_PICTURE: i64 = 4;
 /// How far apart frames come, in 100 ns units. The encoder gives each picture 1/60 of its
 /// bitrate however few there are (real sample times hardly change that), so 10 frames a second
 /// got a sixth of it. Never more than the last gap: the stream never exceeds its bitrate.
+thread_local!(static MOST: std::cell::Cell<i64> = const { std::cell::Cell::new(MOST_PER_PICTURE) });
+
 struct Pace {
     last: Option<Instant>,
     gap: i64,
@@ -33,7 +35,7 @@ impl Pace {
 
     fn frame(&mut self, now: Instant) {
         let Some(last) = self.last.replace(now) else { return };
-        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((MOST_PER_PICTURE * TICKS) as u128) as i64;
+        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((MOST.get() * TICKS) as u128) as i64;
         let gap = gap.max(TICKS);
         // Faster counts at once, slower bit by bit: a pause is no slow stream.
         self.gap = if gap < self.gap { gap } else { self.gap + (gap - self.gap) / 4 };
@@ -460,5 +462,129 @@ mod tests {
         let got = noise(&mut e, Instant::now(), 0, 60, 4);
         eprintln!("3 Mbit/s asked before the first picture: {got:.2?}");
         assert!(got[2..].iter().all(|s| *s < 3.6), "{got:?}");
+    }
+
+    /// 1920x1080 pictures of a page scrolling 600 pixels a second or a film, at time `t`.
+    struct Source { page: Option<Vec<u32>>, film: Option<std::fs::File>, bytes: Vec<u8> }
+    impl Source {
+        fn at(&mut self, t: f64, px: &mut [u32]) {
+            use std::io::{Read, Seek, SeekFrom};
+            if let Some(page) = &self.page {
+                let rows = page.len() / W;
+                let top = (t * 600.0) as usize % (rows - H);
+                px.copy_from_slice(&page[top * W..(top + H) * W]);
+            } else {
+                let f = self.film.as_mut().unwrap();
+                f.seek(SeekFrom::Start(((t * 30.0) as u64 % 299) * (W * H * 4) as u64)).unwrap();
+                f.read_exact(&mut self.bytes).unwrap();
+                for (p, b) in px.iter_mut().zip(self.bytes.chunks_exact(4)) { *p = u32::from_le_bytes([b[0], b[1], b[2], 0]); }
+            }
+        }
+    }
+    const QUEUE: usize = 512 << 10;
+    const W: usize = 1920;
+    const H: usize = 1080;
+
+    fn psnr(px: &[u32], pic: &[u8], w: usize, h: usize) -> f64 {
+        let mut sum = 0u64;
+        let xs: Vec<(usize, usize, i32)> = (0..W).map(|x| { let f = ((x as f64 + 0.5) * w as f64 / W as f64 - 0.5).max(0.0); let i = f as usize; (i, (i + 1).min(w - 1), (f.fract() * 256.0) as i32) }).collect();
+        for y in 0..H {
+            let f = ((y as f64 + 0.5) * h as f64 / H as f64 - 0.5).max(0.0);
+            let (y0, fy) = (f as usize, (f.fract() * 256.0) as i32);
+            let (a, b) = (&pic[y0 * w..], &pic[(y0 + 1).min(h - 1) * w..]);
+            for x in 0..W {
+                let p = px[y * W + x];
+                let (r, g, bl) = ((p >> 16 & 255) as i32, (p >> 8 & 255) as i32, (p & 255) as i32);
+                let want = (47 * r + 157 * g + 16 * bl + 128 >> 8) + 16;
+                let (i, j, fx) = xs[x];
+                let top = a[i] as i32 * (256 - fx) + a[j] as i32 * fx;
+                let low = b[i] as i32 * (256 - fx) + b[j] as i32 * fx;
+                let got = (top * (256 - fy) + low * fy + 32768) >> 16;
+                sum += ((got - want) * (got - want)) as u64;
+            }
+        }
+        10.0 * (219.0f64 * 219.0 / (sum as f64 / (W * H) as f64).max(0.01)).log10()
+    }
+
+    /// One viewer over a link of `mbps`, in simulated time: the pump's window (demand.rs), send
+    /// queue, rate control (rate.rs) and picture size (vscale.rs), a real encoder and decoder.
+    fn view(name: &str, src: &mut Source, fps: u64, mbps: f64, most: i64) {
+        MOST.set(most);
+        let zero = Instant::now();
+        let at = |t: f64| zero + Duration::from_secs_f64(t);
+        let max = crate::server::video_bitrate(W, H);
+        let mut rate = crate::rate::Rate::new(max, zero);
+        let mut scaler = crate::vscale::Scaler::new(zero);
+        let mut enc: Option<H264> = None;
+        let mut dec = crate::h264dec_win::Decoder::new(W, H, false).unwrap();
+        // fps 0: a second at 10 and a second at 60 in turn.
+        let mut times = vec![0.0f64];
+        while *times.last().unwrap() < 12.0 {
+            let t = times.last().unwrap();
+            let f = if fps > 0 { fps as f64 } else if (t + 1e-6) as u64 % 2 == 0 { 10.0 } else { 60.0 };
+            times.push(t + 1.0 / f);
+        }
+        let mut px = vec![0u32; W * H];
+        let (mut next, mut changed, mut busy) = (0usize, None::<f64>, 0.0f64);
+        let mut flight: std::collections::VecDeque<(f64, f64, f64, usize)> = Default::default(); // sent, left, acked, bytes
+        let (mut lat, mut q, mut bits, mut sizes, mut resizes, mut low) = (Vec::new(), Vec::new(), 0usize, Vec::new(), 0, f64::MAX);
+        let mut t = 0.0;
+        while t < 12.0 {
+            while next < times.len() && times[next] <= t { changed = Some(times[next]); next += 1; }
+            while flight.front().is_some_and(|f| f.2 <= t) { let f = flight.pop_front().unwrap(); rate.ack(Duration::from_secs_f64(f.2 - f.0)); }
+            let queued: usize = flight.iter().filter(|f| f.1 > t).map(|f| f.3).sum();
+            let out_room = queued < QUEUE;
+            if !out_room { rate.held(); }
+            if let (Some(b), Some(e)) = (rate.tick(at(t)), enc.as_mut()) { e.set_bitrate(b); }
+            let n = flight.len();
+            let bytes: usize = flight.iter().map(|f| f.3).sum();
+            let room = out_room && (n == 0 || (bytes < 1 << 20 && (n < 4 || (n < 16 && t - flight[0].0 < 0.150))));
+            if room && changed.is_some() {
+                let c = changed.take().unwrap();
+                src.at(c, &mut px);
+                let size = scaler.size(W, H, rate.bitrate(), max, at(t));
+                let mut reset = false;
+                if enc.as_ref().map(|e| (e.w, e.h)) != Some(size) {
+                    resizes += enc.is_some() as i32;
+                    let mut e = H264::scaled(W, H, size.0, size.1, max).unwrap();
+                    e.set_bitrate(rate.bitrate());
+                    (enc, reset) = (Some(e), true);
+                }
+                let data = enc.as_mut().unwrap().encode_at(at(t), &px, W, reset).unwrap();
+                busy = busy.max(t) + data.len() as f64 * 8.0 / (mbps * 1e6);
+                let shown = busy + 0.015;
+                flight.push_back((t, busy, shown + 0.015, data.len()));
+                let mut p = 0.0;
+                dec.decode(&data, reset, |n, _| {
+                    let mut y = Vec::with_capacity(n.w * n.h);
+                    for r in 0..n.h { y.extend_from_slice(&n.y[r * n.stride..r * n.stride + n.w]); }
+                    p = psnr(&px, &y, n.w, n.h);
+                }).unwrap();
+                // (The first 3 s, while the rate control finds the link, count apart.)
+                if t >= 3.0 { lat.push((shown - c) * 1000.0); q.push(p); bits += data.len() * 8; sizes.push(data.len()); low = low.min(rate.bitrate() as f64 / 1e6); }
+            }
+            t += 0.004;
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let pick = |v: &mut Vec<f64>, p: f64| { v.sort_by(f64::total_cmp); v[((v.len() - 1) as f64 * p) as usize] };
+        let (ml, mq, n) = (mean(&lat), mean(&q), lat.len());
+        eprintln!("SIM {name} fps={fps} link={mbps} most={most} psnr {mq:.2} p5 {:.2} | ms mean {ml:.0} p95 {:.0} max {:.0} | shown/s {:.1} Mbit/s {:.2} biggest {} kB asked>= {low:.2} resizes {resizes} at {:?}",
+            pick(&mut q, 0.05), pick(&mut lat, 0.95), pick(&mut lat, 1.0), n as f64 / 9.0, bits as f64 / 9e6, sizes.iter().max().unwrap() / 1000, enc.map(|e| (e.w, e.h)).unwrap());
+    }
+
+    #[test]
+    fn measure_views() {
+        let (Ok(page), Ok(film)) = (std::env::var("SIM_PAGE"), std::env::var("SIM_FILM")) else { return };
+        let page: Vec<u32> = std::fs::read(page).unwrap().chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], 0])).collect();
+        let mut jobs = Vec::new();
+        for name in ["text", "film"] { for fps in [10, 15, 30, 0] { for link in [50.0, 4.0, 2.0, 1.0] { for most in [1, 2, 3, 4] {
+            jobs.push((name, fps, link, most));
+        }}}}
+        let jobs = std::sync::Mutex::new(jobs.into_iter());
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+            let Some((name, fps, link, most)) = jobs.lock().unwrap().next() else { return };
+            let mut src = if name == "text" { Source { page: Some(page.clone()), film: None, bytes: vec![] } } else { Source { page: None, film: Some(std::fs::File::open(&film).unwrap()), bytes: vec![0; W * H * 4] } };
+            view(name, &mut src, fps, link, most);
+        }); });
     }
 }
