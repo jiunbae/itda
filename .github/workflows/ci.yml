@@ -228,6 +228,8 @@ jobs:
         run: node scripts/viewer-mode-e2e.mjs
       - name: Viewer canvas pixels across a drop/reconnect, a replacement and window turns
         run: node scripts/viewer-reconnect-pixels-e2e.mjs
+      - name: Web viewer notices a link that ended without a word
+        run: node scripts/viewer-silent-link-e2e.mjs
       - name: App viewer connection trace (trace=1) up to the key card
         run: node scripts/viewer-connect-trace-e2e.mjs
       - name: A Mac saved twice opens through its high-performance connection
