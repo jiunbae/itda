@@ -33,7 +33,7 @@ jobs:
       - name: The video bitrate at a slow frame rate (Media Foundation), not skipped
         shell: bash
         run: |
-          cargo test --locked --release -- --nocapture --exact h264_win::tests::a_slow_stream_gets_its_bitrate h264_win::tests::a_bitrate_set_before_the_first_picture_counts 2>&1 | tee one-test.log
+          cargo test --locked --release -- --nocapture --exact h264_win::tests::a_slow_stream_gets_its_bitrate h264_win::tests::a_low_bitrate_waits_for_the_change_after_the_first_picture 2>&1 | tee one-test.log
           grep -q 'test result: ok. 2 passed' one-test.log
           ! grep -q 'skipped:' one-test.log
       - name: Lossless updates after video (Media Foundation), not skipped
