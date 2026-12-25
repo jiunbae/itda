@@ -240,6 +240,10 @@ impl Capture {
                 GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as usize,
             )
         };
+        self.fit_to(x, y, w, h);
+    }
+
+    fn fit_to(&mut self, x: i32, y: i32, mut w: usize, mut h: usize) {
         if (x, y, w, h) == (self.x, self.y, self.w, self.h) && !self.bmp.is_null() {
             return;
         }
@@ -251,7 +255,17 @@ impl Capture {
             let mut bits = null_mut();
             self.bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             self.bits = bits as *mut u32;
-            SelectObject(self.mdc, self.bmp);
+            if self.bmp.is_null() || bits.is_null() {
+                // No memory: one black pixel (`grab`) until the next try, at the next grab.
+                if (self.w, self.h) != (1, 1) {
+                    crate::log!("capture: no memory for {w}x{h} (error {})", GetLastError());
+                }
+                self.free();
+                self.bits = null_mut();
+                (w, h) = (1, 1);
+            } else {
+                SelectObject(self.mdc, self.bmp);
+            }
             ReleaseDC(null_mut(), screen);
         }
         (self.x, self.y, self.w, self.h) = (x, y, w, h);
@@ -283,6 +297,9 @@ impl Capture {
         #[cfg(test)]
         if let Some(px) = &self.fixed {
             return (self.w, self.h, px);
+        }
+        if self.bits.is_null() {
+            return (1, 1, &[0]);
         }
         unsafe {
             let (w, h) = (self.w, self.h);
@@ -427,6 +444,8 @@ pub(crate) struct Input {
     cmd_as_ctrl: bool,
     view_only: bool,
     buttons: u8,
+    /// The buttons were pressed on a PC set to a left-handed mouse.
+    swapped: bool,
     /// keysym → what we pressed for it, so the release matches.
     down: HashMap<u32, Pressed>,
     /// Last key event, for releasing forgotten modifiers.
@@ -452,6 +471,18 @@ fn send(inputs: &[INPUT]) {
     })));
 }
 
+/// Whether this PC swaps the left and right buttons (Windows' "primary button" setting).
+#[cfg(not(test))]
+fn swapped_buttons() -> bool {
+    unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+}
+#[cfg(test)]
+thread_local!(static SWAPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+#[cfg(test)]
+fn swapped_buttons() -> bool {
+    SWAPPED.get()
+}
+
 #[cfg(not(test))]
 fn send(inputs: &[INPUT]) {
     let n = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
@@ -473,7 +504,7 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 
 impl Input {
     pub(crate) fn new(cmd_as_ctrl: bool, view_only: bool) -> Input {
-        Input { cmd_as_ctrl, view_only, buttons: 0, down: HashMap::new(), last_key: Instant::now(), hangul: Default::default() }
+        Input { cmd_as_ctrl, view_only, buttons: 0, swapped: false, down: HashMap::new(), last_key: Instant::now(), hangul: Default::default() }
     }
 
     fn is_modifier(p: &Pressed) -> bool {
@@ -662,12 +693,18 @@ impl Input {
         }
         let press = |bit: u8| changed & bit != 0 && mask & bit != 0;
         let lift = |bit: u8| changed & bit != 0 && mask & bit == 0;
-        if press(1) { flags |= MOUSEEVENTF_LEFTDOWN; }
-        if lift(1) { flags |= MOUSEEVENTF_LEFTUP; }
+        // SendInput presses the physical buttons, which Windows swaps for a left-handed mouse;
+        // the viewer already means the click its own settings made of them.
+        if changed & 5 != 0 && self.buttons & 5 == 0 {
+            self.swapped = swapped_buttons();
+        }
+        let (left, right) = if false { (4, 1) } else { (1, 4) };
+        if press(left) { flags |= MOUSEEVENTF_LEFTDOWN; }
+        if lift(left) { flags |= MOUSEEVENTF_LEFTUP; }
         if press(2) { flags |= MOUSEEVENTF_MIDDLEDOWN; }
         if lift(2) { flags |= MOUSEEVENTF_MIDDLEUP; }
-        if press(4) { flags |= MOUSEEVENTF_RIGHTDOWN; }
-        if lift(4) { flags |= MOUSEEVENTF_RIGHTUP; }
+        if press(right) { flags |= MOUSEEVENTF_RIGHTDOWN; }
+        if lift(right) { flags |= MOUSEEVENTF_RIGHTUP; }
         if press(8) { flags |= MOUSEEVENTF_WHEEL; data = 120; }
         if press(16) { flags |= MOUSEEVENTF_WHEEL; data = -120; }
         if press(32) { flags |= MOUSEEVENTF_HWHEEL; data = -120; }
@@ -769,6 +806,31 @@ mod tests {
         SENT.with(|s| s.borrow_mut().clear());
         f();
         SENT.with(|s| s.take())
+    }
+
+    /// A left click is one on a PC set to a left-handed mouse too, and what was pressed is
+    /// what's let go when the setting changes in between.
+    #[test]
+    fn a_left_click_stays_one_with_swapped_buttons() {
+        let mut i = Input::new(false, false);
+        let mut flags = |mask: u8| sent(|| i.mouse(mask, 0, 0, 0)).iter().map(|s| s.1).collect::<Vec<_>>();
+        assert_eq!([flags(1), flags(0)], [[MOUSEEVENTF_LEFTDOWN], [MOUSEEVENTF_LEFTUP]]);
+        SWAPPED.set(true);
+        assert_eq!([flags(1), flags(0)], [[MOUSEEVENTF_RIGHTDOWN], [MOUSEEVENTF_RIGHTUP]]);
+        assert_eq!([flags(4), flags(5)], [[MOUSEEVENTF_LEFTDOWN], [MOUSEEVENTF_RIGHTDOWN]]);
+        SWAPPED.set(false);
+        assert_eq!(flags(0), [MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP]);
+        assert_eq!(flags(1), [MOUSEEVENTF_LEFTDOWN]);
+    }
+
+    /// No memory for the picture is no picture for now, not the end of the app.
+    #[test]
+    fn a_picture_too_large_for_memory_is_survived() {
+        let mut c = Capture::new();
+        c.fit_to(0, 0, 100_000, 100_000);
+        assert!(c.bits.is_null() && (c.w, c.h) == (1, 1));
+        c.fit();
+        assert!(!c.bits.is_null(), "tried again");
     }
 
     /// The question about a viewer closes by itself, as a no, once it's over.
