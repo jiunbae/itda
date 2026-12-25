@@ -21,7 +21,7 @@ const MOST_PER_PICTURE: i64 = 4;
 /// How far apart frames come, in 100 ns units. The encoder gives each picture 1/60 of its
 /// bitrate however few there are (real sample times hardly change that), so 10 frames a second
 /// got a sixth of it. Never more than the last gap: the stream never exceeds its bitrate.
-thread_local!(static MOST: std::cell::Cell<i64> = const { std::cell::Cell::new(MOST_PER_PICTURE) });
+thread_local!(static MOST: std::cell::Cell<f64> = const { std::cell::Cell::new(MOST_PER_PICTURE as f64) });
 
 struct Pace {
     last: Option<Instant>,
@@ -35,7 +35,7 @@ impl Pace {
 
     fn frame(&mut self, now: Instant) {
         let Some(last) = self.last.replace(now) else { return };
-        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((MOST.get() * TICKS) as u128) as i64;
+        let gap = (now.saturating_duration_since(last).as_nanos() / 100).min((MOST.get() * TICKS as f64) as u128) as i64;
         let gap = gap.max(TICKS);
         // Faster counts at once, slower bit by bit: a pause is no slow stream.
         self.gap = if gap < self.gap { gap } else { self.gap + (gap - self.gap) / 4 };
@@ -508,8 +508,8 @@ mod tests {
 
     /// One viewer over a link of `mbps`, in simulated time: the pump's window (demand.rs), send
     /// queue, rate control (rate.rs) and picture size (vscale.rs), a real encoder and decoder.
-    fn view(name: &str, src: &mut Source, fps: u64, mbps: f64, most: i64) {
-        MOST.set(most);
+    fn view(name: &str, src: &mut Source, fps: u64, mbps: f64, most: &str) {
+        MOST.set(if most == "1" { 1.0 } else { 4.0 });
         let zero = Instant::now();
         let at = |t: f64| zero + Duration::from_secs_f64(t);
         let max = crate::server::video_bitrate(W, H);
@@ -519,7 +519,7 @@ mod tests {
         let mut dec = crate::h264dec_win::Decoder::new(W, H, false).unwrap();
         // fps 0: a second at 10 and a second at 60 in turn.
         let mut times = vec![0.0f64];
-        while *times.last().unwrap() < 12.0 {
+        while *times.last().unwrap() < 21.0 {
             let t = times.last().unwrap();
             let f = if fps > 0 { fps as f64 } else if (t + 1e-6) as u64 % 2 == 0 { 10.0 } else { 60.0 };
             times.push(t + 1.0 / f);
@@ -529,7 +529,7 @@ mod tests {
         let mut flight: std::collections::VecDeque<(f64, f64, f64, usize)> = Default::default(); // sent, left, acked, bytes
         let (mut lat, mut q, mut bits, mut sizes, mut resizes, mut low) = (Vec::new(), Vec::new(), 0usize, Vec::new(), 0, f64::MAX);
         let mut t = 0.0;
-        while t < 12.0 {
+        while t < 21.0 {
             while next < times.len() && times[next] <= t { changed = Some(times[next]); next += 1; }
             while flight.front().is_some_and(|f| f.2 <= t) { let f = flight.pop_front().unwrap(); rate.ack(Duration::from_secs_f64(f.2 - f.0)); }
             let queued: usize = flight.iter().filter(|f| f.1 > t).map(|f| f.3).sum();
@@ -564,12 +564,14 @@ mod tests {
                 if t >= 3.0 { lat.push((shown - c) * 1000.0); q.push(p); bits += data.len() * 8; sizes.push(data.len()); low = low.min(rate.bitrate() as f64 / 1e6); }
             }
             t += 0.004;
+            let share = rate.bitrate() as f64 / max as f64;
+            MOST.set(match most { "half" => 1.0 + 3.0 * (2.0 * share - 1.0).clamp(0.0, 1.0), "full" => if share > 0.99 { 4.0 } else { 1.0 }, "line" => 1.0 + 3.0 * share, n => n.parse().unwrap() });
         }
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
         let pick = |v: &mut Vec<f64>, p: f64| { v.sort_by(f64::total_cmp); v[((v.len() - 1) as f64 * p) as usize] };
         let (ml, mq, n) = (mean(&lat), mean(&q), lat.len());
         eprintln!("SIM {name} fps={fps} link={mbps} most={most} psnr {mq:.2} p5 {:.2} | ms mean {ml:.0} p95 {:.0} max {:.0} | shown/s {:.1} Mbit/s {:.2} biggest {} kB asked>= {low:.2} resizes {resizes} at {:?}",
-            pick(&mut q, 0.05), pick(&mut lat, 0.95), pick(&mut lat, 1.0), n as f64 / 9.0, bits as f64 / 9e6, sizes.iter().max().unwrap() / 1000, enc.map(|e| (e.w, e.h)).unwrap());
+            pick(&mut q, 0.05), pick(&mut lat, 0.95), pick(&mut lat, 1.0), n as f64 / 18.0, bits as f64 / 18e6, sizes.iter().max().unwrap() / 1000, enc.map(|e| (e.w, e.h)).unwrap());
     }
 
     #[test]
@@ -577,7 +579,7 @@ mod tests {
         let (Ok(page), Ok(film)) = (std::env::var("SIM_PAGE"), std::env::var("SIM_FILM")) else { return };
         let page: Vec<u32> = std::fs::read(page).unwrap().chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], 0])).collect();
         let mut jobs = Vec::new();
-        for name in ["text", "film"] { for fps in [10, 15, 30, 0] { for link in [50.0, 4.0, 2.0, 1.0] { for most in [1, 2, 3, 4] {
+        for name in ["text", "film"] { for fps in [10, 15, 30, 0] { for link in [50.0, 6.0, 4.0, 2.0, 1.0] { for most in ["1", "4", "half", "full", "line"] {
             jobs.push((name, fps, link, most));
         }}}}
         let jobs = std::sync::Mutex::new(jobs.into_iter());
