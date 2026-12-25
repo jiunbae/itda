@@ -226,7 +226,7 @@ I18N.add('ko', {
   'share.vnc.newPassword': '새 암호',
   'share.vnc.nearbyName': '다른 Itda에서는 ‘주변 기기’에 {name}(Windows · Itda)로 나타납니다. 계정 이름은 비우고 이 암호만 넣으면 됩니다.',
   'share.vnc.ask': '연결할 때마다 묻기',
-  'share.vnc.ask.desc': '누가 연결하려 하면 이 PC에 허용 여부를 묻습니다 (권장)',
+  'share.vnc.ask.desc': '누가 연결하려 하면 이 PC에 허용 여부를 묻습니다 (권장). 접속 PIN을 넣고 들어온 웹 뷰어는 묻지 않습니다.',
   'share.vnc.trustNear': '내 기기는 묻지 않기',
   'share.vnc.trustNear.desc': '같은 Wi-Fi·유선 네트워크와 내 Tailscale 기기는 공유 암호만 맞으면 바로 연결합니다. 카페·사무실처럼 다른 사람도 쓰는 네트워크에서는 끄세요 (주소만으로는 내 기기인지 알 수 없습니다).',
   'share.vnc.cmdAsCtrl': 'Mac의 ⌘을 Ctrl로',
