@@ -7,6 +7,10 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        link: [50, 6, 4, 2, 1]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,4 +28,4 @@ jobs:
           command ls -l page.raw film.raw
       - name: Measure
         shell: bash
-        run: SIM_PAGE=$PWD/page.raw SIM_FILM=$PWD/film.raw cargo test --locked --release -- --nocapture --exact h264_win::tests::measure_views
+        run: SIM_LINK=${{ matrix.link }} SIM_PAGE=$PWD/page.raw SIM_FILM=$PWD/film.raw cargo test --locked --release -- --nocapture --exact h264_win::tests::measure_views
