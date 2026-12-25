@@ -2547,6 +2547,22 @@ mod test_bridge {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static OUTBOX: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
     static READY: Condvar = Condvar::new();
+    /// Far more than any message of the page.
+    const BODY_MAX: usize = 16 << 20;
+
+    /// Whether a request comes from the bridge's own page or a script on this computer, not
+    /// from some other web page open in a browser here: that one says so in Origin or
+    /// Sec-Fetch-Site, or got here by a name of its own (Host).
+    fn ours(headers: &[(String, String)], port: u16) -> bool {
+        let here = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        let mut hosts = headers.iter().filter(|(k, _)| k == "host");
+        let host = hosts.next().is_some_and(|(_, v)| here.contains(v)) && hosts.next().is_none();
+        host && headers.iter().all(|(k, v)| match k.as_str() {
+            "origin" => v.strip_prefix("http://").is_some_and(|o| here.iter().any(|h| h == o)),
+            "sec-fetch-site" => v == "same-origin" || v == "none",
+            _ => true,
+        })
+    }
 
     const SHIM: &str = "(()=>{const client=crypto.randomUUID();window.ipc={postMessage:m=>fetch('/ipc?client='+client,{method:'POST',body:m})};\
         (async()=>{for(;;){try{const r=await fetch('/poll?client='+client);for(const m of await r.json())window.itda&&itda.recv(m)}\
@@ -2568,26 +2584,30 @@ mod test_bridge {
         std::thread::spawn(move || {
             for c in l.incoming().flatten() {
                 std::thread::spawn(move || {
-                    let _ = handle(c);
+                    let _ = handle(c, port);
                 });
             }
         });
     }
 
-    fn handle(mut c: TcpStream) -> std::io::Result<()> {
+    fn handle(mut c: TcpStream, port: u16) -> std::io::Result<()> {
         let mut r = BufReader::new(c.try_clone()?);
         let mut line = String::new();
         r.read_line(&mut line)?;
-        let mut len = 0usize;
+        let mut headers = Vec::new();
         loop {
             let mut h = String::new();
             r.read_line(&mut h)?;
             if h.trim().is_empty() {
                 break;
             }
-            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
-                len = v.trim().parse().unwrap_or(0);
+            if let Some((k, v)) = h.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase()));
             }
+        }
+        let len = headers.iter().find(|(k, _)| k == "content-length").map_or(0, |(_, v)| v.parse().unwrap_or(usize::MAX));
+        if !ours(&headers, port) || len > BODY_MAX {
+            return c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         }
         let mut body = vec![0; len];
         r.read_exact(&mut body)?;
@@ -2635,6 +2655,43 @@ mod test_bridge {
         };
         write!(c, "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", data.len())?;
         c.write_all(&data)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// What the bridge answers these request lines with, and whether it added a client.
+        fn ask(request: &str, client: &str) -> (String, bool) {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let served = l.accept().unwrap().0;
+            c.write_all(request.replace("PORT", &port.to_string()).as_bytes()).unwrap();
+            let _ = handle(served, port);
+            let mut answer = String::new();
+            let _ = c.read_to_string(&mut answer);
+            let added = OUTBOX.lock().unwrap().iter().any(|(id, _)| id == client);
+            (answer.lines().next().unwrap_or("").to_string(), added)
+        }
+
+        #[test]
+        fn other_web_pages_cannot_use_the_bridge() {
+            // (The body isn't JSON: nothing reaches the app either way.)
+            let post = |headers: &str, client: &str| ask(&format!("POST /ipc?client={client} HTTP/1.1\r\n{headers}Content-Length: 1\r\n\r\n-"), client);
+            let no = ("HTTP/1.1 403 Forbidden".to_string(), false);
+            assert_eq!(post("Host: 127.0.0.1:PORT\r\nOrigin: https://example.com\r\n", "t-origin"), no);
+            assert_eq!(post("Host: 127.0.0.1:PORT\r\nOrigin: null\r\n", "t-null"), no);
+            assert_eq!(post("Host: 127.0.0.1:PORT\r\nSec-Fetch-Site: cross-site\r\n", "t-site"), no);
+            assert_eq!(post("Host: example.com:PORT\r\n", "t-host"), no);
+            assert_eq!(post("", "t-nohost"), no);
+            let yes = ("HTTP/1.1 204 No Content".to_string(), true);
+            assert_eq!(post("Host: 127.0.0.1:PORT\r\n", "t-script"), yes);
+            assert_eq!(post("Host: localhost:PORT\r\nOrigin: http://localhost:PORT\r\nSec-Fetch-Site: same-origin\r\n", "t-page"), yes);
+            // A body nobody sends isn't waited (or made room) for.
+            let huge = "POST /ipc?client=t-huge HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nContent-Length: 99999999999\r\n\r\n";
+            assert_eq!(ask(huge, "t-huge"), no);
+        }
     }
 }
 

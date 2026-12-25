@@ -985,7 +985,7 @@ I18N.add('ko', {
   'viewer.hp.info.setup': '고성능 설정',
   'viewer.hp.info.check': '다시 확인',
   'viewer.hp.info.retry': '고성능 다시 시도',
-  'viewer.hp.info.access': '원격 Mac에서 손쉬운 사용 권한이 꺼져 있습니다. 화면이 보여도 키보드와 마우스를 사용할 수 없을 수 있습니다.',
+  'viewer.hp.info.access': '원격 Mac에서 손쉬운 사용 권한이 꺼져 있거나 일부 앱에만 허용되어 있습니다. 화면이 보여도 키보드와 마우스를 사용할 수 없을 수 있습니다.',
   'viewer.hp.info.opening': '원격 Mac에서 설정을 여는 중…',
   'viewer.hp.info.opened': '원격 Mac에서 설정을 열었습니다. 그 Mac에서 Itda를 허용하세요.',
   'viewer.hp.quality.current': '현재 캡처',
@@ -1754,7 +1754,7 @@ I18N.add('ko', {
   'help.mac.t5.q.pc': '한/영 전환이나 ⌘C/⌘V가 이상해요',
   'help.mac.t5.a.pc': '연결 편집 → <b>키보드</b> 탭에서 한/영 키와 <b>Ctrl ↔ ⌘ 바꾸기</b>를 맞추세요. {more}',
   'help.hp.title': '고성능 모드 (선택)',
-  'help.hp.p1': '연결 편집이나 뷰어의 <b>고성능 모드</b>를 켜면 SSH로 상대 Mac에 Itda를 설치·업데이트합니다. 상대 Mac에서 원격 로그인을 켜고 화면에 로그인한 계정을 사용하세요. 그 Mac의 <b>권한 도우미</b>에서 화면 기록·손쉬운 사용을 허용한 뒤 다시 확인합니다. macOS가 재시작이나 캡처 확인을 요청하면 안내를 따르세요.',
+  'help.hp.p1': '연결 편집이나 뷰어의 <b>고성능 모드</b>를 켜면 SSH로 상대 Mac에 Itda를 설치·업데이트합니다. 상대 Mac에서 원격 로그인을 켜고 화면에 로그인한 계정을 사용하세요. 그 Mac의 <b>권한 도우미</b>에서 화면 기록·손쉬운 사용을 허용한 뒤 다시 확인합니다. macOS 27.3부터는 손쉬운 사용에서 앱을 고르지 말고 <b>시스템 보호 기능 오버라이드</b>를 선택해야 키보드·마우스가 전달됩니다. macOS가 재시작이나 캡처 확인을 요청하면 안내를 따르세요.',
   'help.hp.p2': '<b>빠르게</b>는 기본 포인트 해상도이며 <b>선명하게 (Retina)</b>는 글자를 또렷하게 보여 주는 대신 프레임이 줄 수 있습니다. 기존 고성능 연결이 모두 끝나면 화질 변경이 적용됩니다. 잠금·다른 사용자·권한 문제에서는 기본 화면 공유로 전환하며 이유를 표시합니다. Mac 로그인 화면 경로가 필요하면 Mac에서 <b>Apple 화면 공유 앱에서 열기</b>를 사용하세요.',
   'help.sleep.title': '잠자는 Mac에도 연결되게 (선택)',
 
@@ -2224,6 +2224,10 @@ I18N.add('ko', {
   'perm.next.screen': '1. 화면 및 시스템 오디오 기록 설정',
   'perm.next.access': '2. 키보드·마우스 조작 설정',
   'perm.instr': '시스템 설정의 목록에서 <b>Itda</b> 스위치를 켜세요. 암호나 Touch ID를 요청하면 Mac에서 확인해 주세요.',
+  'perm.instr.perApp': '설정 창에서 <b>+</b>를 누르고 ‘최근 요청’의 <b>Itda</b>를 고른 뒤 <b>시스템 보호 기능 오버라이드</b>를 선택하세요. 파란 ‘앱 선택’으로 앱을 골라서는 키보드·마우스가 전달되지 않아요.',
+  'perm.instr.partial': '지금은 고른 앱만 허용돼 있어서 키보드·마우스가 전달되지 않아요. 설정 목록에서 <b>Itda</b>를 <b>−</b>로 지우고, <b>+</b>로 다시 추가하면서 <b>시스템 보호 기능 오버라이드</b>를 선택하세요.',
+  'perm.badge.partial': '일부 앱만 허용됨',
+  'perm.progress.partial': '{count}/2 완료 · 일부 앱만 허용돼 키보드·마우스가 전달되지 않아요',
   'perm.drag.label': 'Itda 앱을 시스템 설정 목록으로 드래그',
   'perm.drag.title': '설정 목록에 Itda가 없으면 이 아이콘을 끌어 놓으세요',
   'perm.drag.hint': '목록에 없으면 앱 아이콘을 끌어 놓으세요',
@@ -2276,6 +2280,10 @@ I18N.add('ko', {
   'permGuide.screen.lead': '위쪽 ‘화면 및 시스템 오디오 기록’ 목록입니다. 아래의 시스템 오디오 전용 목록이 아니에요.',
   'permGuide.access.title': '손쉬운 사용',
   'permGuide.access.lead': '연결한 기기에서 이 Mac을 클릭하고 입력하려면 필요해요.',
+  'permGuide.perApp.title': '시스템 및 앱 보호 기능 오버라이드',
+  'permGuide.perApp.steps': '<li>목록 아래의 <b>+</b>를 누르세요.</li><li>‘최근 요청’에서 <b>Itda</b>를 고르세요. 없으면 응용 프로그램에서 고르세요.</li><li><b>시스템 보호 기능 오버라이드</b>를 누르고, 나오는 확인과 암호를 마치세요.</li>',
+  'permGuide.perApp.why': '파란 ‘앱 선택’으로는 되지 않아요. 앱을 골라 허용하면 macOS가 원격 키보드·마우스를 전달하지 않습니다. 이 권한은 Mac 전체를 조작할 수 있는 권한이라 macOS가 경고를 보여 줘요. 원하지 않으면 허용하지 않아도 화면 보기는 됩니다.',
+  'permGuide.partial': '지금은 고른 앱만 허용돼 있어요. 목록에서 <b>Itda</b>를 <b>−</b>로 지운 뒤 아래 순서로 다시 추가하세요.',
 
   // Web viewer: errors and close reasons the PC's gateway sends (src/gateway.rs, the same
   // text as its gw.* messages), shown in the phone's language.

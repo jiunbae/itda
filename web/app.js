@@ -694,7 +694,7 @@ function showOnboarding(step = 'welcome') {
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
     else if (a === 'linux') openEdit({ os: 'linux' });
     else if (a === 'files') openEdit({ kind: 'files', os: 'linux' });
-    else if (a === 'phone-on') { go('share'); act('share-all-on'); }
+    else if (a === 'phone-on') { go('share'); act('share-all-on', b); }
   }));
 }
 
