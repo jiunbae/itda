@@ -664,6 +664,9 @@ pub(crate) trait VideoEncode: Send {
     fn bitrate(&self) -> u32;
     /// Aim for `bps` from the next frame on.
     fn set_bitrate(&mut self, bps: u32);
+    /// Whether a picture may be larger than its even part of the bitrate when they are few
+    /// (`Rate::spare`). For an encoder that gives each a fixed part however few there are.
+    fn set_spare(&mut self, _spare: bool) {}
     /// macOS can encode the immutable SCK buffer itself, avoiding an encoder staging copy.
     /// Other implementations can keep using the CPU-pixel path.
     #[cfg(target_os = "macos")]
@@ -907,6 +910,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
                 v.set_bitrate(bps.min(bitrate_cap));
                 crate::trace::add("kbps", bps as f32 / 1000.0);
             }
+            v.set_spare(r.spare());
         }
         // Local clipboard changed → offer it to the viewer (not one that may only watch).
         if !view_only && clip_check.elapsed() > Duration::from_millis(500) {
@@ -1067,6 +1071,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
                 // A new size: keep what the link has shown it can carry.
                 let r = rate.get_or_insert_with(|| crate::rate::Rate::new(v.bitrate(), Instant::now()));
                 r.rebase(v.bitrate());
+                v.set_spare(r.spare());
                 if r.bitrate().min(bitrate_cap) < v.bitrate() {
                     v.set_bitrate(r.bitrate().min(bitrate_cap));
                 }
