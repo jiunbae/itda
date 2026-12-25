@@ -84,7 +84,31 @@ try{
  assert((await g.locator('#stale').textContent()).includes('현재 앱'),'Stale advice did not identify the current app');
  await g.locator('#stale [data-act="reveal"]').click();assert(await g.evaluate(()=>sent.at(-1).cmd)==='guide_reveal','Current app reveal was not routed');
  assert(!await g.evaluate(()=>sent.some(m=>m.cmd==='guide_reset')),'Manual advice sent a reset request');
- await g.evaluate(()=>itda.recv({type:'guide',stale:false}));assert(!await g.locator('#stale').evaluate(d=>d.open),'Stale help left open after permission recovery');await g.close();
+ await g.evaluate(()=>itda.recv({type:'guide',stale:false}));assert(!await g.locator('#stale').evaluate(d=>d.open),'Stale help left open after permission recovery');
+ // macOS 27.3+: Itda is added with +, for the whole Mac. No switch or drag is offered there, and
+ // "some apps only" (where remote keys and clicks are dropped) says how to put it right.
+ assert(!await g.locator('#per-app').isVisible(),'Earlier macOS got the 27.3 steps');
+ await g.evaluate(()=>itda.recv({type:'guide',permission:'access',per_app:true,partial:false}));
+ assert(await g.locator('#title').textContent()==='시스템 및 앱 보호 기능 오버라이드','27.3 page name missing');
+ assert((await g.locator('#per-app').innerText()).includes('시스템 보호 기능 오버라이드'),'27.3 steps missing');
+ assert(!await g.locator('#app').isVisible()&&!await g.locator('#switch-line').isVisible(),'27.3 guide still offers a switch or dragging');
+ assert(!await g.locator('#partial').isVisible(),'Partial advice shown without partial access');
+ await g.evaluate(()=>itda.recv({type:'guide',partial:true}));assert((await g.locator('#partial').innerText()).includes('고른 앱만'),'Partial access not explained');
+ assert(await g.evaluate(()=>document.documentElement.scrollHeight<=470),'27.3 guide needs scrolling in its window');
+ await g.screenshot({path:path.join(out,'guide-27.3.png')});
+ await g.evaluate(()=>itda.recv({type:'guide',permission:'screen',per_app:false,partial:false}));
+ assert(await g.locator('#app').isVisible()&&!await g.locator('#per-app').isVisible(),'Screen recording lost its switch and drag steps');await g.close();
+ const h=await browser.newPage({locale:'ko-KR',viewport:{width:420,height:720}});await h.addInitScript(()=>{window.ipc={postMessage(){}};});
+ await h.goto(`http://127.0.0.1:${server.address().port}/permissions.html`);
+ const some={type:'permissions',screen:true,access:false,access_per_app:true,access_partial:true,configured_access:false,app_path:'/Applications/Itda.app',requested:'access',requested_seq:1};
+ await h.evaluate(m=>itda.recv(m),some);
+ assert(await h.locator('[data-permission="access"] .badge').textContent()==='일부 앱만 허용됨','Partial access has no badge of its own');
+ assert((await h.locator('.progress').textContent()).includes('전달되지 않아요'),'Partial access not explained in the helper');
+ assert((await h.locator('.instr').innerText()).includes('시스템 보호 기능 오버라이드')&&!await h.locator('.app-drag').isVisible(),'Helper gives the old steps on 27.3');
+ assert(await h.locator('h1').textContent()!=='설정이 끝났어요','Partial access shown as finished');
+ await h.screenshot({path:path.join(out,'helper-27.3-partial.png')});
+ await h.evaluate(m=>itda.recv({...m,access_per_app:false,access_partial:false}),some);
+ assert((await h.locator('.instr').innerText()).includes('스위치를 켜세요')&&await h.locator('.app-drag').isVisible(),'Earlier macOS lost its steps');await h.close();
  // The remote panel must not confuse a stale report with a running server.
  await p.goto(`http://127.0.0.1:${server.address().port}/index.html`);await p.evaluate(()=>{window.remoteEvents=[];window.done=0;window.cancelled=0;const screen=document.createElement('div');screen.id='existing-session';screen.textContent='connected';document.body.append(screen);ItdaHpSetup.begin({id:'remote',name:'Studio Mac',send:(op,extra)=>remoteEvents.push({op,...extra}),done:()=>done++,cancel:()=>cancelled++});});
  await p.evaluate(()=>ItdaHpSetup.message({id:'other',ready:true,screen:true,access:true}));assert(await p.evaluate(()=>done)===0,'Other device completed setup');

@@ -30,6 +30,12 @@ jobs:
       - name: Test
         run: cargo test --locked --release
       # Tests that need an H.264 encoder pass without one: here they must really have run.
+      - name: The video bitrate at a slow frame rate (Media Foundation), not skipped
+        shell: bash
+        run: |
+          cargo test --locked --release -- --nocapture --exact h264_win::tests::a_slow_stream_gets_its_bitrate h264_win::tests::a_low_bitrate_waits_for_the_change_after_the_first_picture 2>&1 | tee one-test.log
+          grep -q 'test result: ok. 2 passed' one-test.log
+          ! grep -q 'skipped:' one-test.log
       - name: Lossless updates after video (Media Foundation), not skipped
         shell: bash
         run: |
@@ -40,6 +46,12 @@ jobs:
             server::tests::detail_sent_as_video_leaves_the_lossless_stream_whole 2>&1 | tee pump-tests.log
           grep -q 'test result: ok. 4 passed' pump-tests.log
           ! grep -q 'skipped:' pump-tests.log
+      - name: Video of a very wide screen (Media Foundation), not skipped
+        shell: bash
+        run: |
+          cargo test --locked --release -- --nocapture --exact h264dec_win::tests::decodes_a_smaller_picture_for_a_very_wide_screen 2>&1 | tee one-test.log
+          grep -q 'test result: ok. 1 passed' one-test.log
+          ! grep -q 'skipped:' one-test.log
       - name: Build
         shell: pwsh
         run: ./scripts/windows-release.ps1
@@ -209,6 +221,8 @@ jobs:
         run: node scripts/editor-e2e.mjs
       - name: Mac screen onboarding and Nearby device actions
         run: node scripts/nearby-onboarding-e2e.mjs
+      - name: Firewall notice on the Share page
+        run: node scripts/share-firewall-e2e.mjs
       - name: Files-only first connection (unsaved password, address port, IPv6)
         run: node scripts/files-only-connect-e2e.mjs
       - name: Monitors and pointer batching
@@ -228,6 +242,8 @@ jobs:
         run: node scripts/viewer-mode-e2e.mjs
       - name: Viewer canvas pixels across a drop/reconnect, a replacement and window turns
         run: node scripts/viewer-reconnect-pixels-e2e.mjs
+      - name: Web viewer notices a link that ended without a word
+        run: node scripts/viewer-silent-link-e2e.mjs
       - name: App viewer connection trace (trace=1) up to the key card
         run: node scripts/viewer-connect-trace-e2e.mjs
       - name: A Mac saved twice opens through its high-performance connection

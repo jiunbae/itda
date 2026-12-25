@@ -130,6 +130,27 @@ impl Drop for LiveConn {
         LIVE.lock().unwrap().retain(|(ticket, _, _)| *ticket != self.0);
     }
 }
+/// The connection attempts (?attempt=, a random token of the page's own) browsers have open
+/// here. A browser isn't told that its link died quietly: the page asks (/api/me?attempt=).
+static VIEWING: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+struct Viewing(u64);
+impl Viewing {
+    fn track(attempt: &str) -> Self {
+        let ticket = LOCAL_STREAM_ID.fetch_add(1, Relaxed);
+        VIEWING.lock().unwrap().push((ticket, attempt.into()));
+        Self(ticket)
+    }
+}
+impl Drop for Viewing {
+    fn drop(&mut self) {
+        VIEWING.lock().unwrap().retain(|(ticket, _)| *ticket != self.0);
+    }
+}
+/// The attempt named in a request, if it could be one.
+fn attempt_of(query: &str) -> Option<String> {
+    let a: String = query.split('&').find_map(|kv| kv.strip_prefix("attempt="))?.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
+    (!a.is_empty()).then_some(a)
+}
 // Native monitor views share a relay; closing the final view must stop both sockets,
 // without waiting for WebKit to collect cross-window JavaScript references.
 static LOCAL_STREAMS: Mutex<Vec<(u64, String, TcpStream, TcpStream)>> = Mutex::new(Vec::new());
@@ -689,7 +710,12 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
             if budget_exhausted {
                 crate::log!("web: a PIN attempt budget is depleted; waiting for refill");
             }
-            return json_resp(c, "401 Unauthorized", api_error("srv.pinWrong", tr!("gw.pinWrong")));
+            let mut body = api_error("srv.pinWrong", tr!("gw.pinWrong"));
+            // This try started a pause: the page says so now, not after the next PIN is refused.
+            if !source_delay.is_zero() {
+                body["retry_after"] = json!(source_delay.as_secs());
+            }
+            return json_resp(c, "401 Unauthorized", body);
         }
         pin::Decision::RetryAfter(wait) => {
             let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() != 0);
@@ -1192,7 +1218,10 @@ fn handle(
                 let st = store::load_settings();
                 json!({"mac": st.mac_scroll})
             });
-            json_resp(&mut c, if ok { "200 OK" } else { "401 Unauthorized" }, json!({"ok": ok, "local": local, "scroll": scroll, "secure": secure}))
+            // Whether that attempt's connection is still open here (said to a session past its
+            // 12 hours too: its open screens go on).
+            let viewing = attempt_of(&req.query).map(|a| VIEWING.lock().unwrap().iter().any(|(_, x)| *x == a));
+            json_resp(&mut c, if ok { "200 OK" } else { "401 Unauthorized" }, json!({"ok": ok, "local": local, "scroll": scroll, "secure": secure, "viewing": viewing}))
         }
         (_, "/api/hosts") if ok => {
             let mut hosts = hosts_json();
@@ -1271,7 +1300,9 @@ fn handle(
             let arg = |k: &str| req.query.split('&').find_map(|kv| kv.strip_prefix(k)).and_then(|v| v.parse::<u32>().ok());
             let size = arg("w=").zip(arg("h="));
             // (Tells this attempt's high-performance outcome apart from another viewer's.)
-            let attempt: String = req.query.split('&').find_map(|kv| kv.strip_prefix("attempt=")).unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
+            let attempt = attempt_of(&req.query).unwrap_or_default();
+            // (Until this connection ends, however it does.)
+            let _viewing = Viewing::track(&attempt);
             ATTEMPT.with(|a| *a.borrow_mut() = attempt);
             LOCKED_FALLBACK.with(|l| l.set(false));
             HP_LIVE.with(|l| l.borrow_mut().take());
@@ -2070,6 +2101,34 @@ mod tests {
         local_thread.join().unwrap();
     }
 
+    /// A browser asks whether its own connection is still open here: a link that died quietly
+    /// says nothing by itself.
+    #[test]
+    fn a_browser_learns_whether_its_connection_is_open() {
+        use super::*;
+        let id = test_session("viewing");
+        let value = TOKENS.lock().unwrap().iter().find(|t| t.id == id).unwrap().value.clone();
+        let viewing = |query: &str, cookie: &str| {
+            let (mut client, server) = socket_pair();
+            write!(client, "GET /api/me{query} HTTP/1.1\r\nHost: localhost\r\nCookie: itda={cookie}\r\n\r\n").unwrap();
+            handle(server, "192.0.2.9:5000".parse().unwrap(), Some(&store::Web::default()), None, &AtomicBool::new(false)).unwrap();
+            let mut got = String::new();
+            std::io::Read::read_to_string(&mut client, &mut got).unwrap();
+            serde_json::from_str::<serde_json::Value>(got.split_once("\r\n\r\n").unwrap().1).unwrap()["viewing"].clone()
+        };
+        let open = Viewing::track("silent-link-a1");
+        let again = Viewing::track("silent-link-b2");
+        assert_eq!(viewing("?attempt=silent-link-a1", &value), true);
+        assert_eq!(viewing("?attempt=silent-link-a1", "none"), true, "a session past its 12 hours keeps its open screens");
+        assert_eq!(viewing("?attempt=silent-link-c3", &value), false);
+        assert!(viewing("", &value).is_null() && viewing("?attempt=", &value).is_null(), "nothing asked");
+        drop(open);
+        assert_eq!(viewing("?attempt=silent-link-a1", &value), false, "still said to be open");
+        assert_eq!(viewing("?attempt=silent-link-b2", &value), true, "another browser's went with it");
+        drop(again);
+        revoke(Some(&id));
+    }
+
     /// A viewer whose request passed the session check just before its browser was signed
     /// out registers afterwards: it is refused, not left showing the screen.
     #[test]
@@ -2171,6 +2230,46 @@ mod tests {
         assert!(!wrong.contains("Set-Cookie"));
         let login = exchange("POST", "/api/login", device, r#"{"pin":"123456"}"#);
         assert!(login.starts_with("HTTP/1.1 200"));
+    }
+
+    /// The wrong PIN that starts a pause says how long it is. (With a known device's cookie, so
+    /// this doesn't use up the address and the shared budget other tests sign in with.)
+    #[test]
+    fn the_wrong_pin_that_starts_a_pause_says_so() {
+        use super::*;
+        let policy = store::Web::default();
+        let credentials = WebCredentials {
+            pin: zeroize::Zeroizing::new("123456".into()),
+            known_devices: Some(known::Devices::new(&[43; 32])),
+        };
+        let login = |cookie: &str, pin: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let body = json!({ "pin": pin }).to_string();
+            write!(client, "POST /api/login HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            handle(server, peer, Some(&policy), Some(&credentials), &AtomicBool::new(false)).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            response
+        };
+        let first = login("", "123456");
+        let device = first.lines().filter_map(|line| line.strip_prefix("Set-Cookie: "))
+            .filter_map(|cookie| cookie.split(';').next())
+            .find(|cookie| cookie.starts_with("itda_known_device=")).unwrap().to_string();
+        let after = |response: &str| {
+            let body: serde_json::Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            body["retry_after"].as_u64()
+        };
+        for n in 1..=5 {
+            let wrong = login(&device, "654321");
+            assert!(wrong.starts_with("HTTP/1.1 401"), "try {n}: {wrong}");
+            assert_eq!(after(&wrong), (n == 5).then_some(60), "try {n}");
+        }
+        let locked = login(&device, "123456");
+        assert!(locked.starts_with("HTTP/1.1 429"), "{locked}");
+        assert!(after(&locked).is_some_and(|s| (1..=60).contains(&s)));
     }
 
     #[test]

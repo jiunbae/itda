@@ -545,6 +545,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("macperm.step.access", "1/2 단계 · 키보드·마우스 조작"),
     ("macperm.step.screen", "2/2 단계 · 화면 보기 (켜면 Itda가 다시 열려요)"),
     ("macperm.turnOn", "설정 창의 목록이 보이면 Itda를 켜세요."),
+    ("macperm.addWithPlus", "설정 창에서 + 를 눌러 Itda를 추가하세요."),
     ("macperm.reopening", "모두 허용됐어요. 적용하려고 Itda를 다시 여는 중…"),
     ("macperm.reopenFailed", "Itda를 다시 열지 못했어요: {error}"),
     ("macperm.reopenLater", "모두 허용됐어요. 열려 있는 Itda 창과 진행 중인 파일 전송이 끝난 뒤 ‘Itda 다시 열기’를 누르면 적용돼요."),
