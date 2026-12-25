@@ -1410,6 +1410,14 @@ fn on_ipc(v: Value) {
             }
         }
         "web_info" => send(web_info()),
+        // The Share page asks now and then: Windows' question about the app may be answered any time.
+        #[cfg(windows)]
+        "firewall" => {
+            let ports: Vec<u16> = [crate::gateway::running(), crate::share::running()].into_iter().flatten().collect();
+            send(json!({"type": "firewall", "blocked": crate::firewall_win::blocked(&ports)}));
+        }
+        #[cfg(windows)]
+        "firewall_settings" => crate::firewall_win::open_settings(),
         // Sign one browser (or every one) out of the web viewer; the list updates itself.
         "web_revoke" => { crate::gateway::revoke(Some(&s(&v, "session"))); }
         "web_revoke_all" => { crate::gateway::revoke(None); }
