@@ -8,11 +8,32 @@
 use crate::server::{Video, VideoEncode};
 use std::io;
 use std::sync::OnceLock;
+use std::time::Instant;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 
 const FPS: u64 = 60;
-const TICKS: i64 = 10_000_000 / FPS as i64; // 100 ns units per frame
+const TICKS: i64 = 10_000_000 / FPS as i64; // a frame's nominal duration, in 100 ns units
+
+/// When frames were really submitted, in 100 ns units: rate control spends its bits by these.
+/// Counted at 1/60 s each, a stream of 10 frames a second got a sixth of its bitrate.
+#[derive(Default)]
+struct FrameClock {
+    start: Option<Instant>,
+    last: i64,
+}
+
+impl FrameClock {
+    fn next(&mut self, now: Instant) -> i64 {
+        let Some(start) = self.start else {
+            self.start = Some(now);
+            return 0;
+        };
+        let elapsed = (now.saturating_duration_since(start).as_nanos() / 100).min((i64::MAX - 1) as u128) as i64;
+        self.last = elapsed.max(self.last + 1);
+        self.last
+    }
+}
 
 struct Mft {
     t: IMFTransform,
@@ -32,7 +53,7 @@ pub struct H264 {
     start_bitrate: u32,
     /// ICodecAPI refused a bitrate change once (logged once).
     dynamic_failed: bool,
-    frame: i64,
+    clock: FrameClock,
     /// This encoder has given output: a forced key must start a fresh one (until then, its
     /// first output is an IDR anyway).
     produced: bool,
@@ -149,7 +170,7 @@ impl H264 {
             return Err("Media Foundation unavailable".into());
         }
         let mft = open(w, h, bitrate).map_err(|e| format!("H.264 encoder: {e}"))?;
-        Ok(H264 { mft, w, h, src: (src_w, src_h), small: Vec::new(), bitrate, start_bitrate: bitrate, dynamic_failed: false, frame: 0, produced: false, nv12: vec![0; w * h * 3 / 2] })
+        Ok(H264 { mft, w, h, src: (src_w, src_h), small: Vec::new(), bitrate, start_bitrate: bitrate, dynamic_failed: false, clock: FrameClock::default(), produced: false, nv12: vec![0; w * h * 3 / 2] })
     }
 
     /// BGRA (0x00RRGGBB) to NV12, BT.709 limited range: what decoders assume of an HD stream
@@ -184,7 +205,7 @@ impl H264 {
     fn encode_frame(&mut self, px: &[u32], stride: usize, key: bool) -> windows::core::Result<Vec<u8>> {
         if key && self.produced {
             self.mft = open(self.w, self.h, self.bitrate)?;
-            (self.frame, self.produced) = (0, false);
+            (self.clock, self.produced) = (FrameClock::default(), false);
         }
         let (sw, sh) = self.src;
         if (sw & !1, sh & !1) != (self.w, self.h) {
@@ -205,9 +226,8 @@ impl H264 {
             buf.SetCurrentLength(self.nv12.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buf)?;
-            sample.SetSampleTime(self.frame * TICKS)?;
+            sample.SetSampleTime(self.clock.next(Instant::now()))?;
             sample.SetSampleDuration(TICKS)?;
-            self.frame += 1;
             self.mft.t.ProcessInput(0, &sample, 0)?;
             let mut out = Vec::new();
             loop {
@@ -349,11 +369,21 @@ mod tests {
         assert!(!s.encode(&px, 640, true).unwrap().is_empty() || !s.encode(&px, 640, false).unwrap().is_empty());
     }
 
+    #[test]
+    fn frames_are_stamped_with_the_time_they_came() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut clock = FrameClock::default();
+        let ms = Duration::from_millis;
+        assert_eq!([0, 100, 2000].map(|t| clock.next(start + ms(t))), [0, 1_000_000, 20_000_000]);
+        assert_eq!(clock.next(start + ms(2000)), 20_000_001, "always later than the last");
+    }
+
     /// The bitrate is bits a second of the real clock, however few frames a second there are:
     /// the encoder must not take ten frames a second for sixty and spend a sixth of it.
     #[test]
     fn a_slow_stream_gets_its_bitrate() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let (w, h, bps, fps) = (640, 360, 1_500_000, 10);
         let mut e = match H264::new(w, h, bps) {
             Ok(e) => e,
