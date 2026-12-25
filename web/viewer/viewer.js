@@ -866,6 +866,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // unlocked, as in the app.
     else if (hpExpected(S.host) && macHost(S.host)) refreshBrowserHpMode(h, rfb, attempt);
     endRecovery(); // a working connection: the next drop starts from a 2 s wait
+    if (!APP) watchLink(rfb, ws, attempt);
     if (!APP) return toast(T('viewer.toast.connected', { name: h.label }));
     post(S.tries ? { ev: 'reconnected' } : { ev: 'connected', name, w: rfb._fbWidth || 0, h: rfb._fbHeight || 0 });
     S.ever = true;
@@ -957,6 +958,42 @@ function endRecovery() {
   clearTimeout(rec.timer);
   rec.ctl?.abort();
   Object.assign(rec, { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false });
+}
+
+// A link can also end without a word: a network gone for a while, a computer that slept. The
+// browser is told nothing, so the last picture stayed up and nothing typed arrived, for minutes.
+// (The app's own windows have the relay's check for this: src/keepalive.rs.) After LINK_QUIET
+// without anything from the computer, which a still screen is too, ask it whether this
+// connection is open there. Closed there, or no answer twice: it is a drop like any other.
+const LINK_QUIET = 10000;
+const LINK_ANSWER = 5000;
+function watchLink(rfb, ws, attempt) {
+  let heard = Date.now();
+  let missed = 0;
+  let asking = false;
+  ws.addEventListener('message', () => { heard = Date.now(); missed = 0; });
+  const timer = setInterval(async () => {
+    if (S.rfb !== rfb) return clearInterval(timer);
+    if (asking || document.hidden || Date.now() - heard < LINK_QUIET) return;
+    asking = true;
+    const before = heard;
+    const ctl = new AbortController();
+    const late = setTimeout(() => ctl.abort(), LINK_ANSWER);
+    let open = null; // no answer
+    try {
+      const r = await fetch(`/api/me?attempt=${attempt}`, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal });
+      open = (await r.json()).viewing !== false;
+    } catch { /* no answer */ }
+    clearTimeout(late);
+    asking = false;
+    // (Hidden meanwhile: the browser may have held the request back.)
+    if (S.rfb !== rfb || heard !== before || document.hidden) return;
+    if (open) { heard = Date.now(); missed = 0; return; }
+    if (open === null && ++missed < 2) return;
+    life(`silent link: ${open === null ? 'no answer' : 'closed there'}`);
+    clearInterval(timer);
+    rfb.disconnect();
+  }, 1000);
 }
 
 // A drop with no reason: find out what happened, say what to do, and keep trying while the
