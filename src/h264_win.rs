@@ -485,7 +485,8 @@ mod tests {
         e.set_bitrate(690_000);
         let next = noise(&mut e, start, 4, 15, 5);
         eprintln!("6 Mbit/s encoder given 0.6 before its first picture: {got:.2?}, then 0.69: {next:.2?}");
-        assert!(got[1..].iter().all(|s| *s > 1.0), "{got:?}");
-        assert!(next[4] < got[2] / 2.0, "the next change counts: {next:?}");
+        // (Taken before the first picture, these are 1.1 and 1.1.)
+        assert!(got[1..].iter().all(|s| *s > 1.3), "{got:?}");
+        assert!(next[1..].iter().all(|s| *s < 0.8), "the next change counts: {next:?}");
     }
 }
