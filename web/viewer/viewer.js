@@ -386,7 +386,7 @@ function renderHosts() {
             ${h.has_pw ? `<span class="kind">${esc(KIND_TEXT(h))}</span>` : `<span class="warn">${T('viewer.hosts.needPw')}</span>`}</div>
         </button>
         ${h.this || S.canEdit === false ? '' : `<button class="more" data-edit="${esc(h.id)}" title="${T('viewer.hosts.edit')}" aria-label="${T('viewer.hosts.editName', { name: esc(h.label) })}">${icon('edit')}</button>`}
-      </div>`).join('') + add;
+      </div>`).join('') + add + (S.hosts.length ? '' : `<p class="none">${T('viewer.hosts.none')}</p>`);
   el.querySelectorAll('img').forEach((img) => {
     const old = shown.get(img.getAttribute('src'));
     if (old) img.replaceWith(old);
@@ -867,6 +867,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // unlocked, as in the app.
     else if (hpExpected(S.host) && macHost(S.host)) refreshBrowserHpMode(h, rfb, attempt);
     endRecovery(); // a working connection: the next drop starts from a 2 s wait
+    if (!APP) watchLink(rfb, ws, attempt);
     if (!APP) return toast(T('viewer.toast.connected', { name: h.label }));
     post(S.tries ? { ev: 'reconnected' } : { ev: 'connected', name, w: rfb._fbWidth || 0, h: rfb._fbHeight || 0 });
     S.ever = true;
@@ -907,7 +908,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
       if (code === 4099 && reason && !recovering) return status('error', () => say()[0], () => say()[1], code);
       // No reason given: the device dropped, or the computer running Itda went away (asleep,
       // Itda quit, this phone on another network). Find out which, and keep trying.
-      recover(h, gen);
+      recover(h, gen, known ? code : 0);
     }, 50);
   });
   rfb.addEventListener('clipboard', (e) => {
@@ -953,20 +954,57 @@ function lockedDrop(h, info) {
 // cancellable request) and one timer at a time. The attempt count grows the wait (2, 4,
 // 8 … 30 s) across automatic reconnects of the same screen. Opening a new attempt
 // manually, connecting successfully, leaving the screen or signing in again ends it.
-const rec = { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false };
+const rec = { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false, why: 0 };
 function endRecovery() {
   clearTimeout(rec.timer);
   rec.ctl?.abort();
-  Object.assign(rec, { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false });
+  Object.assign(rec, { h: null, gen: 0, n: 0, away: false, timer: 0, ctl: null, paused: false, why: 0 });
+}
+
+// A link can also end without a word: a network gone for a while, a computer that slept. The
+// browser is told nothing, so the last picture stayed up and nothing typed arrived, for minutes.
+// (The app's own windows have the relay's check for this: src/keepalive.rs.) After LINK_QUIET
+// without anything from the computer, which a still screen is too, ask it whether this
+// connection is open there. Closed there, or no answer twice: it is a drop like any other.
+const LINK_QUIET = 10000;
+const LINK_ANSWER = 5000;
+function watchLink(rfb, ws, attempt) {
+  let heard = Date.now();
+  let missed = 0;
+  let asking = false;
+  ws.addEventListener('message', () => { heard = Date.now(); missed = 0; });
+  const timer = setInterval(async () => {
+    if (S.rfb !== rfb) return clearInterval(timer);
+    if (asking || document.hidden || Date.now() - heard < LINK_QUIET) return;
+    asking = true;
+    const before = heard;
+    const ctl = new AbortController();
+    const late = setTimeout(() => ctl.abort(), LINK_ANSWER);
+    let open = null; // no answer
+    try {
+      const r = await fetch(`/api/me?attempt=${attempt}`, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal });
+      open = (await r.json()).viewing !== false;
+    } catch { /* no answer */ }
+    clearTimeout(late);
+    asking = false;
+    // (Hidden meanwhile: the browser may have held the request back.)
+    if (S.rfb !== rfb || heard !== before || document.hidden) return;
+    if (open) { heard = Date.now(); missed = 0; return; }
+    if (open === null && ++missed < 2) return;
+    life(`silent link: ${open === null ? 'no answer' : 'closed there'}`);
+    clearInterval(timer);
+    rfb.disconnect();
+  }, 1000);
 }
 
 // A drop with no reason: find out what happened, say what to do, and keep trying while the
 // page is visible. The session cookie is kept: when the computer is back and the session
 // still valid the screen reopens by itself; a session that ended goes to sign-in (with the
 // transport notice the sign-in page shows), and nothing more is asked after that.
-function recover(h, gen) {
+// `why`: the close code of a device that answered no, or not at all, when it was tried again.
+function recover(h, gen, why = 0) {
   if (rec.h?.id !== h.id) Object.assign(rec, { n: 0, away: false });
-  Object.assign(rec, { h, gen });
+  Object.assign(rec, { h, gen, why });
   recoverStep();
 }
 
@@ -1001,7 +1039,8 @@ async function recoverStep() {
   const [title, text] = state === 'offline' ? [T('viewer.recover.offline.title'), T('viewer.recover.offline.text')]
     : state === 0 ? [T('viewer.recover.away.title'), T('viewer.recover.away.text')]
       : state !== 200 ? [T('viewer.recover.error.title'), T('viewer.recover.error.text', { code: state })]
-        : [T('viewer.status.dropped', { name: h.label }), T('viewer.recover.dropped.text')];
+        // (What to check there: sharing turned off on that PC, say, stays so until it's turned on.)
+        : CLOSE_TEXT[rec.why]?.(h) || [T('viewer.status.dropped', { name: h.label }), T('viewer.recover.dropped.text')];
   status('error', title, `${text} ${T('viewer.recover.retryIn', { count: wait })}`, 0);
   rec.timer = setTimeout(() => {
     rec.timer = 0;
