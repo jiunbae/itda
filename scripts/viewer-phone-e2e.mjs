@@ -12,7 +12,7 @@ const shots = process.env.SCREENSHOT_DIR;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const assert = (c, m) => { if (!c) throw new Error(m); };
 
-// The gateway's state: one session, wrong PINs (5 → 429 with the gateway's retry delay), saved devices.
+// The gateway's state: one session, wrong PINs (the 5th says how long the pause is, then 429), saved devices.
 const st = { authed: false, wrong: 0, edits: [], holdMe: false, held: [], hosts: [
   { id: "mom", label: "엄마의 iMac", host: "mom-imac.local", user: "younghee", own_user: "younghee", os: "mac", kind: "vnc", has_pw: true, account: "" },
   { id: "pc", label: "거실 PC", host: "192.168.0.40", os: "windows", kind: "vnc", has_pw: false, account: "" },
@@ -37,7 +37,7 @@ const server = http.createServer(async (req, res) => {
     if (st.wrong >= 5) return json(res, 429, { error: "잠시 후 다시 시도하세요 (PIN을 여러 번 틀렸습니다)", retry_after: 120 });
     if (pin === "123456") { st.authed = true; st.wrong = 0; return json(res, 200, { ok: true }); }
     st.wrong++;
-    return json(res, 401, { error: "PIN이 맞지 않습니다" });
+    return json(res, 401, { error: "PIN이 맞지 않습니다", ...(st.wrong >= 5 && { retry_after: 120 }) });
   }
   if (p === "/api/logout") { st.authed = false; return json(res, 200, {}); }
   if (p.startsWith("/api/") && !st.authed) return json(res, 401, { error: "로그인이 필요합니다" });
@@ -185,7 +185,8 @@ try {
   await page.waitForFunction(() => document.querySelector("#loginError").textContent.length > 0);
   assert(/공유 페이지/.test(await text("#loginError")) && /5번 틀리면 1분/.test(await text("#loginError")), "wrong-PIN advice");
   assert(await page.inputValue("#pin") === "", "a wrong PIN is cleared so the next one fits the 6-digit field");
-  for (let i = 0; i < 5; i++) {
+  // The 5th wrong PIN starts the pause, and the page says so at once.
+  for (let i = 0; i < 4; i++) {
     await page.fill("#pin", "222222");
     await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/login")), page.locator("#loginForm button").tap()]);
   }
@@ -200,6 +201,12 @@ try {
   await page.evaluate(() => { const n = Date.now; Date.now = () => n() + 121000; });
   await page.waitForFunction(() => !document.querySelector("#loginForm button").disabled, null, { timeout: 3000 });
   assert(/다시 입력할 수 있습니다/.test(await text("#loginError")) && st.wrong === before, "lockout ends on time");
+  // A page opened during the pause learns of it from the refusal.
+  await page.evaluate(() => location.reload());
+  await page.waitForSelector("#login:not([hidden])");
+  await page.fill("#pin", "123456");
+  await page.locator("#loginForm button").tap();
+  await page.waitForFunction(() => /초 뒤/.test(document.querySelector("#loginError").textContent), null, { timeout: 5000 });
   await page.evaluate(() => location.reload());
   st.wrong = 0;
   await page.waitForSelector("#login:not([hidden])");
