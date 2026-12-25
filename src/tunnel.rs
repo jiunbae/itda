@@ -594,7 +594,7 @@ impl Drop for Tunnel {
         // (A reconnect opens a new one, every few seconds while waiting for a locked Mac.)
         #[cfg(windows)]
         unsafe {
-            let _ = self.job;
+            windows_sys::Win32::Foundation::CloseHandle(self.job as _);
         }
     }
 }

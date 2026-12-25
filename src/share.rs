@@ -698,7 +698,7 @@ impl Input {
         if changed & 5 != 0 && self.buttons & 5 == 0 {
             self.swapped = swapped_buttons();
         }
-        let (left, right) = if false { (4, 1) } else { (1, 4) };
+        let (left, right) = if self.swapped { (4, 1) } else { (1, 4) };
         if press(left) { flags |= MOUSEEVENTF_LEFTDOWN; }
         if lift(left) { flags |= MOUSEEVENTF_LEFTUP; }
         if press(2) { flags |= MOUSEEVENTF_MIDDLEDOWN; }
