@@ -593,6 +593,11 @@ impl Drop for Tunnel {
         if let Some(c) = self.child.lock().unwrap().take() {
             kill_and_reap(c);
         }
+        // (A reconnect opens a new one, every few seconds while waiting for a locked Mac.)
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.job as _);
+        }
     }
 }
 
@@ -737,6 +742,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// A closed tunnel leaves no job handle behind.
+    #[cfg(windows)]
+    #[test]
+    fn dropped_tunnels_leak_no_handles() {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let count = || unsafe {
+            let mut n = 0;
+            assert_ne!(GetProcessHandleCount(GetCurrentProcess(), &mut n), 0);
+            n
+        };
+        let before = count();
+        for _ in 0..2000 {
+            drop(Tunnel { cfg: cfg("", "h"), child: Mutex::new(None), port: Mutex::new(0), log: Default::default(), job: job() });
+        }
+        // (Other tests open and close a few meanwhile.)
+        assert!(count() < before + 1000, "{before} handles, then {}", count());
+    }
 
     #[test]
     fn a_password_goes_only_to_the_device_it_belongs_to() {
