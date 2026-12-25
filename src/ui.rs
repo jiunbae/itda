@@ -2026,9 +2026,9 @@ unsafe fn key(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> bool {
         return true; // Win keys go through the low-level hook
     }
     if vk == VK_HANGUL as u32 {
-        // Korean/English toggle → the Mac's input-source shortcut.
+        // Korean/English toggle: a shared PC's own key, or the Mac's input-source shortcut.
         if press {
-            let combo: &[u32] = if ui(|u| u.l.opts.hangul_caps) { &[0xffe5] } else { &[keys::XK_CONTROL_L, 0x20] };
+            let combo = keys::hangul_combo(sh().win_key.load(Relaxed), ui(|u| u.l.opts.hangul_caps));
             sh().key_combo(combo);
         }
         return true;

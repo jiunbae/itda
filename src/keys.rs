@@ -6,6 +6,18 @@ pub const XK_CONTROL_L: u32 = 0xffe3;
 pub const XK_CONTROL_R: u32 = 0xffe4;
 pub const XK_SUPER_L: u32 = 0xffeb;
 pub const XK_SUPER_R: u32 = 0xffec;
+pub const XK_HANGUL: u32 = 0xff31;
+pub const XK_HANJA: u32 = 0xff34;
+
+/// What the 한/영 key sends: itself to a shared Windows PC (`own`, ENC_ITDA_WIN_KEY), and to a
+/// Mac, which has no such key, one of its input-source shortcuts.
+pub fn hangul_combo(own: bool, caps: bool) -> &'static [u32] {
+    match (own, caps) {
+        (true, _) => &[XK_HANGUL],
+        (false, true) => &[0xffe5],
+        (false, false) => &[XK_CONTROL_L, 0x20],
+    }
+}
 
 /// Ctrl and Win keysyms, optionally swapped so Ctrl acts as Command.
 pub fn ctrl_sym(right: bool, swap: bool) -> u32 {
@@ -40,6 +52,7 @@ fn special(vk: u32, scan: u32, ext: bool, swap: bool) -> Option<u32> {
         0x12 => if ext { 0xffea } else { 0xffe9 },       // Alt -> Option
         0x13 => 0xff13,                                  // Pause
         0x14 => 0xffe5,                                  // Caps Lock
+        0x19 => XK_HANJA,                                // 한자
         0x1b => 0xff1b,                                  // Esc
         0x20 => 0x0020,                                  // Space
         0x21 => 0xff55,                                  // PgUp
@@ -93,4 +106,20 @@ fn char_sym(vk: u32, scan: u32) -> Option<u32> {
     }
     let c = buf[0] as u32;
     Some(if (0x20..0x7f).contains(&c) || (0xa0..0x100).contains(&c) { c } else { 0x0100_0000 | c })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 한/영 switches a shared PC's own input method: Ctrl+Space, a Mac's shortcut, did nothing
+    /// there (or opened an editor's suggestions).
+    #[test]
+    fn the_hangul_key_reaches_a_pc_as_itself() {
+        assert_eq!(hangul_combo(true, false), [XK_HANGUL]);
+        assert_eq!(hangul_combo(true, true), [XK_HANGUL]);
+        assert_eq!(hangul_combo(false, false), [XK_CONTROL_L, 0x20]);
+        assert_eq!(hangul_combo(false, true), [0xffe5]);
+        assert_eq!(keysym(0x19, 0, false, false), Some(XK_HANJA));
+    }
 }
