@@ -375,6 +375,11 @@ function onMessage(m) {
       S.web = m;
       if (S.page === 'share') render();
       break;
+    case 'firewall':
+      if ((S.firewall || null) === (m.blocked || null)) break;
+      S.firewall = m.blocked || null;
+      if (S.page === 'share') render();
+      break;
     case 'web_sessions':
       if (!S.web) break;
       S.web = { ...S.web, sessions: m.sessions || [] };
@@ -689,7 +694,7 @@ function showOnboarding(step = 'welcome') {
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
     else if (a === 'linux') openEdit({ os: 'linux' });
     else if (a === 'files') openEdit({ kind: 'files', os: 'linux' });
-    else if (a === 'phone-on') { go('share'); act('share-all-on'); }
+    else if (a === 'phone-on') { go('share'); act('share-all-on', b); }
   }));
 }
 
@@ -928,8 +933,13 @@ function renderShare() {
     ? `<div class="banner warn">${I('E7BA')}<div class="txt"><b>${T('share.nudge.title')}</b><span>${T('share.nudge.text', { port: esc(sh.port) })}</span></div>
         <button class="btn primary" data-act="web-on">${T('share.web.turnOn')}</button></div>`
     : '';
+  const network = S.firewall && (web.on || sh.on) ? T(`share.firewall.${S.firewall.toLowerCase()}`) : '';
+  const firewall = network
+    ? `<div class="banner warn" id="firewall-blocked" role="status">${I('E7BA')}<div class="txt"><b>${T('share.firewall.title')}</b><span>${T('share.firewall.text', { network })}</span></div>
+        <button class="btn primary" data-act="firewall-settings">${T('share.firewall.open')}</button></div>`
+    : '';
   return `<div class="page share-page">
-    ${both}${nudge}
+    ${both}${firewall}${nudge}
     <div class="group-title" id="web-viewer">${I('E774')} ${T('share.group.web')} <span class="pill ok">${T('share.recommended')}</span><a href="#" class="help-link" data-help="phone">${T('common.learnMore')}</a></div>
     ${setting('E8EA', T('share.web.title'), T('share.web.desc.pc'), toggle('on', web.on, 'web'), !web.on)}
     ${web.on ? webPanel(web) : ''}
@@ -1157,11 +1167,19 @@ function go(page, { macScreens = false } = {}) {
   $('#search').value = '';
   $('#content').scrollTop = 0;
   if (page === 'nearby' && entering) scan();
-  if (page === 'share') { send('web_info'); send('share_info'); }
+  if (page === 'share') { send('web_info'); send('share_info'); askFirewall(); }
   if (page === 'settings') send('login_item');
   render();
   if (focusNearby) $('#nearby-title').focus();
 }
+
+// Windows asks whether to let other devices in only after sharing is on, and the answer can come
+// at any time: keep looking while the Share page shows (renderShare).
+function askFirewall() {
+  const st = S.settings;
+  if (!MAC && S.page === 'share' && (st.web?.on || st.share?.on) && !document.hidden) send('firewall');
+}
+setInterval(askFirewall, 2000);
 
 // ---------------------------------------------------------------- background transfers
 
@@ -2319,6 +2337,7 @@ function act(a, el) {
       const os = el.dataset.os;
       return openEdit(os === 'rdp' ? { kind: 'rdp', os: 'windows' } : { os });
     }
+    case 'firewall-settings': return send('firewall_settings');
     case 'web-revoke':
       send('web_revoke', { session: el.dataset.session });
       return toast(T('share.web.sessions.revoked'), 'E8D7');

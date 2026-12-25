@@ -127,6 +127,15 @@ impl Drop for UpdateDir {
     }
 }
 
+/// Whether `file` is the ASSET the release's SHA256SUMS.txt names.
+fn verify(file: &Path, sums: &str) -> io::Result<()> {
+    let want = expected(sums, ASSET).ok_or_else(|| io::Error::other(tr!("update.noChecksum")))?;
+    if sha256(file)? != want {
+        return Err(io::Error::other(tr!("update.checksumMismatch")));
+    }
+    Ok(())
+}
+
 /// Download and verify, then hand the swap to a helper that waits for this process to exit.
 /// On success the caller quits Itda; the helper replaces it and starts the new version.
 pub fn install(r: &Release, progress: &dyn Fn(&str)) -> io::Result<()> {
@@ -150,10 +159,7 @@ pub fn install(r: &Release, progress: &dyn Fn(&str)) -> io::Result<()> {
     download(&r.sums, &sums)?;
     download(&r.asset, &file)?;
     progress(tr!("update.verifying"));
-    let want = expected(&fs::read_to_string(&sums)?, ASSET).ok_or_else(|| io::Error::other(tr!("update.noChecksum")))?;
-    if sha256(&file)? != want {
-        return Err(io::Error::other(tr!("update.checksumMismatch")));
-    }
+    verify(&file, &fs::read_to_string(&sums)?)?;
     progress(tr!("update.installing"));
     #[cfg(windows)]
     drop(windows_helper(std::process::id(), &exe, dir, &failure_note())?);
@@ -514,6 +520,19 @@ mod tests {
         assert_eq!(expected(&sums, "Itda-macos-universal.zip").as_deref(), Some(h.as_str()));
         assert_eq!(expected(&sums, "itda.exe").unwrap(), "b".repeat(64));
         assert!(expected(&sums, "other.zip").is_none());
+    }
+
+    /// A download that isn't exactly the released file never reaches the installer.
+    #[test]
+    fn only_the_released_file_is_installed() {
+        let dir = UpdateDir::create(&std::env::temp_dir()).unwrap();
+        let file = dir.path.join(ASSET);
+        fs::write(&file, b"abc").unwrap();
+        let sums = |name: &str| format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {name}\n");
+        verify(&file, &sums(ASSET)).unwrap();
+        assert!(verify(&file, &sums("other.zip")).is_err(), "not in the list");
+        fs::write(&file, b"abd").unwrap();
+        assert!(verify(&file, &sums(ASSET)).is_err(), "one byte differs");
     }
 
     #[test]

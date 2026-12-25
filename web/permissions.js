@@ -44,12 +44,16 @@
   document.querySelector('h1').textContent=ready?T('perm.h1.ready'):T('perm.h1.setup');
   document.querySelector('.intro').textContent=ready?T('perm.intro.ready'):T('perm.intro');
   document.body.classList.toggle('complete',!!ready);
-  document.querySelector('.progress').textContent=ready?T('perm.progress.ready'):restart?ungranted.length?T('perm.progress.restartMore'):T('perm.progress.restart'):!m.access?T('perm.progress.access',{count}):T('perm.progress.screen',{count});
+  // macOS 27.3+: chosen apps only. Input doesn't arrive then, so it isn't "allowed".
+  const partial=!m.access&&m.access_partial===true;
+  document.querySelector('.progress').textContent=ready?T('perm.progress.ready'):partial?T('perm.progress.partial',{count}):restart?ungranted.length?T('perm.progress.restartMore'):T('perm.progress.restart'):!m.access?T('perm.progress.access',{count}):T('perm.progress.screen',{count});
   // High-performance sharing has its own line: it starts by itself once both are allowed.
   const hp=document.querySelector('.hp-state');hp.hidden=!m.enabled;
   hp.textContent=!m.enabled?'':m.hp_serving&&ready?T('perm.hp.on'):ready?T('perm.hp.starting'):T('perm.hp.waiting');
-  for(const key of ['access','screen']){const row=document.querySelector(`[data-permission="${key}"]`),done=!!m[key];row.hidden=false;row.classList.toggle('done',done);row.classList.toggle('pending',restartKeys.includes(key));row.classList.toggle('next',!done&&key===next);row.querySelector('.badge').textContent=done?T('perm.badge.allowed'):restartKeys.includes(key)?T('perm.badge.restart'):T('perm.badge.needed');row.querySelector('button').disabled=done||restartKeys.includes(key);}
-  document.querySelector('.recovery').hidden=ready;
+  for(const key of ['access','screen']){const row=document.querySelector(`[data-permission="${key}"]`),done=!!m[key];row.hidden=false;row.classList.toggle('done',done);row.classList.toggle('pending',restartKeys.includes(key));row.classList.toggle('next',!done&&key===next);row.querySelector('.badge').textContent=done?T('perm.badge.allowed'):restartKeys.includes(key)?T('perm.badge.restart'):partial&&key==='access'?T('perm.badge.partial'):T('perm.badge.needed');row.querySelector('button').disabled=done||restartKeys.includes(key);}
+  // That macOS adds Itda with +, not with a switch or by dragging.
+  const perApp=m.access_per_app===true&&next==='access';
+  document.querySelector('.recovery').hidden=ready||(perApp&&!restart);
   document.querySelector('.recovery h2').textContent=restart?T('perm.recovery.apply'):T('perm.recovery.title');
   document.querySelector('.recovery-message').textContent=activeTransfers>0?T('perm.recovery.transfers',{count:activeTransfers}):restartClosing?T('perm.recovery.closing'):restart?ungranted.length?T('perm.recovery.restartMore'):T('perm.recovery.restart'):checkedDenied?T('perm.recovery.denied'):T('perm.recovery.default');
   document.querySelector('.current-app').textContent=`Itda ${m.version||''} · ${m.app_path||T('perm.noAppPath')}`;
@@ -58,6 +62,8 @@
   const activeRow=document.querySelector(`[data-permission="${next}"]`);
   if(activeRow.nextElementSibling!==instructions)activeRow.after(instructions);
   document.querySelector('#next-step').textContent=next==='screen'?T('perm.next.screen'):T('perm.next.access');
+  document.querySelector('.instr').innerHTML=T(!perApp?'perm.instr':partial?'perm.instr.partial':'perm.instr.perApp');
+  for(const el of document.querySelectorAll('.app-drag,.restart-note,.not-listed'))el.hidden=perApp;
   document.querySelector('.app-path').textContent=m.app_path||'';
   document.querySelector('.app-drag').disabled=!m.app_path;
   if(m.notice)document.querySelector('.progress').textContent=m.notice;

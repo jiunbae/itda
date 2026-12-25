@@ -545,6 +545,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("macperm.step.access", "Step 1 of 2 · Keyboard and mouse control"),
     ("macperm.step.screen", "Step 2 of 2 · Screen viewing (Itda reopens when you turn it on)"),
     ("macperm.turnOn", "When the list appears in System Settings, turn Itda on."),
+    ("macperm.addWithPlus", "In System Settings, click + to add Itda."),
     ("macperm.reopening", "Everything’s allowed. Reopening Itda to apply it…"),
     ("macperm.reopenFailed", "Couldn’t reopen Itda: {error}"),
     ("macperm.reopenLater", "Everything’s allowed. Once open Itda windows and file transfers are done, click ‘Reopen Itda’ to apply it."),

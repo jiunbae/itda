@@ -133,9 +133,64 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: *const c_void;
 }
 
-/// (Screen Recording, Accessibility) granted to this app.
+/// How far this app may click and type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputAccess {
+    None,
+    /// macOS 27.3+: only some apps were chosen for Itda to control. Input posted as events (what
+    /// a viewer's clicks and keys are) is then dropped without an error, in the chosen apps too.
+    SomeApps,
+    Full,
+}
+
+fn access_level(trusted: bool, all_apps: Option<bool>) -> InputAccess {
+    match (trusted, all_apps) {
+        (false, _) => InputAccess::None,
+        (true, Some(false)) => InputAccess::SomeApps,
+        (true, _) => InputAccess::Full,
+    }
+}
+
+/// The option and value asking about every app: macOS 27.3 added them (and choosing apps one by
+/// one). Looked up at run time, so Itda still starts on earlier versions, which give None.
+fn all_apps_option() -> Option<(*const c_void, *const c_void)> {
+    static OPTION: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+    }
+    let (key, value) = (*OPTION.get_or_init(|| {
+        // SAFETY: each symbol, if there, is a constant CFStringRef of the loaded framework.
+        let constant = |name: &std::ffi::CStr| unsafe {
+            const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+            let at = dlsym(RTLD_DEFAULT, name.as_ptr()) as *const usize;
+            (!at.is_null()).then(|| *at).filter(|v| *v != 0)
+        };
+        Some((constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?, constant(c"kAXTrustedCheckTargetAllApplications")?))
+    }))?;
+    Some((key as *const c_void, value as *const c_void))
+}
+
+/// Does this macOS let the person choose which apps Itda may control (27.3 and later)?
+pub fn access_is_per_app() -> bool {
+    all_apps_option().is_some()
+}
+
+/// Only reads: never shows a prompt.
+pub fn input_access() -> InputAccess {
+    use objc2_core_foundation::{CFDictionary, CFString};
+    let trusted = unsafe { AXIsProcessTrustedWithOptions(std::ptr::null()) };
+    let all_apps = all_apps_option().filter(|_| trusted).map(|(key, value)| unsafe {
+        // SAFETY: both are constant CFStrings (see `all_apps_option`).
+        let (key, value) = (&*(key as *const CFString), &*(value as *const CFString));
+        let options = CFDictionary::<CFString, CFString>::from_slices(&[key], &[value]);
+        AXIsProcessTrustedWithOptions(CFRetained::as_ptr(&options).as_ptr() as *const c_void)
+    });
+    access_level(trusted, all_apps)
+}
+
+/// (Screen Recording, Accessibility) granted to this app, so that they work: see `InputAccess`.
 pub fn permissions() -> (bool, bool) {
-    (CGPreflightScreenCaptureAccess(), unsafe { AXIsProcessTrustedWithOptions(std::ptr::null()) })
+    (CGPreflightScreenCaptureAccess(), input_access() == InputAccess::Full)
 }
 
 /// Ask for whatever is missing: macOS shows its own prompts (and System Settings).
@@ -1970,6 +2025,21 @@ pub fn serve_forever(port: u16) -> ! {
 
 #[cfg(test)]
 mod session_tests {
+    /// Some apps only (macOS 27.3+) is not "allowed": posted input doesn't arrive. Before 27.3
+    /// there is no such question, and the one answer counts.
+    #[test]
+    fn some_apps_only_is_not_allowed_input() {
+        use super::{access_level, InputAccess::*};
+        assert_eq!(access_level(true, Some(false)), SomeApps);
+        assert_eq!(access_level(true, Some(true)), Full);
+        assert_eq!(access_level(true, Option::None), Full);
+        assert_eq!(access_level(false, Option::None), None);
+        assert_eq!(access_level(false, Some(true)), None);
+        // The real question can be asked on this macOS, and is there from 27.3 on.
+        super::input_access();
+        let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        assert_eq!(super::access_is_per_app(), (v.majorVersion, v.minorVersion) >= (27, 3));
+    }
     /// The session's lock and console state can be read (values depend on the machine).
     #[test]
     fn session_state_reads() {
