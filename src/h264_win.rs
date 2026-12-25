@@ -387,27 +387,27 @@ mod tests {
     #[test]
     fn a_slow_stream_gets_its_bitrate() {
         use std::time::Duration;
-        let (w, h, bps) = (640, 360, 1_500_000u32);
+        let (w, h) = (640, 360);
         let mut seed = 7u32;
-        for real in [false, true] {
-            for scaled in [false, true] {
-                for fps in [10u64, 30, 60] {
-                    let mut e = H264::new(w, h, bps).unwrap();
-                    e.try_ = (real, scaled);
-                    if scaled {
-                        assert!(mean_bitrate(&e.mft.t, bps * 60 / fps as u32));
-                    }
-                    let start = Instant::now();
-                    let mut sizes = Vec::new();
-                    for i in 0..4 * fps {
-                        let px: Vec<u32> = (0..w * h).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 }).collect();
-                        std::thread::sleep((start + Duration::from_micros(1_000_000 / fps * i)).saturating_duration_since(Instant::now()));
-                        sizes.push(e.encode(&px, w, i == 0).unwrap().len() * 8);
-                    }
-                    let secs: Vec<usize> = sizes.chunks(fps as usize).map(|c| c.iter().sum::<usize>() / 1000).collect();
-                    eprintln!("TRY real={real} scaled={scaled} fps={fps} took {:.1}s kbit each second {secs:?}", start.elapsed().as_secs_f64());
-                }
+        // A flat first picture leaves no debt; the noise takes at least 41 kbit a picture.
+        for (bps, real, scaled, fps) in [
+            (6_000_000u32, false, false, 60u64), (12_000_000, false, false, 60),
+            (6_000_000, false, false, 10), (6_000_000, true, false, 10), (6_000_000, false, true, 10), (6_000_000, true, true, 10),
+        ] {
+            let mut e = H264::new(w, h, bps).unwrap();
+            e.try_ = (real, scaled);
+            if scaled {
+                assert!(mean_bitrate(&e.mft.t, bps * 60 / fps as u32));
             }
+            let start = Instant::now();
+            let mut sizes = Vec::new();
+            for i in 0..6 * fps {
+                let px: Vec<u32> = (0..w * h).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); if i == 0 { 0x808080 } else { seed >> 8 } }).collect();
+                std::thread::sleep((start + Duration::from_micros(1_000_000 / fps * i)).saturating_duration_since(Instant::now()));
+                sizes.push(e.encode(&px, w, i == 0).unwrap().len() * 8);
+            }
+            let secs: Vec<usize> = sizes.chunks(fps as usize).map(|c| c.iter().sum::<usize>() / 1000).collect();
+            eprintln!("TRY {bps} real={real} scaled={scaled} fps={fps} took {:.1}s kbit each second {secs:?}", start.elapsed().as_secs_f64());
         }
         panic!("only measuring");
     }
