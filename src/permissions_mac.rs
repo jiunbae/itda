@@ -346,7 +346,7 @@ fn ask(permission: &str, target: &EventLoopWindowTarget<Wake>) -> Result<(), Str
         .arg(url)
         .spawn()
         .map(crate::tunnel::reap_detached)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| { close_guide(); e.to_string() })?;
     guide
 }
 
