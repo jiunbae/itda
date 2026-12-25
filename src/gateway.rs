@@ -689,7 +689,12 @@ fn login(c: &mut TcpStream, req: &Req, peer: SocketAddr, secure: bool, credentia
             if budget_exhausted {
                 crate::log!("web: a PIN attempt budget is depleted; waiting for refill");
             }
-            return json_resp(c, "401 Unauthorized", api_error("srv.pinWrong", tr!("gw.pinWrong")));
+            let mut body = api_error("srv.pinWrong", tr!("gw.pinWrong"));
+            // This try started a pause: the page says so now, not after the next PIN is refused.
+            if !source_delay.is_zero() {
+                body["retry_after"] = json!(source_delay.as_secs());
+            }
+            return json_resp(c, "401 Unauthorized", body);
         }
         pin::Decision::RetryAfter(wait) => {
             let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() != 0);
@@ -2171,6 +2176,46 @@ mod tests {
         assert!(!wrong.contains("Set-Cookie"));
         let login = exchange("POST", "/api/login", device, r#"{"pin":"123456"}"#);
         assert!(login.starts_with("HTTP/1.1 200"));
+    }
+
+    /// The wrong PIN that starts a pause says how long it is. (With a known device's cookie, so
+    /// this doesn't use up the address and the shared budget other tests sign in with.)
+    #[test]
+    fn the_wrong_pin_that_starts_a_pause_says_so() {
+        use super::*;
+        let policy = store::Web::default();
+        let credentials = WebCredentials {
+            pin: zeroize::Zeroizing::new("123456".into()),
+            known_devices: Some(known::Devices::new(&[43; 32])),
+        };
+        let login = |cookie: &str, pin: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let body = json!({ "pin": pin }).to_string();
+            write!(client, "POST /api/login HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            handle(server, peer, Some(&policy), Some(&credentials), &AtomicBool::new(false)).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            response
+        };
+        let first = login("", "123456");
+        let device = first.lines().filter_map(|line| line.strip_prefix("Set-Cookie: "))
+            .filter_map(|cookie| cookie.split(';').next())
+            .find(|cookie| cookie.starts_with("itda_known_device=")).unwrap().to_string();
+        let after = |response: &str| {
+            let body: serde_json::Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            body["retry_after"].as_u64()
+        };
+        for n in 1..=5 {
+            let wrong = login(&device, "654321");
+            assert!(wrong.starts_with("HTTP/1.1 401"), "try {n}: {wrong}");
+            assert_eq!(after(&wrong), (n == 5).then_some(60), "try {n}");
+        }
+        let locked = login(&device, "123456");
+        assert!(locked.starts_with("HTTP/1.1 429"), "{locked}");
+        assert!(after(&locked).is_some_and(|s| (1..=60).contains(&s)));
     }
 
     #[test]

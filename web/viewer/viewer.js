@@ -299,7 +299,8 @@ $('#loginForm').addEventListener('submit', async (e) => {
     $('#pin').value = '';
     return loadHosts();
   }
-  if (r.status === 429) { $('#pin').value = ''; return lockedOut(r.data.retry_after); }
+  // (Also on the wrong PIN that started the pause: Itda from 1.0.43 on says so at once.)
+  if (r.status === 429 || (r.status === 401 && r.data.retry_after)) { $('#pin').value = ''; return lockedOut(r.data.retry_after); }
   tx($('#loginError'), r.status === 401 ? () => T('viewer.login.wrongPin') : r.data.error ? () => srvText(r.data.error, r.data.code) : () => T('viewer.login.failed'));
   // A wrong PIN is emptied, not selected: on a phone the submit tap closed the keyboard, so a
   // selection isn't kept and the six old digits would fill the field and swallow the next PIN.
