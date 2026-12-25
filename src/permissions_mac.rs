@@ -53,11 +53,17 @@ fn app_path() -> Option<PathBuf> {
     let app = exe.parent()?.parent()?.parent()?;
     (app.extension().is_some_and(|s| s == "app") && app.is_dir()).then(|| app.to_path_buf())
 }
+/// macOS 27.3+: allowed for chosen apps only, where a viewer's input doesn't arrive.
+fn some_apps_only() -> bool {
+    crate::host_mac::input_access() == crate::host_mac::InputAccess::SomeApps
+}
 fn state() -> Value {
     let (screen, access) = crate::host_mac::permissions();
     let support = crate::host_mac::capture_support();
     let mut v = json!({"type":"permissions","screen":screen,"access":access,"app_path":app_path(),"version":crate::home::VERSION,"enabled":crate::host_mac::enabled(),"hp_serving":crate::host_mac::enabled() && std::fs::metadata(crate::store::dir().join("hp-status")).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() < 10)),"requested":REQUESTED.with(|r|r.borrow().clone()),"requested_seq":REQUEST_SEQ.with(Cell::get),"active_transfers":crate::files::active_jobs(),"restart_closing":crate::home::permission_restart_closing()});
     v["supported"] = json!(support.is_ok());
+    v["access_per_app"] = json!(crate::host_mac::access_is_per_app());
+    v["access_partial"] = json!(some_apps_only());
     v["support_error"] = json!(support.err());
     FRESH.with(|fresh| {
         if let Some(fresh) = fresh.borrow().as_ref() {
@@ -489,7 +495,9 @@ fn guide_intro() {
     let permission = GUIDE.with(|g| g.borrow().as_ref().map(|g| g.permission.clone()));
     let Some(permission) = permission else { return };
     let step = if permission == "access" { tr!("macperm.step.access") } else { tr!("macperm.step.screen") };
-    guide_reply(json!({"type":"guide","permission":permission,"step":step,"app_path":app_path(),"state":tr!("macperm.turnOn")}));
+    let per_app = permission == "access" && crate::host_mac::access_is_per_app();
+    let state = if per_app { tr!("macperm.addWithPlus") } else { tr!("macperm.turnOn") };
+    guide_reply(json!({"type":"guide","permission":permission,"step":step,"app_path":app_path(),"state":state,"per_app":per_app,"partial":per_app && some_apps_only()}));
 }
 
 fn start_guide(permission: &str, target: &EventLoopWindowTarget<Wake>) -> Result<(), String> {
@@ -669,7 +677,9 @@ fn guide_tick(seq: u64, target: &EventLoopWindowTarget<Wake>) {
     if GUIDE_SEQ.load(std::sync::atomic::Ordering::SeqCst) != seq { return; }
     let now = std::time::Instant::now();
     let Some((permission, started, checked, done)) = GUIDE.with(|g| g.borrow().as_ref().map(|g| (g.permission.clone(), g.started, g.checked, g.done))) else { return };
-    if done.is_none() && now.duration_since(started).as_secs() > 180 {
+    // macOS 27.3+ asks to confirm several times and for the password: leave time for that.
+    let per_app = permission == "access" && crate::host_mac::access_is_per_app();
+    if done.is_none() && now.duration_since(started).as_secs() > if per_app { 600 } else { 180 } {
         close_guide();
         status();
         return;
@@ -724,6 +734,7 @@ fn guide_tick(seq: u64, target: &EventLoopWindowTarget<Wake>) {
             guide_reply(json!({"type":"guide","done":text}));
             status();
         } else {
+            if per_app { guide_reply(json!({"type":"guide","partial":some_apps_only()})); }
             CHECKED.with(|c| c.set(None));
             refresh();
         }
