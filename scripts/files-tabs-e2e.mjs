@@ -573,6 +573,18 @@ try{
   assert(JSON.stringify(firstWindowReleases)===JSON.stringify(['first-window-drop']),'First connection did not release only its own rejected drag');
   assert(await p.locator('#toasts .toast').filter({hasText:'파일 연결을 마치거나 취소한 뒤 다시 시도해 주세요'}).count()===2,'First connection did not explain both rejected actions');
   assert(!await p.locator('.files-prompt [data-choice="ok"]').count(),'First connection accepted a native transfer');
+  if(platform==='windows'){
+   // The network page of a new file window: no empty command band, the note across the page.
+   await p.goto(base+'/web/?files=__network');
+   await p.evaluate(()=>itda.recv({type:'state',hosts:[],settings:{onboarded:true,theme:'light',defaults:{}}}));
+   await p.locator('.files-network-grid>.files-note').waitFor();
+   for(const [width,height] of [[1086,607],[870,442],[440,321]]){
+    await p.setViewportSize({width,height});
+    const at=await p.evaluate(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();return {band:r('.files-panes').top-r('.files-title').bottom,note:r('.files-network-grid>.files-note').width,grid:r('.files-network-grid').width};});
+    assert(at.band<=1,`${width}x${height}: ${at.band}px of empty band above the network page`);
+    assert(at.note>=at.grid-1,`${width}x${height}: the note takes ${at.note} of ${at.grid}px`);
+   }
+  }
   assert(!errors.length,errors.join('\n'));
   await c.close();
  }

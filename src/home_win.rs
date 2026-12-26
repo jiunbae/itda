@@ -376,11 +376,45 @@ pub fn apply_zoom(pct: u16) {
         let h = h as HWND;
         unsafe {
             let mut r: RECT = std::mem::zeroed();
-            if IsZoomed(h) == 0 && IsIconic(h) == 0 && GetWindowRect(h, &mut r) != 0 {
-                SetWindowPos(h, null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if IsZoomed(h) != 0 || IsIconic(h) != 0 || GetWindowRect(h, &mut r) == 0 {
+                continue;
+            }
+            let (w, hh) = (r.right - r.left, r.bottom - r.top);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            let known = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0;
+            SetWindowPos(h, null_mut(), 0, 0, w, hh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let mut now: RECT = std::mem::zeroed();
+            if !known || GetWindowRect(h, &mut now) == 0 {
+                continue;
+            }
+            let x = grown_start(r.left, w, now.right - now.left, mi.rcWork.left, mi.rcWork.right);
+            let y = grown_start(r.top, hh, now.bottom - now.top, mi.rcWork.top, mi.rcWork.bottom);
+            if (x, y) != (r.left, r.top) {
+                SetWindowPos(h, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
     }
+}
+
+/// Where a window that grew from `was` to `now` starts, on one axis of the work area `lo..hi`:
+/// moved back by what the growth put past the end, never before the start. One that did not
+/// grow, or that the person had put partly off the screen, isn't pulled in further than that.
+fn grown_start(at: i32, was: i32, now: i32, lo: i32, hi: i32) -> i32 {
+    let back = (at + now - hi).min(now - was).max(0);
+    (at - back).max(lo.min(at))
+}
+
+#[cfg(test)]
+#[test]
+fn a_window_that_grows_stays_on_the_screen() {
+    assert_eq!(grown_start(40, 568, 843, 0, 1920), 40); // room for it
+    assert_eq!(grown_start(1352, 568, 843, 0, 1920), 1077); // was at the right edge
+    assert_eq!(grown_start(40, 821, 984, 0, 984), 0); // as tall as the work area
+    assert_eq!(grown_start(1352, 568, 568, 0, 1920), 1352); // did not grow
+    assert_eq!(grown_start(1700, 568, 843, 0, 1920), 1425); // half off by hand: as much off as before
+    assert_eq!(grown_start(-200, 568, 843, 0, 1920), -200); // off the other edge by hand
+    assert_eq!(grown_start(-600, 568, 843, -1920, 0), -843); // a screen on the left
 }
 
 unsafe fn resize_webview(h: HWND) {

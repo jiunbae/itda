@@ -138,6 +138,13 @@ kbd {
 .brand-text small { color: var(--text-3); font-size: 12px; }
 
 .nav { display: flex; flex-direction: column; gap: 2px; }
+/* A window too short for the whole list scrolls the pages; Help and Settings stay in view. */
+.nav > .nav-item { flex: none; }
+#nav { min-height: 0; overflow: hidden auto; }
+#nav::-webkit-scrollbar { width: 6px; }
+#nav::-webkit-scrollbar-thumb { border-width: 1px; }
+#nav > .nav-item:focus-visible { outline-offset: -2px; }
+.brand, .nav-bottom { flex: none; }
 .nav-bottom { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
 .nav-section { color: var(--text-3); font-size: 12px; font-weight: 600; padding: 14px 12px 4px; }
 .nav-item {
