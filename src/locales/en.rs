@@ -290,7 +290,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("fx.sftp.badReply", "Invalid SFTP response"),
     ("fx.sftp.nameUtf8", "This file name can’t be shown as UTF-8"),
     ("fx.sftp.notStatus", "Not an SFTP status response"),
-    ("fx.local.privacy", "macOS kept Itda from opening this folder or file. Allow Itda in System Settings → Privacy & Security → Files & Folders, then try again"),
+    ("fx.local.privacy", "macOS kept Itda from using this folder or file. Check that it isn’t locked, or allow Itda in System Settings → Privacy & Security → Files & Folders, then try again"),
     ("fx.local.denied", "You don’t have permission for this folder or file on this computer"),
     ("fx.local.missing", "It’s no longer on this computer. It may have been moved or renamed: refresh, then try again"),
     ("fx.local.exists", "That name is already taken"),

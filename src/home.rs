@@ -640,7 +640,7 @@ thread_local! {
 /// Tell the page an edit wasn't saved, and show it what is saved instead.
 fn save_failed(e: &std::io::Error) {
     crate::log!("not saved: {e}");
-    SAVE_ERROR.with(|s| *s.borrow_mut() = Some(e.to_string()));
+    SAVE_ERROR.with(|s| *s.borrow_mut() = Some(crate::files::error_text(e)));
     send(json!({"type": "toast", "text": tr!("store.saveFailed", error = crate::files::error_text(e)), "err": true}));
     send_hosts();
 }
