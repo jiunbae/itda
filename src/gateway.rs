@@ -188,6 +188,17 @@ pub fn running() -> Option<u16> {
 pub fn access_pin() -> String {
     RUNNING.lock().unwrap().as_ref().map_or_else(String::new, |running| running.credentials.pin.as_str().to_owned())
 }
+/// Why a port couldn't be opened, for the Sharing page.
+pub fn port_error(port: u16, e: io::Error) -> io::Error {
+    crate::log!("port {port}: {e}");
+    let text = match e.kind() {
+        io::ErrorKind::AddrInUse => tr!("pcshare.portInUse", port = port),
+        // (Windows sets ranges of ports aside; elsewhere the low ones need an administrator.)
+        io::ErrorKind::PermissionDenied => tr!("pcshare.portReserved", port = port),
+        _ => tr!("pcshare.portBusy", port = port, error = e),
+    };
+    io::Error::new(e.kind(), text)
+}
 
 /// Start (or restart on a new port). Errors are for the person: port busy etc.
 pub fn start(policy: &store::Web) -> io::Result<()> {
@@ -196,7 +207,7 @@ pub fn start(policy: &store::Web) -> io::Result<()> {
     }
     stop();
     let port = policy.port;
-    let l = TcpListener::bind(("0.0.0.0", port)).map_err(|e| io::Error::new(e.kind(), tr!("pcshare.portBusy", port = port, error = e)))?;
+    let l = TcpListener::bind(("0.0.0.0", port)).map_err(|e| port_error(port, e))?;
     let port = l.local_addr()?.port(); // the real one, also when asked for 0
     let stop = Arc::new(AtomicBool::new(false));
     let policy = Arc::new(policy.clone());
@@ -1145,7 +1156,7 @@ fn edit(c: &mut TcpStream, req: &Req) -> io::Result<()> {
         }
         Err(e) => {
             crate::log!("web address book: {e}");
-            json_resp(c, "500 Internal Server Error", api_error("srv.saveFailed", &tr!("store.saveFailed", error = e)))
+            json_resp(c, "500 Internal Server Error", api_error("srv.saveFailed", &tr!("store.saveFailed", error = crate::files::error_text(&e))))
         }
     }
 }
@@ -1755,6 +1766,15 @@ fn kind_code(kind: &str) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_taken_port_is_explained_without_the_system_text() {
+        use super::*;
+        let taken = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let e = port_error(port, TcpListener::bind(("0.0.0.0", port)).unwrap_err());
+        assert_eq!(e.to_string(), tr!("pcshare.portInUse", port = port));
+        assert!(!e.to_string().contains("os error"), "{e}");
+    }
     /// Answers the page must not take for a dropped line, or for a wrong password.
     #[test]
     fn refusals_have_codes_of_their_own() {

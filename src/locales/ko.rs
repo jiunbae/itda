@@ -453,6 +453,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("pcshare.locked", "이 PC가 잠겨 있습니다.\n\nPC에서 잠금을 풀면 여기에 화면이 보입니다."),
     ("pcshare.secure", "Windows가 권한 확인 창처럼 공유할 수 없는 보호된 화면을 띄웠습니다.\n\nPC에서 응답하면 이어서 볼 수 있습니다."),
     ("pcshare.away", "이 PC의 사용자 화면이 지금 표시되고 있지 않습니다(원격 데스크톱 연결이 끊겼거나 다른 사용자로 전환됨).\n\n그 사용자로 다시 로그인하면 여기에 화면이 보입니다."),
+    ("pcshare.portInUse", "다른 프로그램이 이미 포트 {port}번을 쓰고 있습니다"),
+    ("pcshare.portReserved", "이 컴퓨터에서는 포트 {port}번을 쓸 수 없습니다"),
     ("pcshare.portBusy", "포트 {port}을(를) 열 수 없습니다: {error}"),
     ("pcshare.off", "이 PC 공유가 꺼져 있습니다"),
 

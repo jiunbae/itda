@@ -94,8 +94,8 @@ pub fn drag(v: &Value, post: fn(Value), gesture: Arc<gesture::Gesture>, source_h
     gesture.focus_verified.store(true,std::sync::atomic::Ordering::SeqCst);
     if !gesture.admit(primary_down(),escape_down()) { cancelled(); return Ok(()); }
     ole()?;
-    let files = export::selection(v).map_err(|e| e.to_string())?;
-    let token = crate::files::drag::begin(v, &files).map_err(|e|e.to_string())?;
+    let files = export::selection(v).map_err(|e| crate::files::error_text(&e))?;
+    let token = crate::files::drag::begin(v, &files).map_err(|e|crate::files::error_text(&e))?;
     // The guard also clears cancelled/failed drags. An accepted destination retains
     // its lease only until its confirmation dialog starts or cancels the transfer.
     struct Finish(String);
@@ -150,7 +150,7 @@ fn ole() -> Result<(), String> {
 
 /// The shell's data object for the originals (what Explorer itself would drag).
 fn local(files: &[export::File]) -> Result<IDataObject, String> {
-    let paths: Vec<_> = files.iter().map(|f| f.path().map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+    let paths: Vec<_> = files.iter().map(|f| f.path().map_err(|e| crate::files::error_text(&e))).collect::<Result<_, _>>()?;
     unsafe {
         let mut pidls = Vec::new();
         for p in &paths {
@@ -176,7 +176,7 @@ fn local(files: &[export::File]) -> Result<IDataObject, String> {
 // ---------------------------------------------------------------- remote files
 
 fn remote(files: Vec<export::File>, post: fn(Value)) -> Result<(IDataObject, Arc<vdrag::Remote>, Arc<Mutex<Option<String>>>), String> {
-    let source = vdrag::Remote::of(&files).map_err(|e| e.to_string())?;
+    let source = vdrag::Remote::of(&files).map_err(|e| crate::files::error_text(&e))?;
     let id = files[0].id.clone();
     let kept = source.clone();
     let failure=Arc::new(Mutex::new(None));let failed=failure.clone();
@@ -268,7 +268,7 @@ impl Virtual {
     fn items(&self) -> Result<Vec<vdrag::Item>, String> {
         let mut g = self.plan.lock().unwrap();
         if g.is_none() {
-            let r = self.source.plan(&self.files).map_err(|e| e.to_string());
+            let r = self.source.plan(&self.files).map_err(|e| crate::files::error_text(&e));
             if let Err(e) = &r {
                 *self.failure.lock().unwrap()=Some(e.clone());
             }

@@ -453,6 +453,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("pcshare.locked", "This PC is locked.\n\nUnlock it at the PC to see its screen here."),
     ("pcshare.secure", "Windows is showing a permission prompt or another protected screen that can’t be shared.\n\nAnswer it at the PC to go on."),
     ("pcshare.away", "This PC’s user isn’t on its screen now (disconnected from Remote Desktop, or another user is signed in).\n\nSign in to that user again to see the screen here."),
+    ("pcshare.portInUse", "Another program is already using port {port}"),
+    ("pcshare.portReserved", "Port {port} can’t be used on this computer"),
     ("pcshare.portBusy", "Can’t open port {port}: {error}"),
     ("pcshare.off", "Sharing this PC is off"),
 

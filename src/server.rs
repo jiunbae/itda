@@ -135,7 +135,7 @@ pub fn kick_all() {
 
 pub fn start(cfg: Config) -> io::Result<()> {
     stop();
-    let l = TcpListener::bind((if cfg.local_only { "127.0.0.1" } else { "0.0.0.0" }, cfg.port)).map_err(|e| io::Error::new(e.kind(), tr!("pcshare.portBusy", port = cfg.port, error = e)))?;
+    let l = TcpListener::bind((if cfg.local_only { "127.0.0.1" } else { "0.0.0.0" }, cfg.port)).map_err(|e| crate::gateway::port_error(cfg.port, e))?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let cfg = Arc::new(cfg);
