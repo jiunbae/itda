@@ -50,9 +50,9 @@ Download `Itda-macos-universal.zip` from [Releases](https://github.com/jiunbae/i
 It is the same home as on Windows: address book with live previews, nearby devices, accounts, the web viewer for your phone (QR + PIN), the help center and settings, worded for the Mac.
 - **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window, share clipboard text, and play the PC’s sound when the viewer’s sound is on (a connection opened with it off gets none from the PC; turning it on reconnects). From Itda on a Mac, a Remote Desktop can also get that Mac’s `~/Itda` folder as a drive named Itda (opt-in per connection, under Connection), for moving files either way.
 - **Your devices and accounts:** passwords stay in your login **Keychain**, and your data is in `~/Library/Application Support/Itda`.
-- **Sharing this Mac:** macOS has Screen Sharing built in; the 공유 page opens its settings and shows what other devices should type.
+- **Sharing this Mac:** macOS has Screen Sharing built in; the **Share** page opens its settings and shows what other devices should type.
 
-The remote Mac toolbar’s **Mac 화면 동작** menu provides Mission Control, App Exposé, Show Desktop and previous/next desktop in the owner and monitor windows. These send the remote Mac’s default keyboard shortcuts; custom or disabled shortcuts on that Mac affect the result.
+The remote Mac toolbar’s **Mac screen actions** menu provides Mission Control, App Exposé, Show Desktop and previous/next desktop in the owner and monitor windows. These send the remote Mac’s default keyboard shortcuts; custom or disabled shortcuts on that Mac affect the result.
 
 Under the hood each connection window is the web viewer (noVNC) against a private gateway on `127.0.0.1`, signed in with a per-launch token.
 
@@ -62,11 +62,11 @@ For a compatible remote Mac, the device menu can install or update Itda over SSH
 
 High-performance mode does not provide control of the macOS login window. Use **Open in Apple Screen Sharing** on Mac when that login path is needed. When the Mac is locked, another user owns its desktop, or capture/input permissions are missing, Itda falls back to built-in Screen Sharing and explains why. That path still requires Screen Sharing to be enabled and an allowed Mac account.
 
-The viewer’s **선명하게 (Retina)** control chooses native pixels for clearer text; **빠르게** keeps the default point resolution for smoother motion. The serving Mac shares one capture across viewers: a changed preference takes effect after all existing high-performance viewers disconnect. Reconnect after changing the Mac’s display resolution or scaling. Native capture is bounded to 4096 pixels on its longest edge and can reduce frame rate. See the [quality and speed measurements](scripts/hp-quality.md) and the earlier [pipeline report](docs/hp-performance-2026-10-21.md).
+The viewer’s **Sharp (Retina)** control chooses native pixels for clearer text; **Fast** keeps the default point resolution for smoother motion. The serving Mac shares one capture across viewers: a changed preference takes effect after all existing high-performance viewers disconnect. Reconnect after changing the Mac’s display resolution or scaling. Native capture is bounded to 4096 pixels on its longest edge and can reduce frame rate. See the [quality and speed measurements](scripts/hp-quality.md) and the earlier [pipeline report](docs/hp-performance-2026-10-21.md).
 
 ## 🚀 Quick start
 
-1. **Download** `itda.exe` for Windows or `Itda-macos-universal.zip` for Mac from [Releases](https://github.com/jiunbae/itda/releases/latest). Run the Windows executable, or move the unzipped Mac app to Applications and open it. WebView2 is built into Windows 11; on Windows 10 install the [WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703) if it's missing.
+1. **Download** `itda.exe` for Windows or `Itda-macos-universal.zip` for Mac from [Releases](https://github.com/jiunbae/itda/releases/latest). Run the Windows executable (it isn't signed yet: if “Windows protected your PC” appears, choose **More info → Run anyway**), or move the unzipped Mac app to Applications and open it. WebView2 is built into Windows 11; on Windows 10 install the [WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703) if it's missing.
 2. **Get the other device ready**
    - **Mac:** System Settings → General → Sharing → **Screen Sharing** on.
    - **Windows:** Itda → **Share → Share this PC**, or enable Remote Desktop on Windows Pro, Enterprise or Education.
@@ -96,17 +96,17 @@ Open **Settings → Check for updates**. A newer release is offered for confirma
 
 ## 📁 Files without a screen connection
 
-The main window's **파일 브라우저 (File browser)** entry opens a separate file window, leaving the main screen available. Selecting a device or recent folder navigates in the current window using its saved account. **Cmd-click** on macOS or **Ctrl-click** on Windows opens another file window; **Cmd/Ctrl+N** opens the current location in a new window. Multiple windows can show the same device with independent browsing and transfers. Windows integrates folder tabs into the top title area and adapts its controls to smaller windows. The macOS path bar and item/selection count share one footer row.
+The main window's **File browser** entry opens a separate file window, leaving the main screen available. Selecting a device or recent folder navigates in the current window using its saved account. **Cmd-click** on macOS or **Ctrl-click** on Windows opens another file window; **Cmd/Ctrl+N** opens the current location in a new window. Multiple windows can show the same device with independent browsing and transfers. Windows integrates folder tabs into the top title area and adapts its controls to smaller windows. The macOS path bar and item/selection count share one footer row.
 
 On macOS, **Finder connection folder** creates `.inetloc` shortcuts in `…/Itda/Locations/Itda` and opens the folder in Finder. Each link opens the saved device through `itda://files/<device ID>` without embedding passwords, keys, or remote paths. The folder can be added to Finder's sidebar. This is a connection folder, not a mounted remote volume or File Provider; direct SSH browsing/editing inside Finder remains unimplemented. The Finder button opens actual SMB shares. Export from the CLI with `Itda.app/Contents/MacOS/itda --export-file-locations`.
 
 File browsing is independent of screen sharing. Closing a window leaves its ongoing transfers active. Unused browse connections are released when switching devices or closing a window; a running transfer keeps its connection until completion.
 
-When records remain after closing a file window, **전송 (Transfers)** appears in the main window's sidebar to show progress and outcomes or cancel ongoing work. For a failed or cancelled transfer, **파일 창에서 다시 시도** opens that device's file window; choose **다시 시도…** in its transfer list, then review the remaining items and destination before sending them again. Up to 30 failed or cancelled transfer records can be retained locally across restarts. You confirm each retry. Large selections can be retained without the retry list, in which case you can select the files again.
+When records remain after closing a file window, **Transfers** appears in the main window's sidebar to show progress and outcomes or cancel ongoing work. For a failed or cancelled transfer, **Retry in file window** opens that device's file window; choose **Retry…** in its transfer list, then review the remaining items and destination before sending them again. Up to 30 failed or cancelled transfer records can be retained locally across restarts. You confirm each retry. Large selections can be retained without the retry list, in which case you can select the files again.
 
-Quitting or updating Itda during a file-browser copy or move offers three choices: **전송이 끝나면 종료/업데이트** (wait until transfers finish), **중단하고 종료/업데이트** (stop and quit/update), or **취소** (cancel). Stop waits for transfer cleanup; if cleanup does not finish in time, Itda stays open and asks again. Completed moves are not rolled back. Cancelling a pending quit keeps Itda open but does not restart transfers already stopped.
+Quitting or updating Itda during a file-browser copy or move offers three choices: **Quit when done** (or **Update when done**), **Stop and quit** (or **Stop and update**), or **Cancel**. Stop waits for transfer cleanup; if cleanup does not finish in time, Itda stays open and asks again. Completed moves are not rolled back. Cancelling a pending quit keeps Itda open but does not restart transfers already stopped.
 
-The macOS file window exports real file URLs for Finder's clipboard. Wait for **파일 복사 준비 완료** before pasting remote files; stale HTML is cleared while they are prepared. Staged copies stay under `…/Itda/file-exports` so the clipboard remains usable after quitting. A later completed copy removes older staged copies that the clipboard no longer references. In-window dragging keeps folder/tab transfers; dragging outside hands off to native file promises and downloads only after Finder accepts the drop. External drags copy without deleting remote originals. This applies to the file browser, independently of a Finder running inside a remote screen session.
+The macOS file window exports real file URLs for Finder's clipboard. Wait for **Ready to paste in Finder** before pasting remote files; stale HTML is cleared while they are prepared. Staged copies stay under `…/Itda/file-exports` so the clipboard remains usable after quitting. A later completed copy removes older staged copies that the clipboard no longer references. In-window dragging keeps folder/tab transfers; dragging outside hands off to native file promises and downloads only after Finder accepts the drop. External drags copy without deleting remote originals. This applies to the file browser, independently of a Finder running inside a remote screen session.
 
 **macOS**
 
@@ -285,13 +285,13 @@ Enable **Web viewer** from **Share** in the desktop app. Open the address or sca
 <details>
 <summary><b>Encryption (SSH), Tailscale, and accounts</b></summary>
 
-**SSH tunnel.** Turn on *SSH로 암호화해서 연결* in the connection editor. It needs the Mac's **Remote Login** (or any SSH server).
+**SSH tunnel.** Turn on *Encrypt with SSH* in the connection editor. It needs the Mac's **Remote Login** (or any SSH server).
 - Itda runs Windows' built-in OpenSSH or `/usr/bin/ssh` on Mac without a window, forwarding `127.0.0.1:<random> → device:5900`.
 - The password comes from Itda through `SSH_ASKPASS`, and your `~/.ssh` keys and config still work.
 - Host keys are stored in the Itda data directory's `known_hosts` (`%APPDATA%\Itda` on Windows; `~/Library/Application Support/Itda` on Mac). If a key changes, the connection stops with a warning.
 - The tunnel reopens on its own after a network drop.
 
-**Tailscale.** Your tailnet's Macs, PCs and Linux machines appear under *Nearby → Tailscale*. The web viewer shows a `http://<pc>.<tailnet>.ts.net:8780/` QR code. Turn on HTTPS certificates in the Tailscale admin and press *HTTPS 주소 만들기* to get `https://<pc>.<tailnet>.ts.net/` through `tailscale serve`.
+**Tailscale.** Your tailnet's Macs, PCs and Linux machines appear under *Nearby → Tailscale*. The web viewer shows a `http://<pc>.<tailnet>.ts.net:8780/` QR code. Turn on HTTPS certificates in the Tailscale admin and press *Create HTTPS address* to get `https://<pc>.<tailnet>.ts.net/` through `tailscale serve`.
 
 **Accounts.** Save a login once (name, password, optional SSH key and passphrase) and pick it on each device. If several devices share a user name, Itda offers to group them into one account.
 </details>
@@ -301,14 +301,14 @@ Enable **Web viewer** from **Share** in the desktop app. Open the address or sca
 
 | Method | Works on | How |
 |---|---|---|
-| **Share this PC** | Any Windows 10/11 with Itda | On that PC: **공유 → 이 PC 공유**. It shows up as "Windows · Itda" under Nearby; connect with the share password. macOS Screen Sharing and other VNC apps can connect too. |
-| **Remote Desktop** | Windows Pro / Enterprise / Education | Choose *Windows 원격 데스크톱* in the editor. Windows Itda opens `mstsc`. The Mac app and web viewer use the built-in IronRDP bridge (TLS + NLA) to show the session. |
+| **Share this PC** | Any Windows 10/11 with Itda | On that PC: **Share → Share this PC**. It shows up as "Windows · Itda" under Nearby; connect with the share password. macOS Screen Sharing and other VNC apps can connect too. |
+| **Remote Desktop** | Windows Pro / Enterprise / Education | Choose *Windows Remote Desktop* in the editor. Windows Itda opens `mstsc`. The Mac app and web viewer use the built-in IronRDP bridge (TLS + NLA) to show the session. |
 
 **How Share this PC works:**
 - Desktop Duplication capture with GDI fallback, 64×64 tile diff, ZRLE
 - SendInput for the mouse and keyboard; a Mac's ⌘ acts as Ctrl
 - clipboard in both directions
-- a random VNC password plus optional approval (enabled by default). Nearby trust (**공유 → 내 기기는 묻지 않기**) is off by default for new installs; when turned on, private/link-local/ULA and `100.64.0.0/10` addresses skip approval after the password succeeds. These ranges do not establish device ownership, so keep it off on shared networks
+- a random VNC password plus optional approval (enabled by default). Nearby trust (**Share → Don’t ask for my devices**) is off by default for new installs; when turned on, private/link-local/ULA and `100.64.0.0/10` addresses skip approval after the password succeeds. These ranges do not establish device ownership, so keep it off on shared networks
 - notifications and a tray badge while someone is watching, and a button that disconnects everyone
 - view-only mode and Bonjour registration
 
