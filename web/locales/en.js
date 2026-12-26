@@ -775,7 +775,7 @@ I18N.add('en', {
   'viewer.login.expired': 'Your session ended, so enter the PIN again. This happens after 12 hours, when a new PIN is created, or when Itda restarts on that computer.',
   'viewer.login.unlocked': 'You can try again now. Check the PIN on the Share page and enter it.',
   'viewer.login.locked': { one: 'Too many wrong PINs. You can try again in {count} second.', other: 'Too many wrong PINs. You can try again in {count} seconds.' },
-  'viewer.login.wrongPin': 'Wrong PIN. Check that it’s the PIN shown on the Share page right now (a new PIN replaces the old one). After 5 wrong tries, sign-in is blocked for 1 minute.',
+  'viewer.login.wrongPin': 'Wrong PIN. Check that it’s the PIN shown on the Share page right now (a new PIN replaces the old one). After 5 wrong tries, sign-in is blocked for 1 minute, and each wrong try after that blocks it longer, up to 15 minutes.',
   'viewer.login.failed': 'Couldn’t sign in',
 
   'viewer.list.install': 'Install app',
@@ -1680,7 +1680,7 @@ I18N.add('en', {
   'help.q.whenDone': 'What about when I’m done?',
   'help.q.qr': 'The page doesn’t open after scanning the QR',
   'help.q.pin': 'My PIN keeps getting rejected',
-  'help.a.pin': 'After 5 wrong tries, sign-in is blocked for a minute. Once you create a new PIN, the old one stops working.',
+  'help.a.pin': 'After 5 wrong tries, sign-in is blocked for a minute, and longer after each further wrong try, up to 15 minutes. Once you create a new PIN, the old one stops working.',
 
   // ---- Help center: screenshot captions
   'help.shot.nearby': 'Nearby — Macs on the same Wi-Fi (top) and devices on Tailscale (bottom)',
@@ -2116,7 +2116,7 @@ I18N.add('en', {
   'help.set.web.pc': 'This PC becomes a small website, so you can see this PC and your saved devices from a <b>browser</b> on a phone, tablet or Mac. Scan the <b>QR code</b> on the screen with your phone’s camera to open it.',
   'help.set.web.when': 'If you don’t need to view from a phone, keep it off.',
   'help.set.pin': 'Sign-in PIN',
-  'help.set.pin.what': 'The 6-digit number you enter to get into the web viewer. Don’t share it with others. After 5 wrong tries, sign-in is blocked for a minute.',
+  'help.set.pin.what': 'The 6-digit number you enter to get into the web viewer. Don’t share it with others. After 5 wrong tries, sign-in is blocked for a minute, and longer after each further wrong try, up to 15 minutes.',
   'help.set.pin.when': 'If you think someone knows the PIN, click <b>New PIN</b>. Every signed-in device is signed out.',
   'help.set.https': 'Create HTTPS address (Tailscale)',
   'help.set.https.what': 'With Tailscale, Itda can create an <code>https://…ts.net</code> address that opens safely away from home and installs on your phone like an app.',

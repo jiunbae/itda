@@ -775,7 +775,7 @@ I18N.add('ko', {
   'viewer.login.expired': '로그인이 끝나 다시 PIN을 넣어야 합니다. 12시간이 지났거나, 새 PIN이 만들어졌거나, 그 컴퓨터의 Itda가 다시 시작되었을 때 이렇게 됩니다.',
   'viewer.login.unlocked': '이제 다시 입력할 수 있습니다. 공유 페이지의 PIN을 확인하고 넣으세요.',
   'viewer.login.locked': { other: 'PIN을 여러 번 틀려 잠시 막혔습니다. {count}초 뒤에 다시 입력할 수 있습니다.' },
-  'viewer.login.wrongPin': 'PIN이 맞지 않습니다. 공유 페이지에 지금 표시된 PIN인지 확인하세요 (새 PIN을 만들면 예전 PIN은 쓸 수 없습니다). 5번 틀리면 1분 동안 막힙니다.',
+  'viewer.login.wrongPin': 'PIN이 맞지 않습니다. 공유 페이지에 지금 표시된 PIN인지 확인하세요 (새 PIN을 만들면 예전 PIN은 쓸 수 없습니다). 5번 틀리면 1분 동안 막히고, 그 뒤에도 틀리면 막히는 시간이 최대 15분까지 늘어납니다.',
   'viewer.login.failed': '들어갈 수 없습니다',
 
   'viewer.list.install': '앱으로 설치',
@@ -1680,7 +1680,7 @@ I18N.add('ko', {
   'help.q.whenDone': '다 쓰고 나면?',
   'help.q.qr': 'QR을 찍어도 페이지가 안 열려요',
   'help.q.pin': 'PIN을 계속 거부해요',
-  'help.a.pin': '5번 틀리면 1분 동안 막힙니다. PIN을 새로 만들면 예전 PIN은 안 됩니다.',
+  'help.a.pin': '5번 틀리면 1분 동안 막히고, 그 뒤에도 틀리면 최대 15분까지 늘어납니다. PIN을 새로 만들면 예전 PIN은 안 됩니다.',
 
   // ---- Help center: screenshot captions
   'help.shot.nearby': '주변 기기 — 같은 Wi-Fi의 Mac(위)과 Tailscale의 기기(아래)',
@@ -2116,7 +2116,7 @@ I18N.add('ko', {
   'help.set.web.pc': '이 PC가 작은 웹사이트가 되어, 휴대폰·태블릿·Mac의 <b>브라우저</b>로 이 PC와 저장된 기기를 볼 수 있게 합니다. 화면에 나오는 <b>QR 코드</b>를 휴대폰 카메라로 찍으면 열립니다.',
   'help.set.web.when': '휴대폰으로 볼 일이 없다면 꺼 두세요.',
   'help.set.pin': '접속 PIN',
-  'help.set.pin.what': '웹 뷰어에 들어갈 때 넣는 6자리 숫자입니다. 다른 사람에게 알려 주지 마세요. 5번 틀리면 1분간 막힙니다.',
+  'help.set.pin.what': '웹 뷰어에 들어갈 때 넣는 6자리 숫자입니다. 다른 사람에게 알려 주지 마세요. 5번 틀리면 1분 동안 막히고, 그 뒤에도 틀리면 최대 15분까지 늘어납니다.',
   'help.set.pin.when': '누군가 PIN을 알게 된 것 같으면 <b>새 PIN</b>을 누르세요. 들어와 있던 기기가 모두 로그아웃됩니다.',
   'help.set.https': 'HTTPS 주소 만들기 (Tailscale)',
   'help.set.https.what': 'Tailscale을 쓰면 <code>https://…ts.net</code> 주소를 만들어, 집 밖에서도 안전하게 열고 휴대폰에 앱처럼 설치할 수 있습니다.',
