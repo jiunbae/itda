@@ -43,6 +43,9 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/itda.icns"
 
+# macOS's own questions about Itda, in the languages Itda speaks (English for any other).
+cp -R assets/macos/en.lproj assets/macos/ko.lproj "$APP/Contents/Resources/"
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,12 +64,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleURLSchemes</key><array><string>itda</string></array>
     <key>CFBundleTypeRole</key><string>Viewer</string>
   </dict></array>
-  <key>CFBundleDevelopmentRegion</key><string>ko</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSLocalNetworkUsageDescription</key><string>같은 네트워크의 Mac과 PC를 찾고 연결하려면 로컬 네트워크 접근이 필요합니다.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Itda uses your local network to find and connect to Macs and PCs on it.</string>
   <key>NSBonjourServices</key><array><string>_rfb._tcp</string><string>_itda._tcp</string></array>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSHumanReadableCopyright</key><string>MIT License · https://jiun.dev/itda/</string>
@@ -101,4 +104,5 @@ else
   codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 fi
 ditto -c -k --keepParent "$APP" "$ZIP"
+python3 scripts/check-macos-languages.py "$ZIP"
 echo "$ZIP ($(du -h "$ZIP" | cut -f1))"

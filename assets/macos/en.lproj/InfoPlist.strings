@@ -1,0 +1,2 @@
+/* What macOS shows when it asks about Itda. The language is macOS's, not Itda's own setting. */
+"NSLocalNetworkUsageDescription" = "Itda uses your local network to find and connect to Macs and PCs on it.";
