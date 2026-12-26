@@ -587,6 +587,34 @@ try {
   await guide.locator('[data-x="close"]').click();
   console.log('PASS: Bonjour diagnoses, settings, retry, address, advertised Mac errors and bilingual setup guide');
 
+  // Every type name stays whole, on its own button and clear of the hint below: at the usual size, in the
+  // smallest window, and in that window with Itda's own zoom at 150%; whichever type is selected (bold).
+  for (const lang of ['ko', 'en']) {
+    const narrow = await browser.newPage();
+    await narrow.addInitScript(() => (window.ipc = { postMessage() {} }));
+    await narrow.goto(`http://127.0.0.1:${server.address().port}/?lang=${lang}`);
+    await narrow.evaluate(() => itda.recv({ type: 'state', hosts: [], settings: { onboarded: true, theme: 'light', defaults: {} } }));
+    await narrow.locator('#newBtn').click();
+    for (const width of [1080, 720, 480]) {
+      await narrow.setViewportSize({ width, height: 700 });
+      for (const kind of ['mac', 'windows', 'rdp', 'linux', 'files']) {
+        await narrow.locator(`.kind-seg [data-kind="${kind}"]`).click();
+        const bad = await narrow.evaluate(() => {
+          const field = document.querySelector('.kind-seg').parentElement.getBoundingClientRect();
+          const hint = document.querySelector('#kind-hint').getBoundingClientRect();
+          return [...document.querySelectorAll('.kind-seg button')].filter((button) => {
+            const range = document.createRange(); range.selectNodeContents(button);
+            const text = range.getBoundingClientRect(), box = button.getBoundingClientRect();
+            return range.getClientRects().length !== 1 || text.top < box.top || text.bottom > box.bottom || text.left < box.left || text.right > box.right || box.right > field.right || box.bottom > hint.top;
+          }).map((button) => button.textContent);
+        });
+        assert(!bad.length, `${lang}, ${width}px, ${kind} selected: type names overflow: ${bad.join(' | ')}`);
+      }
+    }
+    await narrow.close();
+  }
+  console.log('PASS: type names stay whole and clear of the hint in Korean and English, down to the smallest window');
+
   assert(!errors.length, `page errors: ${errors}`);
   console.log("PASS: accessible type selection, address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
