@@ -2497,7 +2497,8 @@
         return true;
       }
       let side=active,destination=panes[active].path;
-      if(m.position){const target=document.elementFromPoint(...m.position),pane=target?.closest("[data-pane]");if(pane){side=pane.dataset.pane;const item=target.closest("[data-index]"),entry=item?visible(side)[Number(item.dataset.index)]:null;destination=entry?.dir?child(panes[side].path,entry.name):panes[side].path;}}
+      // (The native position is in window points; the page counts in its own, zoomed pixels.)
+      if(m.position){const pageZoom=(S.settings.zoom||100)/100,target=document.elementFromPoint(...m.position.map(v=>v/pageZoom)),pane=target?.closest("[data-pane]");if(pane){side=pane.dataset.pane;const item=target.closest("[data-index]"),entry=item?visible(side)[Number(item.dataset.index)]:null;destination=entry?.dir?child(panes[side].path,entry.name):panes[side].path;}}
       if (m.origin?.drag) {
         const origin = m.origin;
         // Only the native receiver supplies origin, after verifying its live OS token.

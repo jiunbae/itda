@@ -203,11 +203,23 @@ pub fn eval(js: &str) {
     });
 }
 
+/// The zoom chosen in Settings, for the home and every file window.
 pub fn apply_zoom(pct: u16) {
-    let z = if (50..=300).contains(&pct) { pct } else { 100 };
+    let z = super::zoom_factor(pct);
     with_home(|p| {
-        let _ = p.view.zoom(z as f64 / 100.0);
+        let _ = p.view.zoom(z);
     });
+    FILE_PANES.with(|all| {
+        for p in all.borrow().values() {
+            let _ = p.view.zoom(z);
+            p.window.set_min_inner_size(Some(files_min_size(z)));
+        }
+    });
+}
+
+/// A file window keeps room for its commands: enlarging the page leaves it fewer CSS px.
+fn files_min_size(zoom: f64) -> LogicalSize<f64> {
+    LogicalSize::new((480.0 * zoom).max(720.0), (320.0 * zoom).max(480.0))
 }
 
 /// Open a file, folder or link with its default app.
@@ -674,9 +686,10 @@ fn flush(target: &EventLoopWindowTarget<Wake>) {
         if exists { continue; }
         let window_id = crate::store::new_id();
         let title = files_title(&id);
-        match WindowBuilder::new().with_title(title).with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true).with_inner_size(LogicalSize::new(1000.0, 700.0)).with_min_inner_size(LogicalSize::new(720.0, 480.0)).build(target) {
+        let zoom = super::zoom_factor(home(|m| m.settings.zoom));
+        match WindowBuilder::new().with_title(title).with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true).with_inner_size(LogicalSize::new(1000.0, 700.0)).with_min_inner_size(files_min_size(zoom)).build(target) {
             Ok(window) => match home_view(&window, home(|m| is_dark(&m.settings)), Some(&id), Some(&window_id), path.as_deref()) {
-                Ok(view) => { crate::log!("file window up: {id}"); FILE_HOSTS.with(|p| {p.borrow_mut().insert(window_id.clone(), id);}); FILE_PANES.with(|p| { p.borrow_mut().insert(window_id, Pane { window, view }); }); }
+                Ok(view) => { crate::log!("file window up: {id}"); let _ = view.zoom(zoom); FILE_HOSTS.with(|p| {p.borrow_mut().insert(window_id.clone(), id);}); FILE_PANES.with(|p| { p.borrow_mut().insert(window_id, Pane { window, view }); }); }
                 Err(e) => { crate::files::preview::revoke_owner(&window_id); crate::log!("files webview: {e}"); },
             },
             Err(e) => crate::log!("files window: {e}"),
