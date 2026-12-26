@@ -2392,7 +2392,16 @@ document.addEventListener('click', (e) => {
   if (!inCtx) hideCtx();
   if (e.target.closest('[data-transfers]')) return showTransfers();
   const nav = e.target.closest('.nav-item');
-  if (nav) return go(nav.dataset.page);
+  if (nav) {
+    go(nav.dataset.page);
+    // "New version" is about a row far down in Settings: lead to its Update button.
+    if (nav.id === 'nav-update') {
+      const install = $('[data-act="update-install"]');
+      install?.scrollIntoView({ block: 'center' });
+      install?.focus({ preventScroll: true });
+    }
+    return;
+  }
   const b = e.target.closest('[data-act]');
   if (b && (b.closest('#content') || inCtx)) {
     e.stopPropagation();

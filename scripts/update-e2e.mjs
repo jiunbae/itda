@@ -44,6 +44,19 @@ try {
     assert(read === "거실을|거실 PC를|‘우리 iMac’은|<b>회의실</b>로|부엌으로|포트 5900이|1.0.1로|NAS을(를)", `Korean particles: ${read}`);
     const failed = await page.evaluate(() => { S.hosts = [{ id: "p", name: "거실", host: "192.0.2.1", kind: "vnc", os: "windows", opts: {} }]; showError("p", "timeout", ""); const t = document.querySelector("#modals .dialog").textContent; closeModal(); S.hosts = []; return t; });
     assert(!/[가은를]\)|\(으\)/.test(failed), `Connection error keeps both particles: ${failed}`);
+    // The sidebar entry leads to the Update button itself, from another page and from the top of Settings.
+    await page.setViewportSize({ width: 900, height: 560 });
+    for (const from of ["share", "settings"]) {
+      await page.locator(`.nav-item[data-page="${from}"]:not(#nav-update)`).click();
+      await page.locator("#nav-update").click();
+      const reached = await page.evaluate(() => {
+        const b = document.querySelector('[data-act="update-install"]');
+        if (!b) return "no button";
+        const r = b.getBoundingClientRect(), v = document.querySelector("#content").getBoundingClientRect();
+        return r.top >= v.top && r.bottom <= v.bottom && document.activeElement === b;
+      });
+      assert(reached === true, `New version, pressed on ${from}, does not lead to the Update button: ${reached}`);
+    }
     await page.locator('[data-act="update-install"]').click();
     // Installing asks first, naming the open connections that will close.
     await page.locator('#modals [data-key="confirm"]').waitFor();
