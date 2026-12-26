@@ -300,6 +300,27 @@ fn jobs() -> &'static Mutex<Jobs> {
 fn error(s: impl Into<String>) -> io::Error {
     io::Error::other(s.into())
 }
+/// A failure as shown in the file window. The system's own words for this computer's files
+/// ("No space left on device (os error 28)") become a sentence that says what to do; every
+/// other message was written for the screen already.
+pub fn error_text(e: &io::Error) -> String {
+    use io::ErrorKind as K;
+    let Some(code) = e.raw_os_error() else { return e.to_string() };
+    let text = match e.kind() {
+        // (macOS says EPERM, not EACCES, for a folder its privacy settings keep from the app.)
+        _ if cfg!(target_os = "macos") && code == 1 => tr!("fx.local.privacy"),
+        // (Sharing and lock violations.)
+        _ if cfg!(windows) && matches!(code, 32 | 33) => tr!("fx.local.inUse"),
+        K::PermissionDenied => tr!("fx.local.denied"),
+        K::NotFound => tr!("fx.local.missing"),
+        K::AlreadyExists => tr!("fx.local.exists"),
+        K::StorageFull | K::QuotaExceeded => tr!("fx.local.full"),
+        K::ReadOnlyFilesystem => tr!("fx.local.readOnly"),
+        _ => return e.to_string(),
+    };
+    crate::log!("files: {e}");
+    text.to_string()
+}
 pub fn name(n: &str) -> io::Result<()> {
     if n.is_empty()
         || n == "."
@@ -1245,7 +1266,7 @@ pub fn dispatch(v: Value, host: Host, login: Login, emit: Emit) {
             }
         }
         emit(
-            json!({"type":"files_result","id":id,"op":op,"seq":v["seq"],"side":v["side"],"ok":result.is_ok(),"data":result.as_ref().ok(),"error":result.err().map(|e|e.to_string())}),
+            json!({"type":"files_result","id":id,"op":op,"seq":v["seq"],"side":v["side"],"ok":result.is_ok(),"data":result.as_ref().ok(),"error":result.err().map(|e|if op=="connect"{e.to_string()}else{error_text(&e)})}),
         );
     });
 }
@@ -1592,6 +1613,25 @@ mod tests {
     }
 
     use super::*;
+    /// The system's error text ("… (os error 28)") never reaches the file window as it is.
+    #[test]
+    fn local_failures_are_explained() {
+        let dir = std::env::temp_dir().join(format!("itda-error-text-{}", crate::store::new_id()));
+        let missing = local_list(&dir.to_string_lossy()).err().unwrap();
+        assert!(missing.to_string().contains("os error"), "{missing}");
+        assert_eq!(error_text(&missing), tr!("fx.local.missing").to_string());
+        #[cfg(not(windows))]
+        let codes = [(13, tr!("fx.local.denied")), (17, tr!("fx.local.exists")), (28, tr!("fx.local.full")), (30, tr!("fx.local.readOnly"))];
+        #[cfg(windows)]
+        let codes = [(5, tr!("fx.local.denied")), (32, tr!("fx.local.inUse")), (112, tr!("fx.local.full")), (183, tr!("fx.local.exists"))];
+        for (code, text) in codes {
+            assert_eq!(error_text(&io::Error::from_raw_os_error(code)), text.to_string());
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(error_text(&io::Error::from_raw_os_error(1)), tr!("fx.local.privacy").to_string());
+        // What was written for the screen stays.
+        assert_eq!(error_text(&error(tr!("fx.sftp.denied"))), tr!("fx.sftp.denied").to_string());
+    }
 
     #[test]
     fn sftp_lan_route_keeps_the_original_ssh_identity() {
