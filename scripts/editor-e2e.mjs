@@ -685,6 +685,31 @@ try {
     }
     await narrow.close();
   })));
+  // The menu beside the pages: every page is a click away in a short window and with many groups.
+  for (const [width, height, groups] of [[631, 304, 0], [471, 309, 0], [720, 463, 1], [1080, 683, 20]]) {
+    const menu = await browser.newPage({ viewport: { width, height }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' });
+    await menu.addInitScript(() => { window.ipc = { postMessage() {} }; });
+    await menu.goto(`http://127.0.0.1:${server.address().port}/?lang=en`);
+    await menu.evaluate((groups) => itda.recv({
+      type: 'state', settings: { onboarded: true, theme: 'light', defaults: {} },
+      hosts: Array.from({ length: groups }, (_, i) => ({ id: `h${i}`, name: `Host ${i}`, host: `h${i}.local`, group: `Group ${i}` })),
+    }), groups);
+    const lost = await menu.evaluate(() => {
+      const seen = (b) => {
+        const r = b.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.bottom <= innerHeight && (at === b || b.contains(at));
+      };
+      const nav = document.querySelector('#nav'), buttons = [...document.querySelectorAll('.sidebar .nav-item')].filter((b) => b.offsetParent);
+      const lost = buttons.filter((b) => b.closest('.nav-bottom') && !seen(b));
+      for (const b of buttons) if (!b.closest('.nav-bottom')) {
+        nav.scrollTop += b.getBoundingClientRect().top - nav.getBoundingClientRect().top;
+        if (!seen(b)) lost.push(b);
+      }
+      return lost.map((b) => b.title);
+    });
+    assert(!lost.length, `${width}x${height}, ${groups} groups: menu entries out of reach: ${lost.join(' | ')}`);
+    await menu.close();
+  }
   console.log('PASS: page titles, connection error buttons and the first-run guide fit in Korean and English, down to the smallest window');
 
   assert(!errors.length, `page errors: ${errors}`);
