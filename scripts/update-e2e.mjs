@@ -38,6 +38,12 @@ try {
     // The background check finds a release.
     await page.evaluate(() => itda.recv({ type: "update", found: true, available: { version: "0.9.12", page: "https://github.com/jiunbae/itda/releases/tag/v0.9.12" } }));
     assert(await page.locator("#nav-update").isVisible(), "Sidebar does not offer the release");
+    // Korean particles follow the word they join; one that can be read either way keeps both forms.
+    await page.locator(".toast").filter({ hasText: "Itda 0.9.12를 설치할 수 있습니다" }).waitFor();
+    const read = await page.evaluate(() => ["거실을(를)", "거실 PC을(를)", "‘우리 iMac’은(는)", "<b>회의실</b>(으)로", "부엌(으)로", "포트 5900이(가)", "1.0.1(으)로", "NAS을(를)"].map((s) => I18N.particles(s)).join("|"));
+    assert(read === "거실을|거실 PC를|‘우리 iMac’은|<b>회의실</b>로|부엌으로|포트 5900이|1.0.1로|NAS을(를)", `Korean particles: ${read}`);
+    const failed = await page.evaluate(() => { S.hosts = [{ id: "p", name: "거실", host: "192.0.2.1", kind: "vnc", os: "windows", opts: {} }]; showError("p", "timeout", ""); const t = document.querySelector("#modals .dialog").textContent; closeModal(); S.hosts = []; return t; });
+    assert(!/[가은를]\)|\(으\)/.test(failed), `Connection error keeps both particles: ${failed}`);
     await page.locator('[data-act="update-install"]').click();
     // Installing asks first, naming the open connections that will close.
     await page.locator('#modals [data-key="confirm"]').waitFor();

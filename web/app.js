@@ -2129,9 +2129,9 @@ function showError(id, kind, msg, canForgetSsh = true) {
     // The tables speak about Macs; reword for PCs and other VNC servers.
     const w = devWord(h);
     if (I18N.lang === 'ko') {
-      // Korean particles follow the noun: 'Mac이' becomes 'PC이(가)'.
-      title = title.replace(/Mac이/g, `${w}이(가)`).replace(/Mac에/g, `${w}에`).replace(/Mac /g, `${w} `);
-      lead = lead.replace(/Mac이/g, `${w}이(가)`).replace(/Mac /g, `${w} `);
+      // Korean particles follow the noun: 'Mac이' becomes 'PC가'.
+      title = I18N.particles(title.replace(/Mac이/g, `${w}이(가)`).replace(/Mac에/g, `${w}에`).replace(/Mac /g, `${w} `));
+      lead = I18N.particles(lead.replace(/Mac이/g, `${w}이(가)`).replace(/Mac /g, `${w} `));
     } else {
       title = title.replace(/\bMac\b/g, w);
       lead = lead.replace(/\bMac\b/g, w);
