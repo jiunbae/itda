@@ -417,36 +417,6 @@ fn a_window_that_grows_stays_on_the_screen() {
     assert_eq!(grown_start(-600, 568, 843, -1920, 0), -843); // a screen on the left
 }
 
-thread_local! {
-    /// The window being dragged, and whether it reached a screen of another scale meanwhile.
-    static MOVING: std::cell::Cell<(isize, bool)> = const { std::cell::Cell::new((0, false)) };
-}
-
-/// A window that became larger than its screen (a scale of 200% doubles it) fills the work area
-/// instead, so its lower and right parts can be reached. While it is dragged it keeps the size
-/// Windows gives it: another one could send it back to the first screen's scale.
-unsafe fn fit_work_area(h: HWND) {
-    let mut r: RECT = std::mem::zeroed();
-    let mut mi: MONITORINFO = std::mem::zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if IsZoomed(h) != 0 || IsIconic(h) != 0 || GetWindowRect(h, &mut r) == 0
-        || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0
-    {
-        return;
-    }
-    let was = (r.left, r.right - r.left, r.top, r.bottom - r.top);
-    let (x, w) = fit_axis(was.0, was.1, mi.rcWork.left, mi.rcWork.right);
-    let (y, hh) = fit_axis(was.2, was.3, mi.rcWork.top, mi.rcWork.bottom);
-    if (x, w, y, hh) != was {
-        SetWindowPos(h, null_mut(), x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-}
-
-/// Start and length on one axis of the work area `lo..hi`; what fits stays where it is.
-fn fit_axis(at: i32, len: i32, lo: i32, hi: i32) -> (i32, i32) {
-    if len > hi - lo { (lo, hi - lo) } else { (at, len) }
-}
-
 #[cfg(test)]
 mod dpi_tests {
     use super::*;
@@ -465,14 +435,6 @@ mod dpi_tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_window_too_large_for_its_new_screen_fills_it() {
-        assert_eq!(fit_axis(-300, 2160, 0, 1920), (0, 1920)); // 1080 at 100%, now at 200%
-        assert_eq!(fit_axis(-2200, 2160, -1920, 0), (-1920, 1920)); // a screen on the left
-        assert_eq!(fit_axis(1500, 1080, 0, 1920), (1500, 1080)); // half off by hand: left alone
-        assert_eq!(fit_axis(0, 1920, 0, 1920), (0, 1920));
     }
 
     /// The real window procedure, with the messages Windows sends when the scale changes.
@@ -1024,21 +986,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             return DefWindowProcW(h, m, wp, lp);
         }
-        WM_DPICHANGED => {
-            let r = &*(lp as *const RECT);
-            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-            if MOVING.get().0 == h as isize {
-                MOVING.set((h as isize, true));
-            } else {
-                fit_work_area(h);
-            }
-        }
-        WM_ENTERSIZEMOVE => MOVING.set((h as isize, false)),
-        WM_EXITSIZEMOVE => {
-            if MOVING.replace((0, false)) == (h as isize, true) {
-                fit_work_area(h);
-            }
-        }
+        WM_DPICHANGED | WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => crate::win_scale::on_message(h, m, lp, false),
         // Windows is shutting down or logging off: not while files are being copied (the
         // reason shows on the shutdown screen); the person is asked in Itda.
         WM_QUERYENDSESSION if h == hwnd() => {

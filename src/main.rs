@@ -101,6 +101,8 @@ mod share;
 mod toolbar;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod win_scale;
 
 // The home window (address book, settings, help) on both platforms.
 #[cfg(any(windows, target_os = "macos"))]

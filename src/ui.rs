@@ -7,6 +7,7 @@ use crate::net::{self, sh, Cursor, WM_CLIP, WM_CURSOR, WM_FB, WM_NETERR, WM_RESI
 use crate::rfb::{Creds, Session, RX_BYTES};
 use crate::session::{self, Launch};
 use crate::toolbar::{self, Item};
+use crate::win_scale;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -553,6 +554,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             rebuild_cursor(h);
             toolbar::layout();
             update_view();
+            recover_full(h, wp);
         }
         WM_ACTIVATEAPP => update_view(),
         WM_RESIZED => {
@@ -632,9 +634,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 free_fonts(f);
             }
             toolbar::dpi_changed(dpi);
-            let r = &*(lp as *const RECT);
-            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            win_scale::on_message(h, m, lp, is_full(h));
         }
+        WM_DISPLAYCHANGE | WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => win_scale::on_message(h, m, lp, is_full(h)),
         WM_CLOSE => close(h),
         WM_DESTROY => {
             sh().clipboard.lock().unwrap().set_enabled(false);
@@ -1296,6 +1298,7 @@ unsafe extern "system" fn child_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             InvalidateRect(h, null(), 0);
             rebuild_cursor(h);
             update_view();
+            recover_full(h, wp);
         }
         WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT => {
             SetCursor(ui(|u| u.cursor).unwrap_or_else(|| LoadCursorW(null_mut(), IDC_ARROW)));
@@ -1311,10 +1314,7 @@ unsafe extern "system" fn child_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_KILLFOCUS => release_all(),
         WM_CAPTURECHANGED => release_buttons(),
-        WM_DPICHANGED => {
-            let r = &*(lp as *const RECT);
-            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => win_scale::on_message(h, m, lp, is_full(h)),
         WM_CLOSE => close(h),
         WM_DESTROY => {
             if GetCapture() == h {
@@ -2098,6 +2098,21 @@ fn release_all() {
     }
 }
 
+/// Is this session or display window in full screen?
+fn is_full(h: HWND) -> bool {
+    if h as isize == sh().hwnd.load(Relaxed) {
+        return ui(|u| u.saved.is_some());
+    }
+    CHILDREN.with(|c| c.borrow().iter().any(|w| w.hwnd == h && w.saved.is_some()))
+}
+
+/// A full-screen window back from the taskbar has the size its screen had then.
+unsafe fn recover_full(h: HWND, wp: WPARAM) {
+    if wp as u32 == SIZE_RESTORED && is_full(h) {
+        win_scale::cover_screen(h);
+    }
+}
+
 unsafe fn toggle_fullscreen(h: HWND) {
     if h as isize != sh().hwnd.load(Relaxed) {
         return toggle_child_fullscreen(h);
@@ -2106,6 +2121,7 @@ unsafe fn toggle_fullscreen(h: HWND) {
         SetWindowLongPtrW(h, GWL_STYLE, style);
         SetWindowPlacement(h, &wp);
         SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        win_scale::fit_work_area(h); // (the screen may have become smaller meanwhile)
     } else {
         let style = GetWindowLongPtrW(h, GWL_STYLE);
         let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
@@ -2131,6 +2147,7 @@ unsafe fn toggle_child_fullscreen(h: HWND) {
         SetWindowLongPtrW(h, GWL_STYLE, style);
         SetWindowPlacement(h, &wp);
         SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        win_scale::fit_work_area(h); // (the screen may have become smaller meanwhile)
         remember_child_fullscreen();
         return;
     }
