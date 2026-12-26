@@ -661,8 +661,10 @@ details.raw code { display: block; margin-top: 6px; padding: 8px 10px; border-ra
 .share-page .group-title .i { color: var(--accent); }
 
 /* first-run guide */
-.dialog.onboard { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
-.dialog.onboard .foot { display: flex; align-items: center; gap: 8px; }
+.dialog.onboard { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: auto; }
+.dialog.onboard > * { flex-shrink: 0; }
+/* In a small window the guide scrolls under its buttons. */
+.dialog.onboard .foot { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 8px; }
 .ob-hero {
   text-align: center; padding: 36px 32px 20px;
   background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%);
