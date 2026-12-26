@@ -126,7 +126,7 @@ I18N.add('ko', {
   'onboard.mac.step2': '화면 공유 옆 ⓘ → <b>접근 허용</b>에 내 계정이 있는지 확인합니다. 원격 관리라면 ⓘ → <b>옵션</b>에서 내 계정에 <b>관찰</b>과 <b>제어</b>를 켭니다.',
   'onboard.mac.step3': 'Itda에는 <b>Mac 계정 이름(짧은 이름)</b>과 로그인 암호를 넣습니다. Apple ID가 아닙니다.',
   'common.findAccountName': '계정 이름 찾기',
-  'onboard.mac.step4': '다른 장소에서 연결하려면 두 기기에 <b>Tailscale</b>을 설치하고 같은 네트워크에 로그인하세요. 연결의 <b>SSH 암호화</b> 옵션을 쓸 때는 이 Mac의 <b>원격 로그인</b>도 켭니다.',
+  'onboard.mac.step4': '다른 장소에서 연결하려면 두 기기에 <b>Tailscale</b>을 설치하고 같은 네트워크에 로그인하세요. 연결의 <b>SSH 암호화</b> 옵션을 쓸 때는 그 Mac의 <b>원격 로그인</b>도 켭니다.',
   'onboard.mac.artSharing': '공유',
   'onboard.mac.manual': '주소로 직접 추가',
   'onboard.mac.nearby': '주변 Mac 찾기',

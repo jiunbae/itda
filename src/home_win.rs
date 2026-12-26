@@ -417,6 +417,112 @@ fn a_window_that_grows_stays_on_the_screen() {
     assert_eq!(grown_start(-600, 568, 843, -1920, 0), -843); // a screen on the left
 }
 
+thread_local! {
+    /// The window being dragged, and whether it reached a screen of another scale meanwhile.
+    static MOVING: std::cell::Cell<(isize, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
+/// A window that became larger than its screen (a scale of 200% doubles it) fills the work area
+/// instead, so its lower and right parts can be reached. While it is dragged it keeps the size
+/// Windows gives it: another one could send it back to the first screen's scale.
+unsafe fn fit_work_area(h: HWND) {
+    let mut r: RECT = std::mem::zeroed();
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if IsZoomed(h) != 0 || IsIconic(h) != 0 || GetWindowRect(h, &mut r) == 0
+        || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0
+    {
+        return;
+    }
+    let was = (r.left, r.right - r.left, r.top, r.bottom - r.top);
+    let (x, w) = fit_axis(was.0, was.1, mi.rcWork.left, mi.rcWork.right);
+    let (y, hh) = fit_axis(was.2, was.3, mi.rcWork.top, mi.rcWork.bottom);
+    if (x, w, y, hh) != was {
+        SetWindowPos(h, null_mut(), x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Start and length on one axis of the work area `lo..hi`; what fits stays where it is.
+fn fit_axis(at: i32, len: i32, lo: i32, hi: i32) -> (i32, i32) {
+    if len > hi - lo { (lo, hi - lo) } else { (at, len) }
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::*;
+
+    #[test]
+    fn the_smallest_window_holds_the_same_page_at_every_scale() {
+        for (chromeless, zoom, page) in [(false, 1.0, (720, 500)), (false, 1.5, (720, 500)), (true, 1.0, (440, 400)), (true, 1.5, (660, 600))] {
+            for from in [96, 120, 144, 192] {
+                let a = min_size(chromeless, zoom, from);
+                let frame = if chromeless { unsafe { (2 * frame_at(SM_CXFRAME, from), frame_at(SM_CYFRAME, from) + 4 * from / 96) } } else { (0, 0) };
+                assert_eq!((a.x - frame.0, a.y - frame.1), (page.0 * from / 96, page.1 * from / 96), "{from}, {chromeless}, {zoom}");
+                // Windows scales the outer size: it must stay about the smallest one, both ways.
+                for to in [96, 120, 144, 192] {
+                    let b = min_size(chromeless, zoom, to);
+                    assert!((a.x * to / from - b.x).abs() <= 10 && (a.y * to / from - b.y).abs() <= 10, "{from} -> {to}: {} {} / {} {}", a.x, a.y, b.x, b.y);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_too_large_for_its_new_screen_fills_it() {
+        assert_eq!(fit_axis(-300, 2160, 0, 1920), (0, 1920)); // 1080 at 100%, now at 200%
+        assert_eq!(fit_axis(-2200, 2160, -1920, 0), (-1920, 1920)); // a screen on the left
+        assert_eq!(fit_axis(1500, 1080, 0, 1920), (1500, 1080)); // half off by hand: left alone
+        assert_eq!(fit_axis(0, 1920, 0, 1920), (0, 1920));
+    }
+
+    /// The real window procedure, with the messages Windows sends when the scale changes.
+    #[test]
+    fn a_window_moved_to_a_larger_scale_stays_within_the_work_area() {
+        unsafe {
+            let cls = wide("itda_dpi_test");
+            let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: GetModuleHandleW(null()), lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
+            assert_ne!(RegisterClassExW(&wc), 0);
+            for file_window in [false, true] {
+                let h = CreateWindowExW(0, cls.as_ptr(), cls.as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, 760, 540, null_mut(), null_mut(), wc.hInstance, null());
+                assert!(!h.is_null());
+                if file_window {
+                    CHROMELESS.with(|c| c.borrow_mut().insert(h as isize));
+                }
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as u32;
+                assert_ne!(GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi), 0);
+                let wa = mi.rcWork;
+                let place = || { let mut r: RECT = std::mem::zeroed(); GetWindowRect(h, &mut r); (r.left, r.top, r.right - r.left, r.bottom - r.top) };
+                let scale = |x, y, w, hh| {
+                    let r = RECT { left: x, top: y, right: x + w, bottom: y + hh };
+                    SendMessageW(h, WM_DPICHANGED, (192 << 16) | 192, &r as *const _ as LPARAM);
+                };
+                let (aw, ah) = (wa.right - wa.left, wa.bottom - wa.top);
+                let full = (wa.left, wa.top, aw, ah);
+                // Not dragged (a keyboard move, or the scale changed in Windows' settings).
+                scale(wa.left + 60, wa.top + 40, aw * 2, ah * 2);
+                assert_eq!(place(), full, "file window: {file_window}");
+                // Dragged: the size Windows gives while the button is down, then the work area.
+                SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+                scale(wa.left + 60, wa.top + 40, aw * 2, ah * 2);
+                assert!(place().2 > aw && place().0 == wa.left + 60, "resized while dragged: {:?}", place());
+                SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+                assert_eq!(place(), full, "file window: {file_window}");
+                // One that fits keeps its place and size; so does a drag on one screen.
+                SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+                scale(wa.left + 200, wa.top + 100, 740, 520);
+                SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+                assert_eq!(place(), (wa.left + 200, wa.top + 100, 740, 520));
+                SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+                SetWindowPos(h, null_mut(), wa.right - 100, wa.top, 740, 520, SWP_NOZORDER | SWP_NOACTIVATE);
+                SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+                assert_eq!(place(), (wa.right - 100, wa.top, 740, 520));
+                DestroyWindow(h);
+            }
+        }
+    }
+}
+
 unsafe fn resize_webview(h: HWND) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(h, &mut rc);
@@ -531,8 +637,22 @@ unsafe fn top_edge(h: HWND) -> i32 {
 }
 /// The frame that a maximized window keeps beyond the screen's edge.
 unsafe fn frame_y(h: HWND) -> i32 {
-    let d = GetDpiForWindow(h).max(96);
-    GetSystemMetricsForDpi(SM_CYFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d)
+    frame_at(SM_CYFRAME, GetDpiForWindow(h).max(96) as i32)
+}
+unsafe fn frame_at(edge: SYSTEM_METRICS_INDEX, d: i32) -> i32 {
+    GetSystemMetricsForDpi(edge, d as u32) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d as u32)
+}
+/// The smallest outer size of a window at a scale. File windows have a compact layout down to
+/// 440 CSS px: the home window's width isn't forced on them, or that layout is unreachable.
+/// (An enlarged page has fewer CSS px in the same window: keep room for it.)
+fn min_size(chromeless: bool, zoom: f64, d: i32) -> POINT {
+    if !chromeless {
+        return POINT { x: 720 * d / 96, y: 500 * d / 96 };
+    }
+    let zoom = zoom.max(1.0);
+    // WM_NCCALCSIZE removes the caption, retaining side/bottom frames;
+    // resize_webview also reserves a small top resize strip.
+    unsafe { POINT { x: (440.0 * zoom) as i32 * d / 96 + 2 * frame_at(SM_CXFRAME, d), y: (400.0 * zoom) as i32 * d / 96 + frame_at(SM_CYFRAME, d) + 4 * d / 96 } }
 }
 
 /// The page's title-bar buttons and dragging, for file window `window`.
@@ -879,19 +999,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         },
         WM_GETMINMAXINFO => {
             let mi = &mut *(lp as *mut MINMAXINFO);
-            let d = GetDpiForWindow(h).max(96) as i32;
-            // File windows have a compact layout down to 440 CSS px. Do not force
-            // the home window's width on them, or that layout is unreachable.
-            // (An enlarged page has fewer CSS px in the same window: keep room for it.)
-            let zoom = FILES_ZOOM.with(|z| z.get()).max(1.0);
-            let (w, height) = if chromeless(h) { ((440.0 * zoom) as i32, (400.0 * zoom) as i32) } else { (720, 500) };
-            let mut minimum = POINT { x: w * d / 96, y: height * d / 96 };
-            if chromeless(h) {
-                // WM_NCCALCSIZE removes the caption, retaining side/bottom frames;
-                // resize_webview also reserves a small top resize strip.
-                minimum.x += 2 * (GetSystemMetricsForDpi(SM_CXFRAME, d as u32) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d as u32));
-                minimum.y += frame_y(h) + top_edge(h);
-            }
+            let mut minimum = min_size(chromeless(h), FILES_ZOOM.with(|z| z.get()), GetDpiForWindow(h).max(96) as i32);
             // Track sizes are OUTER physical bounds. Both kinds of window must
             // still fit a small/high-DPI monitor, including the non-client frame.
             let mut monitor: MONITORINFO = std::mem::zeroed();
@@ -919,6 +1027,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_DPICHANGED => {
             let r = &*(lp as *const RECT);
             SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if MOVING.get().0 == h as isize {
+                MOVING.set((h as isize, true));
+            } else {
+                fit_work_area(h);
+            }
+        }
+        WM_ENTERSIZEMOVE => MOVING.set((h as isize, false)),
+        WM_EXITSIZEMOVE => {
+            if MOVING.replace((0, false)) == (h as isize, true) {
+                fit_work_area(h);
+            }
         }
         // Windows is shutting down or logging off: not while files are being copied (the
         // reason shows on the shutdown screen); the person is asked in Itda.
