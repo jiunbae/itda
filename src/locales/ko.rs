@@ -50,7 +50,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("net.noMemory", "화면을 그릴 메모리가 부족합니다"),
     ("net.lost", "연결이 끊어졌습니다 ({error})"),
     ("net.lostClosed", "상대 기기가 연결을 끊었습니다. 그 기기가 켜져 있는지 확인한 뒤 다시 연결하세요"),
-    ("net.lostNetwork", "네트워크 연결이 끊어졌습니다. 이 컴퓨터의 인터넷 연결을 확인한 뒤 다시 연결하세요"),
+    ("net.lostNetwork", "네트워크 연결이 끊어졌습니다. 이 컴퓨터의 네트워크 연결을 확인한 뒤 다시 연결하세요"),
     ("net.reconnecting", "다시 연결하는 중… ({n}번째 시도)"),
     ("net.noResizeMemory", "화면 크기를 바꿀 메모리가 부족합니다"),
     ("net.noResponse", "Mac 응답 없음"),
@@ -456,8 +456,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("pcshare.secure", "Windows가 권한 확인 창처럼 공유할 수 없는 보호된 화면을 띄웠습니다.\n\nPC에서 응답하면 이어서 볼 수 있습니다."),
     ("pcshare.away", "이 PC의 사용자 화면이 지금 표시되고 있지 않습니다(원격 데스크톱 연결이 끊겼거나 다른 사용자로 전환됨).\n\n그 사용자로 다시 로그인하면 여기에 화면이 보입니다."),
     ("pcshare.portBusy", "포트 {port}번을 열 수 없습니다: {error}"),
-    ("pcshare.portInUse", "다른 프로그램이 이미 포트 {port}번을 쓰고 있습니다"),
-    ("pcshare.portReserved", "이 컴퓨터에서는 포트 {port}번을 쓸 수 없습니다"),
+    ("pcshare.portInUse", "다른 프로그램이 이미 포트 {port}번을 쓰고 있습니다. 공유의 포트를 다른 번호로 바꾸세요"),
+    ("pcshare.portReserved", "이 컴퓨터에서는 포트 {port}번을 쓸 수 없습니다. 공유의 포트를 다른 번호로 바꾸세요"),
     ("pcshare.off", "이 PC 공유가 꺼져 있습니다"),
 
     // App shell (menus, tray, toasts, dialogs), the permission helper, the gateway, the Mac host.
