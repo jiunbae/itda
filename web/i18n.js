@@ -30,6 +30,18 @@
   let plural = null;
   const listeners = [];
 
+  // '거실 PC을(를)' → '거실 PC를', '1.0.44을(를)' → '1.0.44를': the particle follows how the word before it
+  // ends when read aloud. Other Latin words can be read either way, so those keep both forms.
+  const PARTICLES = { '을(를)': ['을', '를'], '이(가)': ['이', '가'], '은(는)': ['은', '는'], '(으)로': ['으로', '로'] };
+  function particles(text) {
+    return text.replace(/([가-힣]|\d|mac|pc)((?:<\/\w+>|['"’”)])*)(을\(를\)|이\(가\)|은\(는\)|\(으\)로)/gi, (all, end, close, pair) => {
+      const c = end.toLowerCase();
+      // The final consonant: 0 none, 8 ㄹ (only that one takes 로), anything else another.
+      const last = c === 'mac' ? 1 : c === 'pc' ? 0 : c <= '9' ? [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][c] : (c.charCodeAt(0) - 0xac00) % 28;
+      return end + close + PARTICLES[pair][last === 0 || (last === 8 && pair === '(으)로') ? 1 : 0];
+    });
+  }
+
   function T(key, vars) {
     let v = CATALOG[lang][key];
     if (v === undefined) v = CATALOG.ko[key];
@@ -39,7 +51,9 @@
       if (!plural) plural = new Intl.PluralRules(lang === 'ko' ? 'ko-KR' : 'en-US');
       v = v[plural.select(Number.isFinite(n) ? n : 0)] ?? v.other;
     }
-    return vars ? v.replace(/\{(\w+)\}/g, (m, k) => (k in vars && vars[k] != null ? String(vars[k]) : m)) : v;
+    if (!vars) return v;
+    v = v.replace(/\{(\w+)\}/g, (m, k) => (k in vars && vars[k] != null ? String(vars[k]) : m));
+    return lang === 'ko' ? particles(v) : v;
   }
 
   // Static markup: data-i18n="key" (text), data-i18n-html="key" (markup),
@@ -70,6 +84,7 @@
   window.T = T;
   window.I18N = {
     LANGS,
+    particles,
     get lang() { return lang; },
     get pref() { return pref; },
     /** BCP 47 tag for Intl / toLocaleString. */
