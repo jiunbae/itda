@@ -669,6 +669,18 @@ try {
           return lost.map((b) => b.textContent.trim());
         }, step);
         assert(!lost.length, `${lang}, ${os}, ${width}x${height}, guide ${step}: out of reach: ${lost.join(' | ')}`);
+        // What Tab moves to isn't left behind the buttons.
+        await narrow.evaluate(() => { document.querySelector('#modals .dialog').scrollTop = 0; });
+        for (let i = 0; i < 8; i++) {
+          await narrow.keyboard.press(process.env.ENGINE === 'webkit' ? 'Alt+Tab' : 'Tab');
+          const under = await narrow.evaluate(() => {
+            const at = document.activeElement, foot = document.querySelector('#modals .foot');
+            if (!at?.closest('#modals') || foot.contains(at)) return null;
+            const over = at.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+            return over > 1 ? `${at.textContent.trim()} (${Math.round(over)}px)` : null;
+          });
+          assert(!under, `${lang}, ${os}, ${width}x${height}, guide ${step}: focus is behind the buttons: ${under}`);
+        }
       }
     }
     await narrow.close();

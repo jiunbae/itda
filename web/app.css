@@ -661,9 +661,10 @@ details.raw code { display: block; margin-top: 6px; padding: 8px 10px; border-ra
 .share-page .group-title .i { color: var(--accent); }
 
 /* first-run guide */
-.dialog.onboard { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: auto; }
+.dialog.onboard { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: auto; scroll-padding-bottom: 88px; }
 .dialog.onboard > * { flex-shrink: 0; }
-/* In a small window the guide scrolls under its buttons. */
+/* In a small window the guide scrolls under its buttons (the scroll padding above keeps
+   what the Tab key moves to clear of them). */
 .dialog.onboard .foot { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 8px; }
 .ob-hero {
   text-align: center; padding: 36px 32px 20px;
