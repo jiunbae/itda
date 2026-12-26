@@ -1,0 +1,2 @@
+/* macOS가 Itda에 대해 물어볼 때 보이는 문구. Itda 안의 언어 설정이 아니라 macOS 언어를 따른다. */
+"NSLocalNetworkUsageDescription" = "같은 네트워크의 Mac과 PC를 찾고 연결하려면 로컬 네트워크 접근이 필요합니다.";
