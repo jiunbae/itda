@@ -49,6 +49,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("rdp.noCert", "The RDP server sent no certificate"),
     ("net.noMemory", "Not enough memory to draw the screen"),
     ("net.lost", "Connection lost ({error})"),
+    ("net.lostClosed", "The other device closed the connection. Check that it’s on, then connect again"),
+    ("net.lostNetwork", "The network connection was lost. Check this computer’s network, then connect again"),
     ("net.reconnecting", "Reconnecting… (attempt {n})"),
     ("net.noResizeMemory", "Not enough memory to resize the screen"),
     ("net.noResponse", "The Mac isn’t responding"),

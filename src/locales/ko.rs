@@ -49,6 +49,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("rdp.noCert", "RDP 서버 인증서가 없습니다"),
     ("net.noMemory", "화면을 그릴 메모리가 부족합니다"),
     ("net.lost", "연결이 끊어졌습니다 ({error})"),
+    ("net.lostClosed", "상대 기기가 연결을 끊었습니다. 그 기기가 켜져 있는지 확인한 뒤 다시 연결하세요"),
+    ("net.lostNetwork", "네트워크 연결이 끊어졌습니다. 이 컴퓨터의 인터넷 연결을 확인한 뒤 다시 연결하세요"),
     ("net.reconnecting", "다시 연결하는 중… ({n}번째 시도)"),
     ("net.noResizeMemory", "화면 크기를 바꿀 메모리가 부족합니다"),
     ("net.noResponse", "Mac 응답 없음"),

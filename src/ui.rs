@@ -1402,7 +1402,7 @@ unsafe fn screenshot(h: HWND) {
             crate::log!("screenshot {}", path.display());
             toast(h, &tr!("ui.toast.shotSaved", file = path.file_name().unwrap_or_default().to_string_lossy()));
         }
-        Err(e) => toast(h, &tr!("ui.toast.shotFailed", error = e)),
+        Err(e) => toast(h, &tr!("ui.toast.shotFailed", error = crate::files::error_text(&e))),
     }
 }
 
