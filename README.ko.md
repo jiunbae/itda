@@ -66,7 +66,7 @@ Windows판과 같은 홈을 Mac에 맞는 말로 보여 줍니다. 미리보기�
 
 ## 🚀 빠른 시작
 
-1. [릴리스](https://github.com/jiunbae/itda/releases/latest)에서 Windows는 `itda.exe`, Mac은 `Itda-macos-universal.zip`을 받습니다. Windows 실행 파일을 열거나(아직 서명되지 않아 “Windows의 PC 보호” 화면이 나오면 **추가 정보 → 실행**을 누릅니다), 압축을 푼 Mac 앱을 응용 프로그램 폴더로 옮겨 엽니다. WebView2는 Windows 11에 기본으로 들어 있고, Windows 10에서 없다면 [WebView2 런타임](https://go.microsoft.com/fwlink/p/?LinkId=2124703)을 설치하세요.
+1. [릴리스](https://github.com/jiunbae/itda/releases/latest)에서 Windows는 `itda.exe`, Mac은 `Itda-macos-universal.zip`을 받습니다. Windows 실행 파일을 열거나(아직 서명되지 않아 Edge가 “일반적으로 다운로드되지 않습니다”라고 하면 **… → 유지**를 누르고 **삭제** 옆 화살표에서 **그래도 계속**을, “Windows의 PC 보호” 화면이 나오면 **추가 정보 → 실행**을 누릅니다), 압축을 푼 Mac 앱을 응용 프로그램 폴더로 옮겨 엽니다. WebView2는 Windows 11에 기본으로 들어 있고, Windows 10에서 없다면 [WebView2 런타임](https://go.microsoft.com/fwlink/p/?LinkId=2124703)을 설치하세요.
 2. **연결할 기기를 준비합니다**
    - **Mac:** 시스템 설정 → 일반 → 공유 → **화면 공유** 켜기.
    - **Windows:** Itda → **공유** → **이 PC 공유**를 켜거나, Windows Pro·Enterprise·Education이라면 원격 데스크톱을 켭니다.

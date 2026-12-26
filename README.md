@@ -66,7 +66,7 @@ The viewer’s **Sharp (Retina)** control chooses native pixels for clearer text
 
 ## 🚀 Quick start
 
-1. **Download** `itda.exe` for Windows or `Itda-macos-universal.zip` for Mac from [Releases](https://github.com/jiunbae/itda/releases/latest). Run the Windows executable (it isn't signed yet: if “Windows protected your PC” appears, choose **More info → Run anyway**), or move the unzipped Mac app to Applications and open it. WebView2 is built into Windows 11; on Windows 10 install the [WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703) if it's missing.
+1. **Download** `itda.exe` for Windows or `Itda-macos-universal.zip` for Mac from [Releases](https://github.com/jiunbae/itda/releases/latest). Run the Windows executable (it isn't signed yet: if Edge says it “isn't commonly downloaded”, choose **… → Keep**, then **Keep anyway** from the arrow next to Delete; if “Windows protected your PC” appears, **More info → Run anyway**), or move the unzipped Mac app to Applications and open it. WebView2 is built into Windows 11; on Windows 10 install the [WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703) if it's missing.
 2. **Get the other device ready**
    - **Mac:** System Settings → General → Sharing → **Screen Sharing** on.
    - **Windows:** Itda → **Share → Share this PC**, or enable Remote Desktop on Windows Pro, Enterprise or Education.
