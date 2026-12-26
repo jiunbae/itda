@@ -430,8 +430,8 @@ function renderTop() {
   const page = S.page;
   $('#title').textContent = page.startsWith('group:') ? page.slice(6) : TITLES()[page] || '';
   const listy = !['settings', 'help', 'nearby', 'accounts', 'share'].includes(page);
-  $('.search').style.visibility = listy ? '' : 'hidden';
-  $('#viewToggle').style.visibility = listy && page !== 'files' ? '' : 'hidden';
+  $('.search').style.display = listy ? '' : 'none';
+  $('#viewToggle').style.display = listy && page !== 'files' ? '' : 'none';
   $('#search').placeholder = page === 'files' ? T('top.search.files') : T('top.search');
   $('#newBtn .label-text').textContent = page === 'files' ? T('top.newDevice') : T('common.newConnection');
   $('#newBtn').title = page === 'files' ? T('top.newDevice') : T('top.newConnectionTitle', { mod: MOD });
