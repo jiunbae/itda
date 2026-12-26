@@ -357,6 +357,19 @@ impl Shared {
 /// Produces the address to (re)connect to: the Mac itself, or the local end of an SSH tunnel.
 pub type Dial = std::sync::Arc<dyn Fn() -> io::Result<String> + Send + Sync>;
 
+/// A lost connection as shown on the screen. The system's own words ("Connection reset by
+/// peer (os error 54)", "unexpected end of file") become a sentence; every other message was
+/// written for the screen already. (The log keeps the original.)
+fn lost_text(e: &io::Error) -> String {
+    use io::ErrorKind as K;
+    let system = e.raw_os_error().is_some() || e.get_ref().is_none();
+    match e.kind() {
+        K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe | K::UnexpectedEof if system => tr!("net.lostClosed").into(),
+        K::TimedOut | K::WouldBlock | K::NetworkDown | K::NetworkUnreachable | K::HostUnreachable if system => tr!("net.lostNetwork").into(),
+        _ => tr!("net.lost", error = e),
+    }
+}
+
 /// Receive on a background thread; on connection loss, reconnect with backoff.
 pub fn spawn(mut reader: BufReader<Rx>, dial: Dial, creds: Creds) {
     // Requests held back while nobody is looking go out from here.
@@ -373,7 +386,7 @@ pub fn spawn(mut reader: BufReader<Rx>, dial: Dial, creds: Creds) {
         crate::log!("disconnected: {e}");
         let s = sh();
         if !s.auto_reconnect.load(Relaxed) {
-            *s.error.lock().unwrap() = Some(tr!("net.lost", error = e));
+            *s.error.lock().unwrap() = Some(lost_text(&e));
             s.post(WM_NETERR);
             return;
         }
@@ -806,6 +819,17 @@ mod tests {
             n += 1;
         }
         n
+    }
+
+    #[test]
+    fn a_lost_connection_is_explained_without_the_system_text() {
+        for e in [io::Error::from_raw_os_error(10054), io::Error::from_raw_os_error(10053), io::ErrorKind::UnexpectedEof.into()] {
+            assert_eq!(lost_text(&e), tr!("net.lostClosed").to_string(), "{e}");
+        }
+        assert_eq!(lost_text(&io::Error::from_raw_os_error(10060)), tr!("net.lostNetwork").to_string());
+        // What was written for the screen stays as it is.
+        let said = io::Error::other(tr!("net.noResponse"));
+        assert!(lost_text(&said).contains(&said.to_string()));
     }
 
     #[test]

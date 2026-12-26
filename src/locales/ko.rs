@@ -49,6 +49,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("rdp.noCert", "RDP 서버 인증서가 없습니다"),
     ("net.noMemory", "화면을 그릴 메모리가 부족합니다"),
     ("net.lost", "연결이 끊어졌습니다 ({error})"),
+    ("net.lostClosed", "상대 기기가 연결을 끊었습니다. 그 기기가 켜져 있는지 확인한 뒤 다시 연결하세요"),
+    ("net.lostNetwork", "네트워크 연결이 끊어졌습니다. 이 컴퓨터의 인터넷 연결을 확인한 뒤 다시 연결하세요"),
     ("net.reconnecting", "다시 연결하는 중… ({n}번째 시도)"),
     ("net.noResizeMemory", "화면 크기를 바꿀 메모리가 부족합니다"),
     ("net.noResponse", "Mac 응답 없음"),
@@ -290,8 +292,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("fx.sftp.badReply", "잘못된 SFTP 응답"),
     ("fx.sftp.nameUtf8", "UTF-8로 표시할 수 없는 파일 이름입니다"),
     ("fx.sftp.notStatus", "SFTP 상태 응답이 아닙니다"),
-    ("fx.local.privacy", "macOS가 이 폴더나 파일을 열지 못하게 했습니다. 시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더에서 Itda를 허용한 뒤 다시 시도하세요"),
-    ("fx.local.denied", "이 컴퓨터에서 이 폴더나 파일을 쓸 권한이 없습니다"),
+    ("fx.local.privacy", "macOS가 이 폴더나 파일을 쓰지 못하게 했습니다. 잠긴 파일인지 보고, 아니라면 시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더에서 Itda를 허용한 뒤 다시 시도하세요"),
+    ("fx.local.denied", "이 컴퓨터의 이 폴더나 파일에 접근할 권한이 없습니다"),
     ("fx.local.missing", "이 컴퓨터에서 찾을 수 없습니다. 옮겼거나 이름이 바뀌었을 수 있으니 새로 고친 뒤 다시 시도하세요"),
     ("fx.local.exists", "같은 이름이 이미 있습니다"),
     ("fx.local.full", "이 컴퓨터의 저장 공간이 부족합니다. 공간을 비운 뒤 다시 시도하세요"),
@@ -454,6 +456,8 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("pcshare.secure", "Windows가 권한 확인 창처럼 공유할 수 없는 보호된 화면을 띄웠습니다.\n\nPC에서 응답하면 이어서 볼 수 있습니다."),
     ("pcshare.away", "이 PC의 사용자 화면이 지금 표시되고 있지 않습니다(원격 데스크톱 연결이 끊겼거나 다른 사용자로 전환됨).\n\n그 사용자로 다시 로그인하면 여기에 화면이 보입니다."),
     ("pcshare.portBusy", "포트 {port}번을 열 수 없습니다: {error}"),
+    ("pcshare.portInUse", "다른 프로그램이 이미 포트 {port}번을 쓰고 있습니다"),
+    ("pcshare.portReserved", "이 컴퓨터에서는 포트 {port}번을 쓸 수 없습니다"),
     ("pcshare.off", "이 PC 공유가 꺼져 있습니다"),
 
     // App shell (menus, tray, toasts, dialogs), the permission helper, the gateway, the Mac host.

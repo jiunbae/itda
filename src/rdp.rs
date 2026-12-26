@@ -2646,17 +2646,13 @@ mod tests {
         w.write_all(&m).unwrap();
         r.get_ref().0.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
         let mut next_clip = || -> (u32, Vec<u8>) {
-            loop {
-                let t = rfb::rd_u8(&mut r).expect("message from the bridge");
-                assert_eq!(t, 3, "unexpected message {t}");
-                let b = rfb::rd_vec(&mut r, 7).unwrap();
-                let n = i32::from_be_bytes([b[3], b[4], b[5], b[6]]);
-                let d = rfb::rd_vec(&mut r, n.unsigned_abs() as usize).unwrap();
-                if n < 0 {
-                    return (u32::from_be_bytes(d[..4].try_into().unwrap()), d[4..].to_vec());
-                }
-                panic!("classic CutText despite the Extended Clipboard: {:?}", String::from_utf8_lossy(&d));
-            }
+            let t = rfb::rd_u8(&mut r).expect("message from the bridge");
+            assert_eq!(t, 3, "unexpected message {t}");
+            let b = rfb::rd_vec(&mut r, 7).unwrap();
+            let n = i32::from_be_bytes([b[3], b[4], b[5], b[6]]);
+            let d = rfb::rd_vec(&mut r, n.unsigned_abs() as usize).unwrap();
+            assert!(n < 0, "classic CutText despite the Extended Clipboard: {:?}", String::from_utf8_lossy(&d));
+            (u32::from_be_bytes(d[..4].try_into().unwrap()), d[4..].to_vec())
         };
         let (flags, _) = next_clip();
         assert!(flags & CLIP_CAPS != 0 && flags & CLIP_TEXT != 0, "capabilities first: {flags:#x}");

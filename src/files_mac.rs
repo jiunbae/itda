@@ -213,7 +213,7 @@ define_class!(
                 });
             files::PROMISE_WRITE.with(|p| p.set(false));
             let err = result.err().map(|e| {
-                let message = NSString::from_str(&e.to_string());
+                let message = NSString::from_str(&files::error_text(&e));
                 let value: &AnyObject = &message;
                 let info =
                     NSDictionary::from_slices(&[unsafe { NSLocalizedDescriptionKey }], &[value]);
@@ -403,7 +403,7 @@ define_class!(
 /// Begin immediately while the button is held. Remote bytes are copied only after
 /// Finder accepts the drop, on an NSOperationQueue, directly into its chosen URL.
 pub fn drag(nsview: &NSView, v: Value) -> Result<(), String> {
-    let selection = files::export::selection(&v).map_err(|e| e.to_string())?;
+    let selection = files::export::selection(&v).map_err(|e| files::error_text(&e))?;
     let mtm = MainThreadMarker::new().ok_or(tr!("fx.mac.uiThread"))?;
     if NSEvent::pressedMouseButtons() & 1 == 0 {
         return Err(tr!("fx.mac.hold").into());
@@ -426,7 +426,7 @@ pub fn drag(nsview: &NSView, v: Value) -> Result<(), String> {
             tr!("fx.mac.tooMany").into(),
         );
     }
-    let mut pending = PendingDrag {token:files::drag::begin(&v,&selection).map_err(|e|e.to_string())?,promises:Vec::new(),started:false};
+    let mut pending = PendingDrag {token:files::drag::begin(&v,&selection).map_err(|e|files::error_text(&e))?,promises:Vec::new(),started:false};
     let token = pending.token.clone();
     let queue = NSOperationQueue::new();
     queue.setMaxConcurrentOperationCount(2);
@@ -439,8 +439,8 @@ pub fn drag(nsview: &NSView, v: Value) -> Result<(), String> {
             pending.promises.push(promise);
             ProtocolObject::from_retained(provider)
         } else {
-            let path = file.path().map_err(|e| e.to_string())?;
-            std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            let path = file.path().map_err(|e| files::error_text(&e))?;
+            std::fs::symlink_metadata(&path).map_err(|e| files::error_text(&e))?;
             ProtocolObject::from_retained(url_writer(&path.to_string_lossy(),&token))
         };
         let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), &writer);
