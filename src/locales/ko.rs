@@ -94,7 +94,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("update.signatureMismatch", "업데이트의 서명이 Itda와 다릅니다. 설치하지 않았습니다"),
     ("update.notWritable", "{path}에 쓸 수 없습니다"),
     ("update.backupStuck", "이전 백업({backup})을 지우지 못해 업데이트하지 않았습니다"),
-    ("update.moveFailed", "{app} 을(를) 옮기지 못해 업데이트하지 않았습니다"),
+    ("update.moveFailed", "{app} 앱을 옮기지 못해 업데이트하지 않았습니다"),
     ("update.restoreFailed", "업데이트에 실패했고 이전 앱을 되돌리지 못했습니다. {backup} 를 {app} 으로 옮겨 주세요"),
     ("update.copyFailed", "새 버전을 복사하지 못해 이전 버전을 유지했습니다"),
     ("hp.remoteFailed", "원격 명령이 실패했습니다: {error}"),
@@ -453,7 +453,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("pcshare.locked", "이 PC가 잠겨 있습니다.\n\nPC에서 잠금을 풀면 여기에 화면이 보입니다."),
     ("pcshare.secure", "Windows가 권한 확인 창처럼 공유할 수 없는 보호된 화면을 띄웠습니다.\n\nPC에서 응답하면 이어서 볼 수 있습니다."),
     ("pcshare.away", "이 PC의 사용자 화면이 지금 표시되고 있지 않습니다(원격 데스크톱 연결이 끊겼거나 다른 사용자로 전환됨).\n\n그 사용자로 다시 로그인하면 여기에 화면이 보입니다."),
-    ("pcshare.portBusy", "포트 {port}을(를) 열 수 없습니다: {error}"),
+    ("pcshare.portBusy", "포트 {port}번을 열 수 없습니다: {error}"),
     ("pcshare.off", "이 PC 공유가 꺼져 있습니다"),
 
     // App shell (menus, tray, toasts, dialogs), the permission helper, the gateway, the Mac host.

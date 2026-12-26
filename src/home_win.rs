@@ -49,6 +49,8 @@ thread_local! {
     /// borrowed shared (except when created and dropped).
     static FILE_PAGES: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new());
     static FILE_HOSTS: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new());
+    /// The zoom of the file windows (a copy: window messages arrive while the home is borrowed).
+    static FILES_ZOOM: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
     static FILE_PANES: RefCell<std::collections::HashMap<String, (isize, Rc<WebView>)>> = RefCell::new(std::collections::HashMap::new());
     static WEBVIEW: RefCell<Option<WebView>> = const { RefCell::new(None) };
 }
@@ -356,13 +358,19 @@ fn build_webview(h: HWND, dark: bool, file: Option<&str>, file_window: Option<&s
     Ok(view)
 }
 
-/// The home's own zoom (percent). WebView2's zoom shrinks the CSS viewport, so the page's
-/// narrow-window layout takes over at large sizes.
+/// The zoom chosen in Settings, for the home and every file window. WebView2's zoom shrinks
+/// the CSS viewport, so the page's narrow-window layout takes over at large sizes.
 pub fn apply_zoom(pct: u16) {
-    let z = if (50..=300).contains(&pct) { pct } else { 100 };
+    let z = super::zoom_factor(pct);
+    FILES_ZOOM.with(|f| f.set(z));
     WEBVIEW.with(|w| {
         if let Some(wv) = w.borrow().as_ref() {
-            let _ = wv.zoom(z as f64 / 100.0);
+            let _ = wv.zoom(z);
+        }
+    });
+    FILE_PANES.with(|p| {
+        for (_, view) in p.borrow().values() {
+            let _ = view.zoom(z);
         }
     });
 }
@@ -442,7 +450,7 @@ fn file_window(id: &str, close: bool, new: bool, path: Option<&str>) {
         CHROMELESS.with(|c| c.borrow_mut().insert(h as isize));
         place_file_window(h);
         match build_webview(h, home(|m| is_dark(&m.settings)), Some(id), Some(&window_id), path) {
-            Ok(view) => { FILE_HOSTS.with(|p| {p.borrow_mut().insert(window_id.clone(), id.into());}); FILE_PANES.with(|p| { p.borrow_mut().insert(window_id, (h as isize, Rc::new(view))); }); resize_webview(h); ShowWindow(h, SW_SHOW); SetForegroundWindow(h); super::send_hosts(); }
+            Ok(view) => { let _ = view.zoom(FILES_ZOOM.with(|z| z.get())); FILE_HOSTS.with(|p| {p.borrow_mut().insert(window_id.clone(), id.into());}); FILE_PANES.with(|p| { p.borrow_mut().insert(window_id, (h as isize, Rc::new(view))); }); resize_webview(h); ShowWindow(h, SW_SHOW); SetForegroundWindow(h); super::send_hosts(); }
             Err(e) => { crate::files::preview::revoke_owner(&window_id); crate::log!("files webview: {e}"); DestroyWindow(h); }
         }
     }
@@ -832,7 +840,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let d = GetDpiForWindow(h).max(96) as i32;
             // File windows have a compact layout down to 440 CSS px. Do not force
             // the home window's width on them, or that layout is unreachable.
-            let (w, height) = if chromeless(h) { (440, 400) } else { (720, 500) };
+            // (An enlarged page has fewer CSS px in the same window: keep room for it.)
+            let zoom = FILES_ZOOM.with(|z| z.get()).max(1.0);
+            let (w, height) = if chromeless(h) { ((440.0 * zoom) as i32, (400.0 * zoom) as i32) } else { (720, 500) };
             let mut minimum = POINT { x: w * d / 96, y: height * d / 96 };
             if chromeless(h) {
                 // WM_NCCALCSIZE removes the caption, retaining side/bottom frames;

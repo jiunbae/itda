@@ -212,6 +212,26 @@ try{
    assert(await layer.locator('.files-gallery-strip').count()===1,'Quick Look Escape changed gallery view');
    assert(!await layer.locator('.files-preview').isHidden(),'Quick Look Escape closed gallery preview');
    await p.screenshot({path:path.join(out,'finder.png')});
+   // An enlarged page (Settings > Zoom) leaves a file window fewer CSS px: 667 is the first
+   // size at 150%, 480 the smallest it may be made.
+   for(const mode of ['gallery','list'])for(const width of [720,667,480]){
+    await p.setViewportSize({width,height:467});await layer.locator(`[data-mode="${mode}"]`).click();
+    const lost=await layer.locator('.files-title').evaluate(t=>[...t.querySelectorAll('button,input')].filter(e=>e.checkVisibility()).filter(e=>{const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.left<0||r.right>innerWidth||!e.contains(hit);}).map(e=>e.dataset.action||e.dataset.mode||'search'));
+    assert(!lost.length,`Mac commands outside a ${width}px window (${mode}): ${lost}`);
+    const filled=await layer.locator('.files-panes').evaluate(e=>Math.round(e.getBoundingClientRect().right));
+    assert(filled===width,`The files end at ${filled}px of a ${width}px window (${mode})`);
+    await p.screenshot({path:path.join(out,`finder-${mode}-${width}.png`)});
+   }
+   // A native drop is given in window points, which an enlarged page doesn't count in.
+   await p.setViewportSize({width:667,height:467});
+   const folder=await layer.locator('tbody tr').filter({hasText:'Documents'}).boundingBox();
+   await p.evaluate(({x,y})=>{S.settings.zoom=150;itda.recv({type:'files_drop',window:null,paths:['/tmp/fixture.txt'],position:[x*1.5,y*1.5]});},{x:folder.x+40,y:folder.y+folder.height/2});
+   const copy=p.getByRole('dialog',{name:'파일 복사',exact:true});
+   assert((await copy.textContent()).includes('/Users/alex/Documents'),'A drop on an enlarged page missed the folder under the pointer: '+await copy.textContent());
+   await copy.locator('[data-choice="cancel"]').click();
+   await p.setViewportSize({width:480,height:320});await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).click();await layer.locator('[data-action="more"]').click();await p.locator('.files-menu [data-action="preview"]').click();
+   assert(await layer.locator('.files-preview').evaluate(e=>e.getBoundingClientRect().width)>300,'The preview pane is too narrow to read in a small window');
+   await p.screenshot({path:path.join(out,'finder-preview-480.png')});
   }
   assert(!errors.length,errors.join('\n'));await c.close();
  }

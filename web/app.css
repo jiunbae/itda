@@ -165,7 +165,7 @@ kbd {
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
   display: flex; align-items: center; gap: 12px;
-  padding: 18px 28px 14px;
+  min-height: 66px; padding: 18px 28px 14px;
 }
 .topbar h1 { font-size: 22px; font-weight: 600; margin: 0 auto 0 0; white-space: nowrap; letter-spacing: -.2px; }
 .search {
@@ -560,7 +560,7 @@ select.input { width: auto; min-width: 160px; padding-right: 28px; }
 .dialog h2 { margin: 0 0 4px; font-size: 19px; font-weight: 600; }
 .dialog .lead { margin: 0 0 18px; color: var(--text-2); }
 .dialog .foot {
-  display: flex; gap: 8px; justify-content: flex-end; align-items: center;
+  display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center;
   padding: 16px 24px; margin-top: 10px;
   background: var(--surface-2); border-top: 1px solid var(--border);
 }
@@ -661,8 +661,10 @@ details.raw code { display: block; margin-top: 6px; padding: 8px 10px; border-ra
 .share-page .group-title .i { color: var(--accent); }
 
 /* first-run guide */
-.dialog.onboard { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
-.dialog.onboard .foot { display: flex; align-items: center; gap: 8px; }
+.dialog.onboard { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: auto; }
+.dialog.onboard > * { flex-shrink: 0; }
+/* In a small window the guide scrolls under its buttons. */
+.dialog.onboard .foot { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 8px; }
 .ob-hero {
   text-align: center; padding: 36px 32px 20px;
   background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%);
