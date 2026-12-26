@@ -87,7 +87,7 @@ pub fn copy(v: Value) {
         Ok(s) => s,
         Err(e) => {
             emit(
-                json!({"type":"files_result","op":"native_copy","id":id,"seq":seq,"ok":false,"error":e.to_string()}),
+                json!({"type":"files_result","op":"native_copy","id":id,"seq":seq,"ok":false,"error":files::error_text(&e)}),
             );
             return;
         }
@@ -107,7 +107,7 @@ pub fn copy(v: Value) {
     std::thread::spawn(move || {
         let result = files::export::prepare(&selection, emitter());
         emit(
-            json!({"type":"files_native_copy_ready","id":id,"seq":seq,"serial":serial,"ok":result.is_ok(),"data":{"paths":result.as_ref().ok()},"error":result.err().map(|e|e.to_string())}),
+            json!({"type":"files_native_copy_ready","id":id,"seq":seq,"serial":serial,"ok":result.is_ok(),"data":{"paths":result.as_ref().ok()},"error":result.err().map(|e|files::error_text(&e))}),
         );
     });
 }
