@@ -368,11 +368,19 @@ pub fn apply_zoom(pct: u16) {
             let _ = wv.zoom(z);
         }
     });
-    FILE_PANES.with(|p| {
-        for (_, view) in p.borrow().values() {
-            let _ = view.zoom(z);
-        }
+    let windows: Vec<isize> = FILE_PANES.with(|p| {
+        p.borrow().values().map(|(h, view)| { let _ = view.zoom(z); *h }).collect()
     });
+    // (Windows applies a larger minimum size, WM_GETMINMAXINFO, only when a window is sized.)
+    for h in windows {
+        let h = h as HWND;
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            if IsZoomed(h) == 0 && IsIconic(h) == 0 && GetWindowRect(h, &mut r) != 0 {
+                SetWindowPos(h, null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
 }
 
 unsafe fn resize_webview(h: HWND) {

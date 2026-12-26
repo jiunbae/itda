@@ -231,7 +231,11 @@ try{
    await copy.locator('[data-choice="cancel"]').click();
    await p.setViewportSize({width:480,height:320});await layer.locator('tbody tr').filter({hasText:'Notes.txt'}).click();await layer.locator('[data-action="more"]').click();await p.locator('.files-menu [data-action="preview"]').click();
    assert(await layer.locator('.files-preview').evaluate(e=>e.getBoundingClientRect().width)>300,'The preview pane is too narrow to read in a small window');
+   // It covers the list there: the keyboard goes with it, and Escape brings the list back.
+   assert(await p.evaluate(()=>!!document.activeElement.closest('.files-preview')),'The keyboard stayed on the list under the preview');
    await p.screenshot({path:path.join(out,'finder-preview-480.png')});
+   await p.keyboard.press('Escape');
+   assert(await layer.locator('.files-preview').isHidden()&&await p.evaluate(()=>!!document.activeElement.closest('.files-list')),'Escape did not go back to the list');
   }
   assert(!errors.length,errors.join('\n'));await c.close();
  }
