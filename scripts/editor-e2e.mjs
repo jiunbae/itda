@@ -615,6 +615,41 @@ try {
   }
   console.log('PASS: type names stay whole and clear of the hint in Korean and English, down to the smallest window');
 
+  // Page titles stay whole, without an empty row for the hidden search box, and every button of a failed
+  // connection stays inside its dialog: the same widths, languages, and both kinds of computer.
+  await Promise.all(['ko', 'en'].flatMap((lang) => ['Macintosh; Intel Mac OS X 14_0', 'Windows NT 10.0; Win64; x64'].map(async (os) => {
+    const narrow = await browser.newPage({ userAgent: `Mozilla/5.0 (${os}) AppleWebKit/537.36` });
+    await narrow.addInitScript(() => (window.ipc = { postMessage() {} }));
+    await narrow.goto(`http://127.0.0.1:${server.address().port}/?lang=${lang}`);
+    await narrow.evaluate(() => itda.recv({ type: 'state', hosts: [{ id: 'a', name: 'Office', host: '192.0.2.1', os: 'mac', kind: 'vnc', user: 'a', opts: {}, groups: [], hp: { on: false, port: 0 }, ssh: { on: false, user: '', port: 0 } }], settings: { onboarded: true, theme: 'light', defaults: {} } }));
+    for (const width of [1080, 720, 480]) {
+      await narrow.setViewportSize({ width, height: 700 });
+      for (const page of ['settings', 'share', 'help', 'nearby', 'accounts']) {
+        const bad = await narrow.evaluate((page) => {
+          go(page);
+          const h = document.querySelector('#title'), bar = document.querySelector('.topbar').getBoundingClientRect().height;
+          return h.scrollWidth > h.clientWidth ? 'title is cut' : bar > 70 ? `empty row in a ${bar}px bar` : '';
+        }, page);
+        assert(!bad, `${lang}, ${os}, ${width}px, ${page}: ${bad}`);
+      }
+      for (const kind of ['auth', 'unreachable', 'timeout', 'refused']) {
+        const out = await narrow.evaluate((kind) => {
+          document.querySelector('#modals').replaceChildren();
+          showError('a', kind, 'x');
+          const box = document.querySelector('#modals .dialog').getBoundingClientRect();
+          return [...document.querySelectorAll('#modals .foot button')].filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.left < box.left || r.right > box.right || r.bottom > box.bottom || b.scrollWidth > b.clientWidth + 1;
+          }).map((b) => b.textContent.trim());
+        }, kind);
+        assert(!out.length, `${lang}, ${os}, ${width}px, ${kind}: buttons outside the dialog: ${out.join(' | ')}`);
+      }
+      await narrow.evaluate(() => document.querySelector('#modals').replaceChildren());
+    }
+    await narrow.close();
+  })));
+  console.log('PASS: page titles and connection error buttons fit in Korean and English, down to the smallest window');
+
   assert(!errors.length, `page errors: ${errors}`);
   console.log("PASS: accessible type selection, address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");
 } finally {
