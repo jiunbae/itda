@@ -311,9 +311,13 @@ fn cu_e2e() {
     let mut stats = Vec::new();
     for c in l.incoming() {
         let mut c = c.unwrap();
+        // (As in h264_e2e: a browser may open a connection it never uses, idle or reset. It must
+        // not stop or block this single-threaded server.)
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut r = BufReader::new(c.try_clone().unwrap());
         let mut line = String::new();
-        r.read_line(&mut line).unwrap();
+        if !matches!(r.read_line(&mut line), Ok(n) if n > 0) { continue; }
+        c.set_read_timeout(None).unwrap();
         let path = line.split(' ').nth(1).unwrap_or("/").to_string();
         let mut key = String::new();
         let mut len = 0;
