@@ -233,6 +233,11 @@ fn init(quick: Option<String>) {
     });
 }
 
+/// The saved zoom percent as a factor (100% when it is out of range).
+fn zoom_factor(pct: u16) -> f64 {
+    f64::from(if (50..=300).contains(&pct) { pct } else { 100 }) / 100.0
+}
+
 /// The window is up: start the background work.
 fn started() {
     plat::apply_zoom(home(|m| m.settings.zoom));

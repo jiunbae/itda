@@ -942,7 +942,7 @@ body:has(.files-layer) #modals .scrim { z-index: 3800; }
 .files-layer .files-gallery-strip { display:flex; align-items:center; height:100%; overflow-x:auto; gap:10px; }
 .files-layer .files-gallery-strip .files-item { width:110px; min-width:110px; height:130px; }
 .files-layer.mac.gallery-view { grid-template-columns:var(--sidebar-width) minmax(0,1fr); grid-template-rows:52px 32px auto minmax(120px,1fr) 170px auto 29px; grid-template-areas:"sidebar title" "sidebar tabs" "sidebar error" "sidebar preview" "sidebar body" "sidebar jobs" "sidebar status"; }
-@media(max-width:800px) { .files-layer.mac.has-preview { grid-template-columns:150px minmax(0,1fr) 220px; } }
+@media(max-width:800px) { .files-layer.mac.has-preview:not(.gallery-view) { grid-template-columns:150px minmax(0,1fr) 220px; } }
 .files-drop-target { outline:2px solid var(--accent)!important; outline-offset:-2px; background:color-mix(in srgb,var(--accent) 18%,transparent)!important; }
 .files-tabs[hidden] { display:none; }
 .files-view-switch [data-mode] svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.4; }
@@ -1137,3 +1137,19 @@ body:has(.files-layer) #modals .scrim { z-index: 3800; }
 .files-retry-note { margin:0 0 10px; padding:10px 12px; border-radius:6px; background:color-mix(in srgb, var(--accent) 10%, transparent); }
 .files-retry-note p { margin:0 0 6px; }
 .files-retry-note p:last-child { margin-bottom:0; }
+
+/* Narrow Mac file windows (an enlarged page): the commands stay in the window. What gives way
+   is in the More menu, the tab or a column header too. */
+@media(max-width:700px) {
+ .files-layer.mac, .files-layer.mac.gallery-view { grid-template-columns:min(var(--sidebar-width), 150px) minmax(0,1fr); }
+ .files-sidebar-resizer { display:none; }
+ .files-layer.mac .files-title { padding:0 8px; gap:4px; }
+ .files-layer.mac .files-folder-title, .files-layer.mac .files-title .spacer { display:none; }
+ .files-layer.mac .files-title .files-nav { margin-right:auto; }
+ .files-layer.mac .files-search { flex:0 1 100px; min-width:64px; }
+}
+@media(max-width:600px) {
+ .files-layer.mac .files-title [data-action="sort"], .files-layer.mac .files-title [data-action="preview"], .files-layer.mac .files-title [data-action="mkdir"] { display:none; }
+ .files-layer.mac.has-preview:not(.gallery-view) { grid-template-columns:min(var(--sidebar-width), 150px) minmax(0,1fr) 0; }
+ .files-layer.mac.has-preview:not(.gallery-view) .files-preview:not(.quick-look) { grid-area:body; position:relative; z-index:11; border-left:0; }
+}
