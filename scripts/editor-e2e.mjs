@@ -646,9 +646,46 @@ try {
       }
       await narrow.evaluate(() => document.querySelector('#modals').replaceChildren());
     }
+    // The first-run guide in the smallest window (720x500, and with zoom at 150%): its buttons stay in view,
+    // and what doesn't fit above them scrolls.
+    for (const [width, height] of [[720, 500], [480, 333]]) {
+      await narrow.setViewportSize({ width, height });
+      for (const step of ['welcome', 'mac', 'win', 'phone']) {
+        const lost = await narrow.evaluate((step) => {
+          document.querySelector('#modals').replaceChildren();
+          showOnboarding(step);
+          const box = document.querySelector('#modals .dialog'), seen = (b) => {
+            const r = b.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return at === b || b.contains(at);
+          };
+          const buttons = [...box.querySelectorAll('button')].filter((b) => b.offsetParent);
+          const lost = buttons.filter((b) => b.closest('.foot') && !seen(b));
+          for (const b of buttons) if (!b.closest('.foot')) {
+            box.scrollTop += b.getBoundingClientRect().top - box.getBoundingClientRect().top - 40;
+            if (!seen(b)) lost.push(b);
+          }
+          // A mouse can only scroll what isn't overflow: hidden.
+          if (box.scrollHeight > box.clientHeight && !/auto|scroll/.test(getComputedStyle(box).overflowY)) lost.push({ textContent: 'cannot scroll' });
+          return lost.map((b) => b.textContent.trim());
+        }, step);
+        assert(!lost.length, `${lang}, ${os}, ${width}x${height}, guide ${step}: out of reach: ${lost.join(' | ')}`);
+        // What Tab moves to isn't left behind the buttons.
+        await narrow.evaluate(() => { document.querySelector('#modals .dialog').scrollTop = 0; });
+        for (let i = 0; i < 8; i++) {
+          await narrow.keyboard.press(process.env.ENGINE === 'webkit' ? 'Alt+Tab' : 'Tab');
+          const under = await narrow.evaluate(() => {
+            const at = document.activeElement, foot = document.querySelector('#modals .foot');
+            if (!at?.closest('#modals') || foot.contains(at)) return null;
+            const over = at.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+            return over > 1 ? `${at.textContent.trim()} (${Math.round(over)}px)` : null;
+          });
+          assert(!under, `${lang}, ${os}, ${width}x${height}, guide ${step}: focus is behind the buttons: ${under}`);
+        }
+      }
+    }
     await narrow.close();
   })));
-  console.log('PASS: page titles and connection error buttons fit in Korean and English, down to the smallest window');
+  console.log('PASS: page titles, connection error buttons and the first-run guide fit in Korean and English, down to the smallest window');
 
   assert(!errors.length, `page errors: ${errors}`);
   console.log("PASS: accessible type selection, address and SSH validation, visible tabs, accessible labels, files-only onboarding, group chips, Enter/IME, HP state kept on save, HP events scoped, HP block follows kind, group suggestions, OS badges, files-only devices");

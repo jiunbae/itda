@@ -810,7 +810,7 @@ pub(super) fn export_held(held: Option<Arc<Connection>>, files: &[super::export:
     })();
     jobs().lock().unwrap().remove(&job);
     super::cleanup_retired(&file.id);
-    emit(json!({"type":"files_job","id":file.id,"job":job,"state":if result.is_ok(){"completed"}else if control.cancel.load(Ordering::Relaxed){"cancelled"}else{"failed"},"error":result.as_ref().err().map(|e|e.to_string())}));
+    emit(json!({"type":"files_job","id":file.id,"job":job,"state":if result.is_ok(){"completed"}else if control.cancel.load(Ordering::Relaxed){"cancelled"}else{"failed"},"error":result.as_ref().err().map(super::error_text)}));
     result
 }
 pub fn start(v: Value, host: Host, emit: Emit) {
@@ -1078,7 +1078,7 @@ pub fn start(v: Value, host: Host, emit: Emit) {
             if cancelled {
                 tr!("fx.cancelled").to_string()
             } else {
-                e.to_string()
+                super::error_text(&e)
             }
         });
         let partial = partial.filter(|_| error.is_some()).map(|(name, dir)| json!({"name":name,"dir":dir}));
