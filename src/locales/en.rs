@@ -78,6 +78,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("store.controlChar", "The sign-in identifier contains control characters"),
     ("store.tooLong", "The password exceeds this Mac’s secure storage limit. Leave that item out and try again"),
     ("store.saveFailed", "Couldn’t save your changes. {error}"),
+    ("store.folderRefused", "Itda can’t write to its settings folder ({folder}). Check that the folder and its files aren’t locked or in use by another program, then try again"),
     ("store.keychainSave", "Couldn’t save the sign-in to the Mac Keychain. Unlock the login keychain and try again"),
     ("store.winSave", "Couldn’t save the sign-in to Windows Credential Manager. Turn off password sharing to import only the profile"),
     ("update.checkFailed", "Couldn’t get update information. Check your internet connection"),

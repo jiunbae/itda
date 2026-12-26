@@ -467,7 +467,7 @@ fn edit_settings(f: impl FnOnce(&mut Settings)) -> Option<Settings> {
 
 fn settings_failed(e: &std::io::Error) {
     crate::log!("settings not saved: {e}");
-    send(json!({"type": "toast", "text": tr!("store.saveFailed", error = crate::files::error_text(e)), "err": true}));
+    send(json!({"type": "toast", "text": tr!("store.saveFailed", error = crate::store::save_error_text(e)), "err": true}));
     send(json!({"type": "settings", "settings": home(|m| m.settings.clone())}));
 }
 
@@ -645,8 +645,8 @@ thread_local! {
 /// Tell the page an edit wasn't saved, and show it what is saved instead.
 fn save_failed(e: &std::io::Error) {
     crate::log!("not saved: {e}");
-    SAVE_ERROR.with(|s| *s.borrow_mut() = Some(crate::files::error_text(e)));
-    send(json!({"type": "toast", "text": tr!("store.saveFailed", error = crate::files::error_text(e)), "err": true}));
+    SAVE_ERROR.with(|s| *s.borrow_mut() = Some(crate::store::save_error_text(e)));
+    send(json!({"type": "toast", "text": tr!("store.saveFailed", error = crate::store::save_error_text(e)), "err": true}));
     send_hosts();
 }
 
@@ -655,7 +655,7 @@ fn editor_save_failed(v: &Value, error: &std::io::Error) {
         return save_failed(error);
     }
     crate::log!("not saved: {error}");
-    send(json!({"type":"save_failed","request":v["request"],"error":tr!("store.saveFailed", error = crate::files::error_text(error))}));
+    send(json!({"type":"save_failed","request":v["request"],"error":tr!("store.saveFailed", error = crate::store::save_error_text(error))}));
 }
 
 /// Saved passwords changed as part of one edit, so they can be put back when the rest of the
@@ -1103,7 +1103,7 @@ fn on_ipc(v: Value) {
                     let saved = commit(HOSTS, |m| { if let Some(h) = m.hosts.iter_mut().find(|h| h.id == id) { h.files = host.files.clone(); } });
                     if let Err(e) = saved {
                         save_failed(&e);
-                        send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("store.saveFailed", error = crate::files::error_text(&e))}));
+                        send(json!({"type":"files_result","id":id,"window":v["window"],"op":"connect","seq":v["seq"],"ok":false,"error":tr!("store.saveFailed", error = crate::store::save_error_text(&e))}));
                         return;
                     }
                     send_hosts();
@@ -1499,7 +1499,7 @@ fn on_ipc(v: Value) {
             let w = home(|m| m.settings.web.clone());
             apply_web(&w);
             if let Err(e) = reset {
-                send(json!({"type":"toast","text":tr!("store.saveFailed", error = crate::files::error_text(&e)),"err":true}));
+                send(json!({"type":"toast","text":tr!("store.saveFailed", error = crate::store::save_error_text(&e)),"err":true}));
             }
         }
         "scan" => scan(),

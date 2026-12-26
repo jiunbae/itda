@@ -78,6 +78,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("store.controlChar", "로그인 식별자에 제어 문자가 있습니다"),
     ("store.tooLong", "비밀번호가 이 Mac의 보안 저장소 입력 한도를 초과했습니다. 해당 항목을 제외하고 다시 시도하세요"),
     ("store.saveFailed", "변경 사항을 저장하지 못했습니다. {error}"),
+    ("store.folderRefused", "Itda의 설정 폴더({folder})에 쓸 수 없습니다. 폴더나 파일이 잠겨 있거나 다른 프로그램이 쓰고 있는지 확인한 뒤 다시 시도하세요"),
     ("store.keychainSave", "Mac 키체인에 로그인 정보를 저장하지 못했습니다. 로그인 키체인을 잠금 해제한 후 다시 시도하세요"),
     ("store.winSave", "Windows 자격 증명 관리자에 로그인 정보를 저장하지 못했습니다. 비밀번호 공유를 해제하면 프로필만 가져올 수 있습니다"),
     ("update.checkFailed", "업데이트 정보를 가져오지 못했습니다. 인터넷 연결을 확인해 주세요"),
