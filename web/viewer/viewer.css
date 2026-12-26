@@ -74,6 +74,8 @@ svg.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-wid
 .host .meta { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .host .meta b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .host .meta span { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 5px; }
+/* (A flex row clips bare text without an ellipsis: the address is an item of its own.) */
+.host .meta span > i { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .host .meta span svg.ic { width: 13px; height: 13px; color: var(--live); flex: none; }
 .host .meta span.warn { color: var(--danger); font-size: 12.5px; white-space: normal; }
 .host .kind { font-size: 12px; }

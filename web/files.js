@@ -226,12 +226,14 @@
     previewSeq = ++sequence;
     if (hadPreview) send("files_preview_release", {page:pageToken});
   }
+  // In a narrow window the preview covers the list (a Mac gallery keeps its strip beside it).
+  const previewCovers = () => matchMedia("(max-width:600px)").matches && !(MAC && view === "gallery");
   function updatePreview() {
     // The connection dialog has the new host before the panes adopt its folders.
     if (!layer || tabSwitch) return;
     const el = layer.querySelector(".files-preview"), entry = previewTarget();
     const wasHidden = el.hidden, hadFocus = el.contains(document.activeElement);
-    const focusOverlay = () => { if (hadFocus || (wasHidden && !MAC && matchMedia("(max-width:600px)").matches)) el.querySelector('[data-action="close-preview"]')?.focus(); };
+    const focusOverlay = () => { if (hadFocus || (wasHidden && previewCovers())) el.querySelector('[data-action="close-preview"]')?.focus(); };
     const show = previewOn || view === "gallery" || previewModal;
     el.hidden = !show;
     el.classList.toggle("quick-look", previewModal);
@@ -1553,7 +1555,7 @@
     if (action === "new-tab") return newTab();
     if (action === "zoom-fit") { if (zoom === null) zoomBy(1, undefined, undefined, 1); else { zoom = null; applyZoom(); } return; }
     if (action === "preview" || action === "details") { previewOn = !(previewOn && previewKind === action); previewKind = action; previewKey = ""; renderPanes(); return; }
-    if (action === "close-preview") { const restore = layer.querySelector(".files-preview").contains(document.activeElement) || (!MAC && matchMedia("(max-width:600px)").matches); previewOn = false; previewModal = false; if (view === "gallery") view = "list"; previewKey = ""; renderPanes(); if (restore) layer.querySelector(`[data-pane="${active}"] .files-list`)?.focus(); return; }
+    if (action === "close-preview") { const restore = layer.querySelector(".files-preview").contains(document.activeElement) || previewCovers(); previewOn = false; previewModal = false; if (view === "gallery") view = "list"; previewKey = ""; renderPanes(); if (restore) layer.querySelector(`[data-pane="${active}"] .files-list`)?.focus(); return; }
     if (action === "network") return network();
     if (action === "explorer-home") return network("home");
     if (action === "scan") {
@@ -2087,12 +2089,12 @@
       previewModal = false; previewKey = ""; updatePreview();
       if (restore) {
         const pane = layer.querySelector(".files-preview");
-        if (!MAC && matchMedia("(max-width:600px)").matches && !pane.hidden) pane.querySelector('[data-action="close-preview"]')?.focus();
+        if (previewCovers() && !pane.hidden) pane.querySelector('[data-action="close-preview"]')?.focus();
         else layer.querySelector(`[data-pane="${active}"] .files-list`)?.focus();
       }
       return;
     }
-    if (e.key === "Escape" && !e.target.closest("input,textarea") && !MAC && matchMedia("(max-width:600px)").matches && !layer.querySelector(".files-preview").hidden) { e.preventDefault(); act("close-preview"); return; }
+    if (e.key === "Escape" && !e.target.closest("input,textarea") && previewCovers() && !layer.querySelector(".files-preview").hidden) { e.preventDefault(); act("close-preview"); return; }
     const input = e.target.closest("input,textarea");
     if (input) {
       if (!MAC && e.key === "Escape" && input.dataset.path) { e.preventDefault(); layer.querySelector(".files-explorer-address").classList.remove("editing"); const preview = layer.querySelector(".files-preview"); if (matchMedia("(max-width:600px)").matches && !preview.hidden) preview.querySelector('[data-action="close-preview"]')?.focus(); else layer.querySelector(`[data-pane="${active}"] .files-list`)?.focus(); return; }
@@ -2497,7 +2499,8 @@
         return true;
       }
       let side=active,destination=panes[active].path;
-      if(m.position){const target=document.elementFromPoint(...m.position),pane=target?.closest("[data-pane]");if(pane){side=pane.dataset.pane;const item=target.closest("[data-index]"),entry=item?visible(side)[Number(item.dataset.index)]:null;destination=entry?.dir?child(panes[side].path,entry.name):panes[side].path;}}
+      // (The native position is in window points; the page counts in its own, zoomed pixels.)
+      if(m.position){const pageZoom=(S.settings.zoom||100)/100,target=document.elementFromPoint(...m.position.map(v=>v/pageZoom)),pane=target?.closest("[data-pane]");if(pane){side=pane.dataset.pane;const item=target.closest("[data-index]"),entry=item?visible(side)[Number(item.dataset.index)]:null;destination=entry?.dir?child(panes[side].path,entry.name):panes[side].path;}}
       if (m.origin?.drag) {
         const origin = m.origin;
         // Only the native receiver supplies origin, after verifying its live OS token.
@@ -2704,7 +2707,7 @@
     e.preventDefault();e.stopPropagation();act(type);
   },true);
   matchMedia('(max-width:600px)').addEventListener('change', e => {
-    if (e.matches && layer && !MAC && !layer.querySelector('.files-preview').hidden && document.activeElement?.closest('.files-list')) layer.querySelector('[data-action="close-preview"]')?.focus();
+    if (e.matches && layer && previewCovers() && !layer.querySelector('.files-preview').hidden && document.activeElement?.closest('.files-list')) layer.querySelector('[data-action="close-preview"]')?.focus();
     if (!e.matches && layer) {
       layer.classList.remove("locations-open");
       layer.querySelector('[data-action="locations-toggle"]')?.setAttribute("aria-expanded", "false");

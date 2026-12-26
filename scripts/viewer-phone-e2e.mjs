@@ -16,7 +16,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 const st = { authed: false, wrong: 0, edits: [], holdMe: false, held: [], hosts: [
   { id: "mom", label: "엄마의 iMac", host: "mom-imac.local", user: "younghee", own_user: "younghee", os: "mac", kind: "vnc", has_pw: true, account: "" },
   { id: "pc", label: "거실 PC", host: "192.168.0.40", os: "windows", kind: "vnc", has_pw: false, account: "" },
-  { id: "lab", label: "연구실 Mac", host: "lab.local", user: "kim", os: "mac", kind: "vnc", has_pw: true, account: "a1" },
+  { id: "lab", label: "연구실 Mac", host: "third-floor-lab-computer.local", user: "kim", os: "mac", kind: "vnc", has_pw: true, account: "a1" },
 ], accounts: [{ id: "a1", name: "회사 계정", user: "kim", has_pw: true, uses: 2 }] };
 const json = (res, code, body) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
 const body = (req) => new Promise((r) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => r(JSON.parse(b || "{}"))); });
@@ -221,6 +221,12 @@ try {
   assert(!small.length, `list touch targets under 44px: ${JSON.stringify(small)}`);
   const warn = await page.locator(".host[data-id=pc] .warn").evaluate((e) => [e.scrollWidth, e.clientWidth, e.textContent]);
   assert(warn[0] <= warn[1], `password line fits: ${JSON.stringify(warn)}`);
+  // A long address ends in an ellipsis inside its card instead of being cut mid-letter.
+  const address = await page.locator('.host[data-id="lab"] .meta span').first().evaluate((e) => {
+    const own = e.querySelector("i") || e, r = own.getBoundingClientRect(), card = e.closest(".host").getBoundingClientRect(), css = getComputedStyle(own);
+    return { long: own.scrollWidth > own.clientWidth, inside: r.right <= card.right, ellipsis: css.textOverflow === "ellipsis" && !css.display.includes("flex") };
+  });
+  assert(address.long && address.inside && address.ellipsis, `long address on a phone card: ${JSON.stringify(address)}`);
   await shot("03-list");
 
   // The gateway cannot offer trust confirmation on a phone.

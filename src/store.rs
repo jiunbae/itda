@@ -433,7 +433,7 @@ pub struct Settings {
     pub view: String,
     /// Shown the "still running in the tray" notice once.
     pub tray_hint_shown: bool,
-    /// Home window zoom in percent (Ctrl +/-, Ctrl+wheel).
+    /// Home and file window zoom in percent (Ctrl +/-, Ctrl+wheel).
     pub zoom: u16,
     /// The first-run guide was finished or skipped.
     pub onboarded: bool,

@@ -18,8 +18,8 @@ const fail = (m) => errors.push(m);
 
 // Hangul that is data, not interface text. Keep this short: { file, has, why }.
 const ALLOW = [
-  { file: "web/app.js", has: "title = title.replace(/Mac이/g", why: "Korean particles follow the device noun (Korean only)" },
-  { file: "web/app.js", has: "lead = lead.replace(/Mac이/g", why: "Korean particles follow the device noun (Korean only)" },
+  { file: "web/app.js", has: "title = I18N.particles(title.replace(/Mac이/g", why: "Korean particles follow the device noun (Korean only)" },
+  { file: "web/app.js", has: "lead = I18N.particles(lead.replace(/Mac이/g", why: "Korean particles follow the device noun (Korean only)" },
   { file: "src/hp_upgrade.rs", has: "pub const SCREEN_LOCKED: &str =", why: "wire value between Itdas (older versions compare it)" },
   { file: "src/hp_upgrade.rs", has: "pub const OTHER_USER: &str =", why: "wire value between Itdas (older versions compare it)" },
 ];
