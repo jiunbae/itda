@@ -382,7 +382,7 @@ function renderHosts() {
         <button class="open" aria-label="${T('viewer.hosts.open', { name: esc(h.label) })}">
           <div class="th ${esc(osName(h) || '')}">${osMark(h)}${h.thumb ? `<img alt="" src="thumb/${esc(h.id)}.png?v=${esc(String(h.thumb))}">` : ''}</div>
           <div class="meta"><b>${esc(h.label)}</b>
-            <span>${h.ssh ? icon('lock') : ''}${esc(h.this ? T('viewer.hosts.thisPc') : h.user ? `${h.user}@${h.host}` : h.host)}</span>
+            <span>${h.ssh ? icon('lock') : ''}<i>${esc(h.this ? T('viewer.hosts.thisPc') : h.user ? `${h.user}@${h.host}` : h.host)}</i></span>
             ${h.has_pw ? `<span class="kind">${esc(KIND_TEXT(h))}</span>` : `<span class="warn">${T('viewer.hosts.needPw')}</span>`}</div>
         </button>
         ${h.this || S.canEdit === false ? '' : `<button class="more" data-edit="${esc(h.id)}" title="${T('viewer.hosts.edit')}" aria-label="${T('viewer.hosts.editName', { name: esc(h.label) })}">${icon('edit')}</button>`}
