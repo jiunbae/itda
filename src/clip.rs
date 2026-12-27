@@ -71,16 +71,23 @@ pub fn send_local(text: &str) {
     let s = sh();
     let t = text.replace("\r\n", "\n");
     let Some(generation) = s.clipboard.lock().unwrap().offer(t.clone()) else { return };
-    if s.ext_clip.load(Relaxed) {
-        s.send_clipboard(generation, &ext_msg(NOTIFY | TEXT, &[]));
-        return;
+    if let Some(m) = offer_message(t, s.ext_clip.load(Relaxed), crate::rfb::APPLE.load(Relaxed)) {
+        s.send_clipboard(generation, &m);
+    }
+}
+
+/// What tells the server about copied text, if anything can.
+fn offer_message(t: String, extended: bool, apple: bool) -> Option<Vec<u8>> {
+    let _ = apple;
+    if extended {
+        return Some(ext_msg(NOTIFY | TEXT, &[]));
     }
     // Classic CutText is Latin-1; for anything beyond it UTF-8 is the best guess.
     let bytes: Vec<u8> = if t.chars().all(|c| (c as u32) < 0x100) { t.chars().map(|c| c as u8).collect() } else { t.into_bytes() };
     let mut m = vec![6, 0, 0, 0];
     m.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     m.extend_from_slice(&bytes);
-    s.send_clipboard(generation, &m);
+    Some(m)
 }
 
 /// Text copied on the Mac, brought over SSH (see clip_ssh).
@@ -161,7 +168,15 @@ pub fn on_extended(s: &Shared, generation: Option<u64>, p: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::Clipboard;
+    use super::*;
+
+    #[test]
+    fn a_macs_own_clipboard_survives_a_copy_here() {
+        let offer = |extended, apple| offer_message("hi".into(), extended, apple);
+        assert_eq!(offer(false, false).as_deref(), Some(&b"\x06\0\0\0\0\0\0\x02hi"[..]));
+        assert!(offer(true, false).is_some());
+        assert_eq!(offer(false, true), None, "macOS Screen Sharing would empty its clipboard");
+    }
 
     #[test]
     fn clipboard_revocation_clears_both_transfers_and_rejects_old_deliveries() {
