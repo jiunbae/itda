@@ -1,7 +1,7 @@
 // Relative pointer and the "nobody is looking" hint in the web viewer, against the real bundled
 // noVNC and a synthetic RFB server. The server lists nothing new until it announces relative
-// support with Itda's mark; a foreign Pointer Motion Change is ignored; a hidden remote pointer
-// locks on the next click; movement goes as 0xEA deltas with no absolute moves meanwhile; the
+// support with Itda's mark; a foreign Pointer Motion Change is ignored; a remote pointer that
+// stays hidden though the mouse moves (a game, not typing) locks on the next click; movement goes as 0xEA deltas with no absolute moves meanwhile; the
 // click that locked leaves no button held after unlocking; a hidden page asks for 'ITDB'.
 // Pointer lock and page visibility are faked (headless Chromium has neither). No real host.
 import http from 'node:http';
@@ -93,10 +93,31 @@ try{
  // Itda's announcement: the button appears; then the remote pointer hides.
  p.send(motion(false));
  await page.waitForSelector('[data-t="mouse-lock"]');
- p.send(motion(true));
- await page.waitForFunction(()=>[...document.querySelectorAll('.toast,#toast')].some(t=>/마우스를 숨겼습니다/.test(t.textContent)));
+ const hint=()=>page.evaluate(()=>[...document.querySelectorAll('.toast,#toast')].some(t=>/마우스를 숨겼습니다/.test(t.textContent)));
  const box=await page.$eval('#screen canvas',c=>{const r=c.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};});
+ await page.mouse.move(box.x-20,box.y);
+
+ // Typing hides the pointer on Windows until the mouse moves: no game, so no hint, and a click
+ // in place stays an ordinary click.
+ p.send(motion(true));
+ await page.waitForTimeout(1200);
+ assert.equal(await hint(),false,'no hint while the other side only types');
+ const typed=p.pointer.length;
+ await page.mouse.down();await page.mouse.up();
+ await until('an ordinary click while typing',()=>p.pointer.slice(typed).includes(1)&&p.pointer.at(-1)===0);
+ assert.equal(await page.evaluate(()=>window.lockRequests||0),0,'a click while typing does not lock the mouse');
+ // The mouse moves and the pointer is back: still nothing.
+ await page.mouse.move(box.x-10,box.y);
+ await page.waitForTimeout(100);
+ p.send(motion(false));
+ await page.waitForTimeout(1200);
+ assert.equal(await hint(),false,'no hint after the pointer came back');
+
+ // A game keeps it hidden though the mouse moves.
+ p.send(motion(true));
+ await page.waitForTimeout(100);
  await page.mouse.move(box.x,box.y);
+ await page.waitForFunction(()=>[...document.querySelectorAll('.toast,#toast')].some(t=>/마우스를 숨겼습니다/.test(t.textContent)),null,{timeout:3000});
  const absBefore=p.pointer.length;
  await page.mouse.down();
  await page.waitForFunction(()=>window.lockRequests===1&&document.pointerLockElement);
