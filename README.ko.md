@@ -14,7 +14,7 @@
 
 <img src="docs/img/live-ko.png" width="860" alt="Mac에 열린 여행 준비 문서와, 같은 문서를 휴대폰 브라우저에서 연 Itda 화면">
 
-<sub>Mac에 열어 둔 문서를 휴대폰 브라우저에서 연 실제 화면입니다. 문서는 시험용입니다.</sub>
+<sub>Mac에 열어 둔 문서를 휴대폰 크기 브라우저에서 연 실제 화면입니다. 문서는 시험용입니다.</sub>
 
 <a href="https://jiun.dev/itda/#film"><img src="docs/media/itda-film-poster.jpg" width="960" alt="Itda 소개 영상 포스터: 기기 카드에서 연 원격 Mac 화면"></a>
 
