@@ -66,7 +66,7 @@ let shuttingDown = false;
 const OPEN = new URLSearchParams(location.search).get('open');
 const MIRROR = new URLSearchParams(location.search).get('mirror');
 // Relative pointer state (see mouseLock below).
-const rel = { dx: 0, dy: 0, mask: 0, raf: 0, hidden: false, auto: false, toasted: false };
+const rel = { dx: 0, dy: 0, mask: 0, raf: 0, hidden: false, game: false, timer: 0, auto: false, toasted: false };
 const relAvailable = () => !!S.rfb?.itdaRelativeOk && !S.viewOnly && MIRROR === null && matchMedia('(pointer: fine)').matches;
 const relLocked = () => !!S.rfb?._canvas && document.pointerLockElement === S.rfb._canvas;
 // ITDA_HP_TRACE (the app adds trace=1): time this viewer's part of each H.264 frame.
@@ -877,7 +877,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
   rfb.addEventListener('pointermotion', (e) => {
     if (S.rfb !== rfb) return;
     rel.hidden = e.detail.hidden;
-    if (rel.hidden && !rel.toasted && !relLocked() && !S.viewOnly && relAvailable()) { rel.toasted = true; toast(T('viewer.toast.pointerHidden')); }
+    if (!rel.hidden) notGame();
     if (!rel.hidden && rel.auto && relLocked()) mouseLock(false);
     renderTools();
   });
@@ -1918,7 +1918,7 @@ window.addEventListener('resize', syncViewScale);
 // Relative pointer (Itda's own servers, which announce it): a game on the other side hides the
 // pointer and reads only how far the mouse moves, pulling it back to the middle, so absolute
 // positions fight it. With the pointer locked here, movement goes as deltas (novnc-src/itda.js).
-// Locks by itself on a click while the remote pointer is hidden; the toolbar or Ctrl+Alt+Shift+M
+// Locks by itself on a click while a game hides the remote pointer; the toolbar or Ctrl+Alt+Shift+M
 // lock it by hand; Esc releases it.
 function mouseLock(on) {
   const c = S.rfb?._canvas;
@@ -1927,6 +1927,23 @@ function mouseLock(on) {
   // Raw movement where the browser offers it (no pointer acceleration applied twice).
   try { const p = c.requestPointerLock({ unadjustedMovement: true }); p?.catch?.(() => c.requestPointerLock()); } catch { c.requestPointerLock(); }
 }
+// Typing hides the pointer on Windows too, until the mouse moves. So only a pointer that is still
+// hidden this long after a move here is a game's.
+const GAME_AFTER_MOVE = 700;
+function notGame() {
+  clearTimeout(rel.timer);
+  rel.timer = 0;
+  rel.game = false;
+}
+document.addEventListener('mousemove', (e) => {
+  if (!rel.hidden || rel.game || rel.timer || relLocked() || e.target !== S.rfb?._canvas || !relAvailable()) return;
+  rel.timer = setTimeout(() => {
+    rel.timer = 0;
+    if (!rel.hidden || !relAvailable()) return;
+    rel.game = true;
+    if (!rel.toasted && !relLocked()) { rel.toasted = true; toast(T('viewer.toast.pointerHidden')); }
+  }, GAME_AFTER_MOVE);
+}, true);
 function releaseRelativePointer() {
   const locked = relLocked();
   // Release held buttons while the connection can still send input.
@@ -1937,6 +1954,7 @@ function releaseRelativePointer() {
 }
 function resetRelativePointer() {
   releaseRelativePointer();
+  notGame();
   rel.hidden = rel.toasted = rel.auto = false;
 }
 function relSend() {
@@ -1970,8 +1988,8 @@ document.addEventListener('mousemove', (e) => {
 });
 for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, (e) => {
   if (!relLocked()) {
-    // A click while the remote pointer is hidden locks it (a user gesture, as browsers require).
-    if (type === 'mousedown' && rel.hidden && e.target === S.rfb?._canvas && relAvailable()) { rel.auto = true; mouseLock(true); }
+    // A click while a game hides the remote pointer locks it (a user gesture, as browsers require).
+    if (type === 'mousedown' && rel.game && e.target === S.rfb?._canvas && relAvailable()) { rel.auto = true; mouseLock(true); }
     return;
   }
   e.preventDefault();
