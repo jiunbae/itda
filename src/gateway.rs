@@ -1156,7 +1156,7 @@ fn edit(c: &mut TcpStream, req: &Req) -> io::Result<()> {
         }
         Err(e) => {
             crate::log!("web address book: {e}");
-            json_resp(c, "500 Internal Server Error", api_error("srv.saveFailed", &tr!("store.saveFailed", error = crate::files::error_text(&e))))
+            json_resp(c, "500 Internal Server Error", api_error("srv.saveFailed", &tr!("store.saveFailed", error = crate::store::save_error_text(&e))))
         }
     }
 }

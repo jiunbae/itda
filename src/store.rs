@@ -558,6 +558,21 @@ fn write_atomic_in(d: &std::path::Path, name: &str, data: &[u8]) -> std::io::Res
     result
 }
 
+/// Why the settings or the address book weren't saved, as shown on screen. The file window's
+/// words speak of "this folder or file" and of refreshing the list; here the person chose no
+/// folder, so a write the system refused names Itda's own.
+pub fn save_error_text(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    const FOLDER: &str = if cfg!(windows) { r"%APPDATA%\Itda" } else { "~/Library/Application Support/Itda" };
+    let refused = match e.raw_os_error() {
+        Some(1) if cfg!(target_os = "macos") => true, // EPERM: a locked file or folder
+        Some(32 | 33) if cfg!(windows) => true,       // sharing and lock violations
+        Some(_) => matches!(e.kind(), K::PermissionDenied | K::NotFound | K::AlreadyExists | K::NotADirectory | K::IsADirectory),
+        None => false, // written for the screen already
+    };
+    if refused { tr!("store.folderRefused", folder = FOLDER) } else { crate::files::error_text(e) }
+}
+
 /// Serialize then write atomically; a value that can't be serialized never empties the file.
 fn write_json<T: Serialize + ?Sized>(name: &str, value: &T) -> std::io::Result<()> {
     let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
@@ -1034,6 +1049,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_refused_save_names_itdas_own_folder() {
+        #[cfg(windows)]
+        let refused = [2, 3, 5, 32, 33];
+        #[cfg(not(windows))]
+        let refused = [1, 2, 13, 20];
+        for code in refused {
+            let text = save_error_text(&std::io::Error::from_raw_os_error(code));
+            assert!(text.contains("Itda") && text.contains(if cfg!(windows) { "%APPDATA%" } else { "Application Support" }), "{code}: {text}");
+        }
+        // A full disk, and what was written for the screen, read the same everywhere.
+        let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        assert_eq!(save_error_text(&full), tr!("fx.local.full").to_string());
+        assert_eq!(save_error_text(&std::io::Error::other("said already")), "said already");
+    }
+
+    /// The real thing: a file sits where the folder should be.
+    #[test]
+    fn a_save_that_really_fails_is_explained() {
+        let base = std::env::temp_dir().join(format!("itda-save-refused-{}", new_id()));
+        std::fs::write(&base, b"x").unwrap();
+        let e = write_atomic_in(&base.join("Itda"), "settings.json", b"{}").unwrap_err();
+        std::fs::remove_file(&base).unwrap();
+        let text = save_error_text(&e);
+        assert!(!text.contains("os error") && text.contains("Itda"), "{e:?}: {text}");
+    }
+
 
     #[test]
     fn a_mac_saved_twice_uses_the_high_performance_one() {
