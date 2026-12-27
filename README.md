@@ -6,7 +6,7 @@
 
 **Your devices, within reach.** · 내 기기를 잇다.
 
-Connect to your devices’ **screens and files** from **Windows and Mac**. Browse remote files in a separate window, or open saved devices from a browser on your phone or tablet.
+For anyone with more than one computer: open the other one’s **screen and files** right where you are, instead of walking back for one file or one click. Runs on **Windows and Mac**; phones and tablets only need a browser.
 
 [![Release](https://img.shields.io/github/v/release/jiunbae/itda?style=flat-square&color=4744b0)](https://github.com/jiunbae/itda/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/jiunbae/itda/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jiunbae/itda/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-33d1c2?style=flat-square)](LICENSE) ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows) ![macOS 12.3+](https://img.shields.io/badge/macOS-12.3%2B-555?style=flat-square&logo=apple) ![Rust](https://img.shields.io/badge/Built_with-Rust-ff6a43?style=flat-square&logo=rust)
 

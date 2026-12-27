@@ -6,7 +6,7 @@
 
 **내 기기를 잇다.** · Your devices, within reach.
 
-**Windows와 Mac에서 다른 기기의 화면과 파일에 연결하세요.** 파일은 별도 창에서 탐색하고, 휴대폰과 태블릿에서는 브라우저로 저장한 기기를 열 수 있습니다.
+컴퓨터를 두 대 이상 쓰는 분이 파일 하나, 클릭 한 번 때문에 다른 방이나 집까지 다시 가지 않도록, 그 컴퓨터의 **화면과 파일**을 지금 있는 자리에서 엽니다. **Windows와 Mac**에서 실행하고, 휴대폰과 태블릿은 브라우저만 있으면 됩니다.
 
 [![Release](https://img.shields.io/github/v/release/jiunbae/itda?style=flat-square&color=4744b0)](https://github.com/jiunbae/itda/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/jiunbae/itda/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jiunbae/itda/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-33d1c2?style=flat-square)](LICENSE) ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows) ![macOS 12.3+](https://img.shields.io/badge/macOS-12.3%2B-555?style=flat-square&logo=apple) ![Rust](https://img.shields.io/badge/Built_with-Rust-ff6a43?style=flat-square&logo=rust)
 
