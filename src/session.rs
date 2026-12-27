@@ -87,7 +87,13 @@ pub fn run_managed() {
 
 /// The connection the app's main process asks this one to open.
 fn launched(line: &str) -> Option<Launch> {
-    serde_json::from_str(line).ok()
+    let l: Launch = serde_json::from_str(line).ok()?;
+    // The clipboard with a Mac signs in over SSH by itself and looks for a password that was
+    // typed, not saved, there (in memory only).
+    if !l.pass.is_empty() {
+        crate::gateway::set_typed(&l.id, Some(l.pass.clone()));
+    }
+    Some(l)
 }
 
 fn progress(stage: &str) {
