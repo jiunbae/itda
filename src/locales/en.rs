@@ -89,6 +89,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("update.installing", "Installing…"),
     ("update.noChecksum", "Couldn’t find the update’s checksum"),
     ("update.checksumMismatch", "The downloaded file doesn’t match the release. Please try again"),
+    ("update.moveFirst", "In Finder, move Itda to the Applications folder, open it again, then update. If it’s already there, move it out and back in"),
     ("update.notInApplications", "Update from the Itda app in the Applications folder"),
     ("update.noAppPath", "Couldn’t find where the app is"),
     ("update.notWritableAdmin", "Can’t write to {path}. Update from an administrator account"),
