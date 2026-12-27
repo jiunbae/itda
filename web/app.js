@@ -114,6 +114,17 @@ function inBook(f) {
     && [f.host, f.ip, f.hostname].filter(Boolean).some((a) => h.host.toLowerCase() === a.toLowerCase()));
 }
 
+// Whether this Mac itself is in the address book, under any address it answers to. The web
+// viewer lists saved devices only, so a phone can't open this Mac until it is.
+function thisMacSaved() {
+  const info = S.share || {};
+  const own = ['127.0.0.1', 'localhost', info.local_name, info.tailscale];
+  for (const u of S.web?.urls || []) { try { own.push(new URL(u.url).hostname); } catch { /* not a URL */ } }
+  const bare = (a) => String(a || '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+  const mine = new Set(own.map(bare).filter(Boolean));
+  return S.hosts.some((h) => h.kind !== 'files' && mine.has(bare(h.host)));
+}
+
 function looksLikeAddress(q) {
   return /^[\w.\-\[\]:]+$/.test(q) && (/[.:]/.test(q) || /^[a-z0-9-]+$/i.test(q));
 }
@@ -958,7 +969,12 @@ function renderShareMac() {
     ? `<div class="share-hero">${I('E8EA')}<div class="txt"><b>${T('share.hero.mac.title')}</b>
         <span>${T('share.hero.mac.text')}</span></div>
         <button class="btn primary" data-act="web-on">${I('E768')}${T('share.web.turnOn')}</button></div>`
-    : '';
+    : S.web?.running && !thisMacSaved()
+      ? `<div class="share-hero" id="add-this-mac">${I('E7F4')}<div class="txt"><b>${T('share.thisMac.title')}</b>
+        <span>${T('share.thisMac.text')}</span></div>
+        <button class="btn" data-act="sys-sharing">${I('E8A7')}${T('share.mac.ss.open')}</button>
+        <button class="btn primary" data-act="add-this-mac">${I('E710')}${T('share.thisMac.add')}</button></div>`
+      : '';
   const lan = info.local_name
     ? `<div class="url-row"><code class="url">${esc(info.local_name)}</code><span class="pill mute">${T('common.sameWifi')}</span></div>`
     : `<span>${T('share.mac.howto.localHostname')}</span>`;
@@ -1558,7 +1574,7 @@ function openEdit(init = {}, mode = {}) {
           ${Object.entries(KINDS).map(([k, d]) => `<button type="button" role="radio" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${d.label}</button>`).join('')}</div>
         <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
       ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
-      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
+      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing || mode.self ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
       ${groupField}
       <div class="field"><label>${T('editor.login')}</label>
         <select class="input" id="f-account">
@@ -1570,7 +1586,7 @@ function openEdit(init = {}, mode = {}) {
       <div id="own-creds" ${h.account ? 'hidden' : ''}>
         <div class="row">
           <div class="field" id="user-field" ${KD.user ? '' : 'hidden'}><label id="user-label" for="f-user">${KD.user || ''}</label><input class="input" id="f-user" value="${esc(h.user)}" placeholder="${KD.userPh || ''}" ${quick || existing ? 'autofocus' : ''}><span class="hint" id="user-hint">${KD.userHint || ''}</span><button type="button" class="btn sm subtle" id="account-name-help" data-act="account-name-help" ${K0 === 'mac' ? '' : 'hidden'}>${T('common.findAccountName')}</button></div>
-          <div class="field"><label id="pass-label" for="f-pass">${KD.pass}</label><div class="input-wrap"><input class="input" id="f-pass" type="password" placeholder="${hasPw && !h.account ? T('common.pwSavedPh') : KD.pass}"><button class="reveal i" tabindex="-1" title="${T('common.showPassword')}">&#xE7B3;</button></div></div>
+          <div class="field"><label id="pass-label" for="f-pass">${KD.pass}</label><div class="input-wrap"><input class="input" id="f-pass" type="password" placeholder="${hasPw && !h.account ? T('common.pwSavedPh') : KD.pass}" ${mode.self ? 'autofocus' : ''}><button class="reveal i" tabindex="-1" title="${T('common.showPassword')}">&#xE7B3;</button></div></div>
         </div>
         <label class="check"><input type="checkbox" id="f-save" ${hasPw || !existing ? 'checked' : ''}>${T('common.savePassword')} <span style="color:var(--text-3);font-size:12px">${MAC ? T('editor.savePw.where.mac') : T('editor.savePw.where.pc')}</span></label>
       </div>
@@ -1605,9 +1621,12 @@ ${quick ? sshBox : ''}
   const foot = quick
     ? `<button class="btn" data-x="cancel">${T('common.cancel')}</button><button class="btn primary" data-x="connect">${I('E768')}${T('common.connect')}</button>`
     : `${existing ? `<button class="btn subtle left" data-x="delete" style="color:var(--danger)">${I('E74D')}${T('common.delete')}</button>` : ''}
-       <button class="btn" data-x="cancel">${T('common.cancel')}</button><button class="btn" data-x="save">${T('common.save')}</button><button class="btn primary" data-x="connect">${I('E768')}${T('editor.saveConnect')}</button>`;
+       <button class="btn" data-x="cancel">${T('common.cancel')}</button>${mode.self
+    // (Opening this Mac on itself would only show its screen inside its screen.)
+    ? `<button class="btn primary" data-x="save">${T('common.save')}</button>`
+    : `<button class="btn" data-x="save">${T('common.save')}</button><button class="btn primary" data-x="connect">${I('E768')}${T('editor.saveConnect')}</button>`}`;
   const m = openModal('edit', `<div class="dialog wide"><div class="body"><h2>${title}</h2>
-      <p class="lead">${quick ? T('editor.lead.quick') : T('editor.lead')}</p>
+      <p class="lead">${quick ? T('editor.lead.quick') : mode.self ? T('share.thisMac.lead') : T('editor.lead')}</p>
       ${tabs}${general}${quick ? '' : display + input + conn}
       <div role="alert" data-save-error></div></div>
     <div class="foot">${foot}</div></div>`);
@@ -1862,12 +1881,13 @@ ${quick ? sshBox : ''}
   m.querySelector('[data-x="cancel"]').onclick = () => closeModal('edit');
   const saveBtn = m.querySelector('[data-x="save"]');
   if (saveBtn) saveBtn.onclick = () => submit(null);
-  m.querySelector('[data-x="connect"]').onclick = () => submit('connect');
+  const connectBtn = m.querySelector('[data-x="connect"]');
+  if (connectBtn) connectBtn.onclick = () => submit('connect');
   const del = m.querySelector('[data-x="delete"]');
   if (del) del.onclick = () => { closeModal('edit'); askDelete(h.id); };
   m.addEventListener('keydown', (e) => {
     // (Enter that finishes Korean/Japanese composition only commits the text.)
-    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); submit('connect'); }
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); submit(mode.self ? null : 'connect'); }
   });
 }
 
@@ -2323,6 +2343,10 @@ function act(a, el) {
       if (MAC) send('url', { url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork' });
       return;
     case 'sys-sharing': return send('url', { url: 'x-apple.systempreferences:com.apple.Sharing-Settings.extension' });
+    case 'add-this-mac': {
+      const { name, local_name, user } = S.share || {};
+      return openEdit({ name: name || (local_name || '').replace(/\.local\.?$/, ''), host: '127.0.0.1', user, os: 'mac' }, { self: true });
+    }
     case 'share-all-on':
       if (MAC) return act('web-on', el);
       S.settings.share = { port: 5900, ask: true, trust_near: false, cmd_as_ctrl: true, ...S.settings.share, on: true };
