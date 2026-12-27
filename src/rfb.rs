@@ -363,7 +363,7 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     server_init.extend_from_slice(&pf);
     server_init.extend_from_slice(&(n as u32).to_be_bytes());
     server_init.extend_from_slice(&name_bytes);
-    Ok(Raw { reader: r, writer: w, width, height, name, server_init, ended: None })
+    Ok(Raw { reader: r, writer: w, width, height, name, server_init, ended: None, apple })
 }
 
 /// The most a server's desktop name may take (it declares up to 4 GB, allocated before reading).
@@ -392,6 +392,8 @@ pub struct Raw {
     pub server_init: Vec<u8>,
     /// Why the device ended the session, if it says (RDP).
     pub ended: Option<Arc<OnceLock<crate::rdp::Ended>>>,
+    /// A Mac's own Screen Sharing.
+    pub apple: bool,
 }
 
 /// Authenticate and stop after ServerInit (the web gateway relays from there).

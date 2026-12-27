@@ -123,6 +123,14 @@ RFB.prototype._disconnect=function(){
     return disconnect.call(this);
 };
 
+// A Mac's own Screen Sharing says RFB 003.889 (noVNC takes it as 3.8). Classic CutText empties its
+// clipboard, so the viewer asks this before sending copied text.
+const negotiateVersion=RFB.prototype._negotiateProtocolVersion;
+RFB.prototype._negotiateProtocolVersion=function(){
+    if(!this._sock.rQwait('version',12))this.itdaApple=String.fromCharCode(...this._sock.rQpeekBytes(12)).startsWith('RFB 003.889');
+    return negotiateVersion.call(this);
+};
+
 // The remote machine's sound: QEMU Audio (pseudo-encoding -259). Listed only while the viewer
 // wants sound, so other servers see the same encodings as before; the server confirms with an
 // empty -259 rectangle, then gets the format (S16, stereo, 48 kHz) and enable / disable.

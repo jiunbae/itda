@@ -34,7 +34,7 @@ For anyone with more than one computer: open the other one’s **screen and file
 |  |  |
 |---|---|
 | ⚡ **Native and fast** | A Windows executable and a universal Mac app for Apple silicon and Intel. Local cursors and changed-region updates reduce screen traffic; each remote screen opens in its own window. |
-| 🍎 **Made for macOS Screen Sharing** | Apple ARD sign-in (DH + AES), Mac shortcuts (⌘Space, ⌘Tab, Mission Control…), Korean/English key, multi-display, and the clipboard in both directions. |
+| 🍎 **Made for macOS Screen Sharing** | Apple ARD sign-in (DH + AES), Mac shortcuts (⌘Space, ⌘Tab, Mission Control…), Korean/English key, multi-display, and the clipboard in both directions (with SSH or high-performance mode on; Screen Sharing alone can't). |
 | 🪟 **Windows PCs too** | **Share this PC** turns any Windows into a VNC server with an "allow?" prompt. **Remote Desktop** opens in `mstsc` here, and in the browser and the Mac app through the built-in RDP bridge, whose resolution follows your window. |
 | 🌐 **Any browser is a client** | Turn on the web viewer and scan a QR code. iPhone, Android, Mac and Linux open your devices *and this PC*, with no app to install. You can also install it as an app (PWA). |
 | 🔒 **Private by design** | Passwords stay in Windows Credential Manager or the macOS Keychain and never reach the browser. Optional **SSH tunnel** encryption, PIN sign-in with lockout, and same-origin checks. |
@@ -52,7 +52,7 @@ Download `Itda-macos-universal.zip` from [Releases](https://github.com/jiunbae/i
 3. **Add a device:** pick one from **Nearby** (Bonjour and Tailscale), or choose **Enter an address** at the top of that page.
 
 It is the same home as on Windows: address book with live previews, nearby devices, accounts, the web viewer for your phone (QR + PIN), the help center and settings, worded for the Mac.
-- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing. Remote Desktop sessions through Itda’s RDP bridge resize with the window, share clipboard text, and play the PC’s sound when the viewer’s sound is on (a connection opened with it off gets none from the PC; turning it on reconnects). From Itda on a Mac, a Remote Desktop can also get that Mac’s `~/Itda` folder as a drive named Itda (opt-in per connection, under Connection), for moving files either way.
+- **Devices you can open:** other Macs (Screen Sharing, with the optional SSH tunnel), Windows PCs through **Itda sharing** or **Remote Desktop** (Itda speaks RDP itself), and Linux/VNC servers. Each opens in its own window that sizes itself to the remote screen, reconnects on its own. VNC sessions support clipboard sharing (a Mac's own Screen Sharing needs the SSH tunnel or high-performance mode for it). Remote Desktop sessions through Itda’s RDP bridge resize with the window, share clipboard text, and play the PC’s sound when the viewer’s sound is on (a connection opened with it off gets none from the PC; turning it on reconnects). From Itda on a Mac, a Remote Desktop can also get that Mac’s `~/Itda` folder as a drive named Itda (opt-in per connection, under Connection), for moving files either way.
 - **Your devices and accounts:** passwords stay in your login **Keychain**, and your data is in `~/Library/Application Support/Itda`.
 - **Sharing this Mac:** macOS has Screen Sharing built in; the **Share** page opens its settings and shows what other devices should type.
 
@@ -311,7 +311,7 @@ Enable **Web viewer** from **Share** in the desktop app. Open the address or sca
 **How Share this PC works:**
 - Desktop Duplication capture with GDI fallback, 64×64 tile diff, ZRLE
 - SendInput for the mouse and keyboard; a Mac's ⌘ acts as Ctrl
-- clipboard in both directions
+- clipboard in both directions (Macs: with SSH or high-performance mode on)
 - a random VNC password plus optional approval (enabled by default). Nearby trust (**Share → Don’t ask for my devices**) is off by default for new installs; when turned on, private/link-local/ULA and `100.64.0.0/10` addresses skip approval after the password succeeds. These ranges do not establish device ownership, so keep it off on shared networks
 - notifications and a tray badge while someone is watching, and a button that disconnects everyone
 - view-only mode and Bonjour registration

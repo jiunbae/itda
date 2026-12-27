@@ -1650,15 +1650,16 @@ fn rdp_ended(why: crate::rdp::Ended) -> (u16, &'static str) {
 
 #[allow(clippy::too_many_arguments)]
 fn relay(c: TcpStream, raw: rfb::Raw, tx: ws::Sender, id: &str, tunnel: Option<Arc<Tunnel>>, local: bool, probe: Option<Probe>, began: u64) -> io::Result<()> {
-    let rfb::Raw { reader, mut writer, server_init, ended, .. } = raw;
+    let rfb::Raw { reader, mut writer, server_init, ended, apple, .. } = raw;
     let _local_relay=if local {Some(LocalRelay::track(id,&c,&writer)?)} else {None};
     // The handshake timeout must not cut a quiet (unchanging) screen. (Lifted on the socket that
     // reads: on Windows a clone has a timeout of its own.)
     reader.get_ref().0.set_read_timeout(None)?;
 
-    // Our side of the handshake towards the browser: RFB 3.8, security None.
+    // Our side of the handshake towards the browser: RFB 3.8, security None. A Mac's Screen
+    // Sharing keeps its own version (noVNC takes it as 3.8): the viewer treats its clipboard apart.
     let mut rx = ws::Receiver::new(c.try_clone()?, tx.clone());
-    tx.binary(b"RFB 003.008\n")?;
+    tx.binary(if apple { b"RFB 003.889\n" } else { b"RFB 003.008\n" })?;
     let mut v = [0u8; 12];
     rx.read_exact(&mut v)?;
     tx.binary(&[1, 1])?;
@@ -2034,7 +2035,7 @@ mod tests {
         browser.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         ours.set_read_timeout(Some(Duration::from_millis(300))).unwrap(); // (as rfb::open leaves it, but shorter)
         let writer = ours.try_clone().unwrap();
-        let raw = rfb::Raw { reader: BufReader::new(rfb::Rx(ours)), writer, width: 1, height: 1, name: String::new(), server_init: vec![7; 24], ended: None };
+        let raw = rfb::Raw { reader: BufReader::new(rfb::Rx(ours)), writer, width: 1, height: 1, name: String::new(), server_init: vec![7; 24], ended: None, apple: true };
         let tx = ws::Sender::new(served.try_clone().unwrap());
         let relaying = std::thread::spawn(move || relay(served, raw, tx, "quiet-screen-test", None, false, None, 0));
         // The browser's side: a whole message each way (unmasked by a zero mask).
@@ -2051,7 +2052,7 @@ mod tests {
             }
             b
         };
-        read(12);
+        assert_eq!(read(12), b"RFB 003.889\n", "the viewer can tell a Mac's Screen Sharing");
         read(2);
         read(4);
         assert_eq!(read(24), [7; 24]);

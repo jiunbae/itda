@@ -78,9 +78,13 @@ pub fn send_local(text: &str) {
 
 /// What tells the server about copied text, if anything can.
 fn offer_message(t: String, extended: bool, apple: bool) -> Option<Vec<u8>> {
-    let _ = apple;
     if extended {
         return Some(ext_msg(NOTIFY | TEXT, &[]));
+    }
+    // macOS Screen Sharing keeps CutText in a form nothing pastes, in place of what was copied
+    // there. Its clipboard goes over SSH (see clip_ssh) or not at all.
+    if apple {
+        return None;
     }
     // Classic CutText is Latin-1; for anything beyond it UTF-8 is the best guess.
     let bytes: Vec<u8> = if t.chars().all(|c| (c as u32) < 0x100) { t.chars().map(|c| c as u8).collect() } else { t.into_bytes() };

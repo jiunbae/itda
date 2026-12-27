@@ -270,6 +270,7 @@ fn connect(
         name: title,
         server_init,
         ended: Some(ended),
+        apple: false,
     })
 }
 

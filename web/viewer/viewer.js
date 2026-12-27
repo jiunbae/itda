@@ -1119,6 +1119,9 @@ function clearPendingPaste() {
   clearTimeout(S.pasteTimer);
   S.paste = null;
 }
+// macOS Screen Sharing keeps copied text in a form nothing pastes, in place of what was on the
+// Mac's clipboard: it is never sent there. (Itda's high-performance sharing takes it.)
+const clipNeedsSsh = (r) => !!r.itdaApple && !r._clipboardServerCapabilitiesFormats?.[1];
 function flushPaste(waited = 0) {
   if (!canShareClipboard()) {
     clearPendingPaste();
@@ -1133,6 +1136,14 @@ function flushPaste(waited = 0) {
   }
   const text = S.paste;
   clearPendingPaste();
+  if (clipNeedsSsh(r)) {
+    // (over SSH the app carries the text itself, see clip_ssh.rs)
+    if (!S.host?.ssh && !S.host?.hp?.on && !r.itdaClipHinted) {
+      r.itdaClipHinted = true;
+      toast(T('viewer.toast.clipNeedsSsh'), 6000);
+    }
+    return;
+  }
   r.clipboardPasteFrom(text);
 }
 
@@ -1829,7 +1840,8 @@ $('#sheet').addEventListener('click', async (e) => {
   }
   if (a.dataset.a === 'send') {
     const t = $('#clipOut').value;
-    if (S.rfb && t && !S.viewOnly && opt('clipboard', true)) { S.rfb.clipboardPasteFrom(t); toast(byDev('viewer.toast.clipSent.mac', 'viewer.toast.clipSent.pc', 'viewer.toast.clipSent.device')); }
+    if (S.rfb && t && clipNeedsSsh(S.rfb)) toast(T('viewer.toast.clipNeedsHp'), 6000);
+    else if (S.rfb && t && !S.viewOnly && opt('clipboard', true)) { S.rfb.clipboardPasteFrom(t); toast(byDev('viewer.toast.clipSent.mac', 'viewer.toast.clipSent.pc', 'viewer.toast.clipSent.device')); }
   } else if (a.dataset.a === 'copy' && !S.viewOnly && opt('clipboard', true)) {
     const box = $('#clipIn');
     try { await navigator.clipboard.writeText(box.value); toast(T('viewer.toast.copied')); }
