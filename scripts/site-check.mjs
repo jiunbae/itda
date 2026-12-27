@@ -44,8 +44,8 @@ async function checkLanguageRouting(){
       return new URL(img.currentSrc).pathname.split('/').pop();
     });
     await page.goto(base+'?lang=en');
-    assert(await imageFile('.device-scene .device-laptop img')==='home-light-720.webp','Mobile landing used the wrong address-book image');
-    assert(await imageFile('.device-scene .device-phone img')==='phone-list-260.webp','Mobile landing used the wrong phone image');
+    assert(await imageFile('.device-scene .device-laptop [lang="en"] img')==='live-mac-en-720.webp','Mobile landing used the wrong Mac image');
+    assert(await imageFile('.device-scene .device-phone [lang="en"] img')==='live-phone-en-260.webp','Mobile landing used the wrong phone image');
     assert(await page.evaluate(()=>navigator.language==='ko-KR'&&localStorage.getItem('itda.lang')===null),'Language routing must start with a fresh Korean-locale context');
     assert(await language()==='en'&&await download.and(page.getByRole('link',{name:'Download',exact:true})).isVisible(),'Explicit English landing page should have a named Download link');
     assert(await download.getAttribute('href')==='#download','Header download should lead to the per-OS buttons, not to the release notes');
@@ -175,7 +175,7 @@ try{
       }
       const wrongPreview=await page.evaluate(()=>[...document.querySelectorAll("[data-preview]")].filter(a=>{const img=a.querySelector("img");if(!img)return false;const family=s=>new URL(s,location.href).pathname.split("/").pop().split(/[.-]/)[0];const target=a.dataset.full||a.dataset.fullLight||a.href;return family(img.currentSrc)!==family(target);}).map(a=>a.href));
       assert(!wrongPreview.length,`Screenshot opens unrelated image: ${wrongPreview}`);
-      const preview=page.locator('[data-preview]').first();
+      const preview=page.locator('[data-preview]:visible').first();
       if(await preview.count()){
         await preview.click();
         const dialog=page.locator('.image-dialog');
@@ -189,8 +189,8 @@ try{
       }
       const dead=await page.evaluate(()=>[...document.querySelectorAll('a[href^="#"]')].filter(a=>a.hash.length>1&&!document.getElementById(decodeURIComponent(a.hash.slice(1)))).map(a=>a.hash));
       assert(!dead.length,`Broken anchors: ${dead}`);
-      const ratios=await page.evaluate(()=>[...document.querySelectorAll('.device-laptop img,.device-tablet img,.device-phone img')].map(i=>{const r=i.getBoundingClientRect();return Math.abs(r.width/r.height-i.naturalWidth/i.naturalHeight);}));
-      assert(ratios.every(d=>d<.01),`Device image distortion at${width}/${name}`);
+      const ratios=await page.evaluate(()=>[...document.querySelectorAll('.device-laptop img,.device-tablet img,.device-phone img')].filter(i=>i.getBoundingClientRect().width).map(i=>{const r=i.getBoundingClientRect();return Math.abs(r.width/r.height-i.naturalWidth/i.naturalHeight);}));
+      assert(ratios.length&&ratios.every(d=>d<.01),`Device image distortion at${width}/${name}`);
       if(width===390||width===1440){
         await page.screenshot({path:path.join(out,`${name?'guide':'landing'}-${width}-${colorScheme}-${lang}.png`)});
         if(!name&&lang==='ko'&&colorScheme==='light'){

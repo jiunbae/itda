@@ -207,6 +207,7 @@ h1.title {
 .browser-address { flex:1; border-radius:10px; background:#e5e5eb; color:#3b3c43; font-size:12px; text-align:center; line-height:32px; }
 .home-indicator { height:24px; position:relative; background:#f4f4f6; }
 .home-indicator:after { content:""; position:absolute; bottom:7px; left:34%; width:32%; height:4px; background:#131417; border-radius:3px; }
+.device-scene .phone-screen img { aspect-ratio:195/332; }
 .device-scene .mobile-status { height:30px; padding:0 17px; font-size:8px; }
 .device-scene .camera-island { top:6px; height:18px; }
 .device-scene .status-icons { width:24px; }

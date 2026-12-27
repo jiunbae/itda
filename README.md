@@ -12,6 +12,10 @@ For anyone with more than one computer: open the other one’s **screen and file
 
 [**Download**](https://github.com/jiunbae/itda/releases/latest) · [Website](https://jiun.dev/itda/) · [Getting started](https://jiun.dev/itda/start.html?lang=en) · [Security](SECURITY.md) · [한국어](README.ko.md)
 
+<img src="docs/img/live-en.png" width="860" alt="A trip plan open on a Mac, and the same document opened in a phone browser with Itda">
+
+<sub>A document on a Mac, opened in a phone-size browser. Real screens, made-up document.</sub>
+
 <a href="https://jiun.dev/itda/#film"><img src="docs/media/itda-film-poster.jpg" width="960" alt="Itda film poster: a remote Mac opened from a device card"></a>
 
 ▶ <a href="https://jiun.dev/itda/#film">Watch the 34-second film</a>
