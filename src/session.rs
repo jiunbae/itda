@@ -76,13 +76,24 @@ pub fn run_managed() {
     MANAGED.store(true, Relaxed);
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
-    let Ok(l) = serde_json::from_str::<Launch>(&line) else {
+    let Some(l) = launched(&line) else {
         crate::log!("session: bad launch line");
         return;
     };
     let _ = rfb::PROGRESS.set(|stage| emit(json!({"ev": "stage", "stage": stage})));
     crate::log!("session {} -> {}{}", l.id, l.host, if l.ssh.on { " (ssh)" } else { "" });
     run(l);
+}
+
+/// The connection the app's main process asks this one to open.
+fn launched(line: &str) -> Option<Launch> {
+    let l: Launch = serde_json::from_str(line).ok()?;
+    // The clipboard with a Mac signs in over SSH by itself and looks for a password that was
+    // typed, not saved, there (in memory only).
+    if !l.pass.is_empty() {
+        crate::gateway::set_typed(&l.id, Some(l.pass.clone()));
+    }
+    Some(l)
 }
 
 fn progress(stage: &str) {
@@ -183,4 +194,22 @@ pub fn run(l: Launch) {
         }
     }
     drop(tunnel_ref);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clipboard bridge asks `gateway::typed` for a password that isn't saved. This process
+    /// only has the one its launch line brought.
+    #[test]
+    fn a_typed_password_reaches_the_clipboard_bridge() {
+        let line = |id: &str, pass: &str| serde_json::to_string(&Launch { id: id.into(), pass: pass.into(), ..Launch::default() }).unwrap();
+        assert!(launched(&line("launch-typed", "typed-only")).is_some());
+        assert_eq!(crate::gateway::typed("launch-typed").as_deref(), Some("typed-only"));
+        // None typed or saved (an SSH key signs in): nothing hides what is saved later.
+        assert!(launched(&line("launch-key", "")).is_some());
+        assert_eq!(crate::gateway::typed("launch-key"), None);
+        assert!(launched("not json").is_none());
+    }
 }

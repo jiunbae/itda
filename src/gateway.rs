@@ -247,7 +247,6 @@ pub fn local_url(id: &str) -> io::Result<String> {
 }
 
 /// Use this password (typed, not saved) for connection `id`; None forgets it.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn set_typed(id: &str, pass: Option<String>) {
     let mut t = TYPED.lock().unwrap();
     t.retain(|(k, _)| k != id);
