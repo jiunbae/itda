@@ -182,6 +182,14 @@ fn current_app() -> io::Result<PathBuf> {
         .filter(|a| a.extension().is_some_and(|e| e == "app"))
         .map(Path::to_path_buf)
         .ok_or_else(|| io::Error::other(tr!("update.notInApplications")))
+        .and_then(|app| if translocated(&app) { Err(io::Error::other(tr!("update.moveFirst"))) } else { Ok(app) })
+}
+
+/// macOS runs a downloaded app that Finder hasn't moved yet from a read-only copy in a random
+/// folder. Updating there can't work, for an administrator either.
+#[cfg(target_os = "macos")]
+fn translocated(app: &Path) -> bool {
+    app.components().any(|c| c.as_os_str() == "AppTranslocation")
 }
 
 /// TeamIdentifier of a signed bundle; None for ad-hoc.
@@ -491,6 +499,17 @@ pub fn system_tool(exe: &str) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_macos_runs_from_a_random_folder_is_told_apart() {
+        let copy = "/private/var/folders/v2/x/T/AppTranslocation/4A363AAD-6541-49D7-AD26-5BA9AC79D635/d/Itda.app";
+        assert!(translocated(Path::new(copy)));
+        for app in ["/Applications/Itda.app", "/Applications/My AppTranslocation notes/Itda.app"] {
+            assert!(!translocated(Path::new(app)), "{app}");
+        }
+    }
+
     use serde_json::json;
 
     #[test]

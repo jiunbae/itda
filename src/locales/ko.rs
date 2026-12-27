@@ -89,6 +89,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("update.installing", "설치하는 중…"),
     ("update.noChecksum", "업데이트 체크섬을 찾지 못했습니다"),
     ("update.checksumMismatch", "내려받은 파일이 릴리스와 다릅니다. 다시 시도해 주세요"),
+    ("update.moveFirst", "Finder에서 Itda를 응용 프로그램 폴더로 옮기고, 다시 연 뒤 업데이트해 주세요. 이미 그 폴더에 있다면 다른 폴더로 옮겼다가 다시 넣어 주세요"),
     ("update.notInApplications", "응용 프로그램 폴더의 Itda 앱에서 업데이트해 주세요"),
     ("update.noAppPath", "앱 위치를 확인하지 못했습니다"),
     ("update.notWritableAdmin", "{path}에 쓸 수 없습니다. 관리자 계정으로 업데이트해 주세요"),
