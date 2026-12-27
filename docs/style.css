@@ -149,6 +149,11 @@ h1.title {
 .lead { font-size: clamp(17px, 2vw, 20px); color: var(--text-2); max-width: 680px; margin: 0 auto; }
 .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 32px; }
 .also { margin: 14px 0 0; text-align: center; font-size: 14px; }
+#download { scroll-margin-top: 130px; }
+.after-dl { margin: 16px auto 0; max-width: 620px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); text-align: start; font-size: 14.5px; line-height: 1.6; }
+.after-dl ol { margin: 8px 0 0; padding-inline-start: 1.3em; color: var(--text-2); }
+.after-dl li + li { margin-top: 6px; }
+.after-dl b { color: var(--text); }
 .phone-need { margin: 14px auto 0; max-width: 620px; text-align: center; font-size: 14px; color: var(--text-2); }
 /* On a phone the phone path comes first: the downloads are for the computer it connects through. */
 @media (max-width: 560px) and (pointer: coarse) {
@@ -167,7 +172,7 @@ h1.title {
   .hero .hero-copy { text-align: start; margin: 0; }
   .hero h1.title { margin-top: 0; font-size: clamp(48px, 5.6vw, 76px); }
   .hero .cta, .hero .meta { justify-content: flex-start; }
-  .hero .phone-need, .hero .also { margin-inline: 0; text-align: start; }
+  .hero .after-dl, .hero .phone-need, .hero .also { margin-inline: 0; text-align: start; }
   .hero .lead { margin-inline: 0; }
 }
 

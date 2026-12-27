@@ -52,6 +52,17 @@
     apply(l);
   });
 
+  // Once a download starts, say what comes next right under the button that was pressed.
+  var after = document.getElementById('after-dl');
+  if (after) document.querySelectorAll('.cta a[href*="/releases/latest/download/"]').forEach(function (a) {
+    a.addEventListener('click', function () {
+      var os = /\.exe$/.test(a.getAttribute('href')) ? 'win' : 'mac';
+      after.querySelectorAll('[data-for]').forEach(function (d) { d.hidden = d.dataset.for !== os; });
+      a.closest('.cta').insertAdjacentElement('afterend', after);
+      after.hidden = false;
+    });
+  });
+
   // Compare the platform layouts without leaving the file-browser story.
   document.querySelectorAll('[data-platform-gallery]').forEach(function (gallery) {
     var tabs = Array.from(gallery.querySelectorAll('[data-platform]'));

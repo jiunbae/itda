@@ -22,7 +22,7 @@
 <meta name="twitter:title" content="Itda — 내 기기를 잇다" data-ko-content="Itda — 내 기기를 잇다" data-en-content="Itda — Connect your devices">
 <meta name="twitter:description" content="Windows·Mac 화면 공유와 SSH/SFTP 파일 브라우저. 휴대폰 웹 뷰어, 탭과 미리보기, 다중 모니터를 지원하는 무료 오픈 소스 앱 Itda." data-ko-content="Windows·Mac 화면 공유와 SSH/SFTP 파일 브라우저. 휴대폰 웹 뷰어, 탭과 미리보기, 다중 모니터를 지원하는 무료 오픈 소스 앱 Itda." data-en-content="Itda connects screens and files on Windows and Mac, with an SSH/SFTP file browser, mobile web viewer, tabs, previews and multiple monitors. Free and open source.">
 <meta name="twitter:image" content="https://jiun.dev/itda/img/og.png?v=7">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -69,7 +69,7 @@
     <div class="nav-right">
       <div class="lang" role="group" aria-label="Language"><button data-set="ko" aria-pressed="true">KO</button><button data-set="en" aria-pressed="false">EN</button></div>
       <a class="icon-btn" href="https://github.com/jiunbae/itda" aria-label="GitHub"><svg><use href="#i-github"/></svg></a>
-      <a class="btn primary small" href="https://github.com/jiunbae/itda/releases/latest" aria-label="다운로드" data-ko-label="다운로드" data-en-label="Download"><svg aria-hidden="true"><use href="#i-download"/></svg><span class="label"><span lang="ko">다운로드</span><span lang="en">Download</span></span></a>
+      <a class="btn primary small" href="#download" aria-label="다운로드" data-ko-label="다운로드" data-en-label="Download"><svg aria-hidden="true"><use href="#i-download"/></svg><span class="label"><span lang="ko">다운로드</span><span lang="en">Download</span></span></a>
     </div>
   </div>
 </header>
@@ -84,10 +84,29 @@
           <span lang="ko">컴퓨터를 두 대 이상 쓰는 분이 파일 하나, 클릭 한 번 때문에 다른 방이나 집까지 다시 가지 않도록, 그 컴퓨터의 화면과 파일을 지금 있는 자리에서 엽니다.</span>
           <span lang="en">For anyone with more than one computer: open the other one’s screen and files right where you are, instead of walking back for one file or one click.</span>
         </p>
-        <div class="cta">
+        <div class="cta" id="download">
           <a class="btn primary" href="https://github.com/jiunbae/itda/releases/latest/download/itda.exe"><svg><use href="#i-windows"/></svg><span lang="ko">Windows용 다운로드</span><span lang="en">Download for Windows</span> <span class="sub"><span lang="ko">· 무료</span><span lang="en">· Free</span></span></a>
           <a class="btn primary" href="https://github.com/jiunbae/itda/releases/latest/download/Itda-macos-universal.zip"><svg><use href="#i-mac"/></svg><span lang="ko">Mac용 다운로드</span><span lang="en">Download for Mac</span></a>
           <a class="btn phone-cta" href="start.html#browser"><svg><use href="#i-phone"/></svg><span lang="ko">휴대폰에서 쓰기</span><span lang="en">Use it on a phone</span> <span class="sub"><span lang="ko">· 앱 설치 없음</span><span lang="en">· No app</span></span></a>
+        </div>
+        <!-- Shown under the button once a download starts: the unsigned Windows app meets two warnings whose obvious button is not the way on. -->
+        <div class="after-dl" id="after-dl" role="status" hidden>
+          <div data-for="win" hidden>
+            <b><span lang="ko">itda.exe를 받는 중입니다. 다음은 이렇게 하세요.</span><span lang="en">itda.exe is downloading. Here’s what comes next.</span></b>
+            <ol>
+              <li><span lang="ko">Edge가 “일반적으로 다운로드되지 않습니다”라고 하면 그 항목에 마우스를 올려 <b>… → 유지</b>를 누르고, 파란 <b>삭제</b> 옆 화살표에서 <b>그래도 계속</b>을 고르세요. 아직 코드 서명이 없는 앱이라 나오는 경고입니다.</span><span lang="en">If Edge says it “isn’t commonly downloaded”, point at that item, choose <b>… → Keep</b>, then <b>Keep anyway</b> from the arrow next to the blue <b>Delete</b>. Edge warns because the app isn’t code-signed yet.</span></li>
+              <li><span lang="ko"><b>itda.exe</b>를 엽니다. “Windows의 PC 보호”가 나오면 <b>추가 정보 → 실행</b>을 누르세요.</span><span lang="en">Open <b>itda.exe</b>. If “Windows protected your PC” appears, choose <b>More info → Run anyway</b>.</span></li>
+              <li><span lang="ko">첫 화면에서 할 일을 고르세요. 휴대폰에서 이 PC를 보려면 <b>휴대폰·Mac에서 보기</b>를 누릅니다.</span><span lang="en">Pick what to do on the welcome screen. To see this PC on your phone, choose <b>View from a phone or Mac</b>.</span></li>
+            </ol>
+          </div>
+          <div data-for="mac" hidden>
+            <b><span lang="ko">Itda를 받는 중입니다. 다음은 이렇게 하세요.</span><span lang="en">Itda is downloading. Here’s what comes next.</span></b>
+            <ol>
+              <li><span lang="ko">압축을 풀고 <b>Itda</b>를 응용 프로그램 폴더로 옮겨 엽니다.</span><span lang="en">Unzip it, move <b>Itda</b> to Applications and open it.</span></li>
+              <li><span lang="ko">macOS가 로컬 네트워크의 기기를 찾도록 허용할지 물으면 <b>허용</b>해야 주변 기기가 보입니다.</span><span lang="en">If macOS asks about finding devices on your local network, choose <b>Allow</b> so Nearby can list them.</span></li>
+              <li><span lang="ko">첫 화면에서 할 일을 고르세요.</span><span lang="en">Pick what to do on the welcome screen.</span></li>
+            </ol>
+          </div>
         </div>
         <p class="phone-need"><span lang="ko">휴대폰은 앱 없이 브라우저로 봅니다. 먼저 Mac이나 Windows PC에서 Itda를 켜 두고, 휴대폰을 같은 Wi-Fi(또는 Tailscale)에 연결하세요.</span><span lang="en">Phones use a browser, not an app. First keep Itda running on a Mac or Windows PC, and put your phone on the same Wi-Fi (or Tailscale).</span></p>
         <p class="also"><a href="start.html"><span lang="ko">빠른 시작 가이드 →</span><span lang="en">Quick-start guide →</span></a> · <a href="https://github.com/jiunbae/itda/releases/latest"><span lang="ko">모든 릴리스</span><span lang="en">All releases</span></a></p>
@@ -466,6 +485,6 @@
     </div>
   </div>
 </footer>
-<script src="site.js?v=7"></script>
+<script src="site.js?v=8"></script>
 </body>
 </html>
