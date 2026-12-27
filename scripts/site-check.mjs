@@ -44,11 +44,11 @@ async function checkLanguageRouting(){
       return new URL(img.currentSrc).pathname.split('/').pop();
     });
     await page.goto(base+'?lang=en');
-    assert(await imageFile('.device-scene .device-laptop img')==='home-light-720.webp','Mobile landing used the wrong address-book image');
-    assert(await imageFile('.device-scene .device-phone img')==='phone-list-260.webp','Mobile landing used the wrong phone image');
+    assert(await imageFile('.device-scene .device-laptop [lang="en"] img')==='live-mac-en-720.webp','Mobile landing used the wrong Mac image');
+    assert(await imageFile('.device-scene .device-phone [lang="en"] img')==='live-phone-en-260.webp','Mobile landing used the wrong phone image');
     assert(await page.evaluate(()=>navigator.language==='ko-KR'&&localStorage.getItem('itda.lang')===null),'Language routing must start with a fresh Korean-locale context');
     assert(await language()==='en'&&await download.and(page.getByRole('link',{name:'Download',exact:true})).isVisible(),'Explicit English landing page should have a named Download link');
-    assert(await download.getAttribute('href')==='https://github.com/jiunbae/itda/releases/latest','External download URL changed');
+    assert(await download.getAttribute('href')==='#download','Header download should lead to the per-OS buttons, not to the release notes');
     await click(page.getByRole('link',{name:/Quick[- ]start guide/i}),'start.html?lang=en','en');
     assert(await imageFile('[data-full-light="img/home-light.png"] img')==='home-light-720.webp','Mobile guide used the wrong address-book image');
     assert(await imageFile('a[href^="img/editor.png"] img')==='editor-770.webp','Mobile guide used the wrong editor image');
@@ -138,6 +138,19 @@ try{
       assert(!readable.length,`Product detail text too small: ${JSON.stringify(readable)}`);
       const overview=await page.evaluate(()=>[...document.querySelectorAll('img[data-overview]')].map(i=>{const r=i.getBoundingClientRect(),ratio=i.currentSrc.includes('nearby')?1100/680:1100/800;return i.naturalWidth>=r.width*2-2&&Math.abs(i.naturalWidth/i.naturalHeight-ratio)<.01;}));
       assert(overview.every(Boolean),'Overview cropped or upscaled beyond 2x resolution');
+      if(!name){
+        // A started download says what comes next, under the button that was pressed.
+        const after=page.locator('#after-dl');
+        assert(await after.isHidden(),'Download steps show before a download');
+        await page.evaluate(()=>document.addEventListener('click',e=>{if(e.target.closest('a[href*="/releases/latest/download/"]'))e.preventDefault();}));
+        for(const [i,file,step] of [[0,'itda.exe',lang==='ko'?'그래도 계속':'Keep anyway'],[1,'itda.exe',lang==='ko'?'그래도 계속':'Keep anyway'],[1,'macos-universal.zip',lang==='ko'?'응용 프로그램':'Applications'],[0,'macos-universal.zip',lang==='ko'?'응용 프로그램':'Applications']]){
+          await page.locator('.cta').nth(i).locator(`a[href$="${file}"]`).click();
+          assert((await after.innerText()).includes(step)&&await after.locator('[data-for]:visible').count()===1,`Wrong steps after ${file} at ${where}`);
+          assert(await after.evaluate((el,i)=>el.previousElementSibling===document.querySelectorAll('.cta')[i],i),'Download steps are not under the pressed button');
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Download steps overflow at ${where}`);
+        }
+        await after.evaluate(el=>{el.hidden=true;});
+      }
       const gallery=page.locator('[data-platform-gallery]');
       if(await gallery.count()){
         await gallery.locator('[data-platform="windows"]').click();
@@ -162,7 +175,7 @@ try{
       }
       const wrongPreview=await page.evaluate(()=>[...document.querySelectorAll("[data-preview]")].filter(a=>{const img=a.querySelector("img");if(!img)return false;const family=s=>new URL(s,location.href).pathname.split("/").pop().split(/[.-]/)[0];const target=a.dataset.full||a.dataset.fullLight||a.href;return family(img.currentSrc)!==family(target);}).map(a=>a.href));
       assert(!wrongPreview.length,`Screenshot opens unrelated image: ${wrongPreview}`);
-      const preview=page.locator('[data-preview]').first();
+      const preview=page.locator('[data-preview]:visible').first();
       if(await preview.count()){
         await preview.click();
         const dialog=page.locator('.image-dialog');
@@ -176,8 +189,8 @@ try{
       }
       const dead=await page.evaluate(()=>[...document.querySelectorAll('a[href^="#"]')].filter(a=>a.hash.length>1&&!document.getElementById(decodeURIComponent(a.hash.slice(1)))).map(a=>a.hash));
       assert(!dead.length,`Broken anchors: ${dead}`);
-      const ratios=await page.evaluate(()=>[...document.querySelectorAll('.device-laptop img,.device-tablet img,.device-phone img')].map(i=>{const r=i.getBoundingClientRect();return Math.abs(r.width/r.height-i.naturalWidth/i.naturalHeight);}));
-      assert(ratios.every(d=>d<.01),`Device image distortion at${width}/${name}`);
+      const ratios=await page.evaluate(()=>[...document.querySelectorAll('.device-laptop img,.device-tablet img,.device-phone img')].filter(i=>i.getBoundingClientRect().width).map(i=>{const r=i.getBoundingClientRect();return Math.abs(r.width/r.height-i.naturalWidth/i.naturalHeight);}));
+      assert(ratios.length&&ratios.every(d=>d<.01),`Device image distortion at${width}/${name}`);
       if(width===390||width===1440){
         await page.screenshot({path:path.join(out,`${name?'guide':'landing'}-${width}-${colorScheme}-${lang}.png`)});
         if(!name&&lang==='ko'&&colorScheme==='light'){

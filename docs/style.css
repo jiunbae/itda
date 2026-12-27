@@ -149,6 +149,11 @@ h1.title {
 .lead { font-size: clamp(17px, 2vw, 20px); color: var(--text-2); max-width: 680px; margin: 0 auto; }
 .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 32px; }
 .also { margin: 14px 0 0; text-align: center; font-size: 14px; }
+#download { scroll-margin-top: 130px; }
+.after-dl { margin: 16px auto 0; max-width: 620px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); text-align: start; font-size: 14.5px; line-height: 1.6; }
+.after-dl ol { margin: 8px 0 0; padding-inline-start: 1.3em; color: var(--text-2); }
+.after-dl li + li { margin-top: 6px; }
+.after-dl b { color: var(--text); }
 .phone-need { margin: 14px auto 0; max-width: 620px; text-align: center; font-size: 14px; color: var(--text-2); }
 /* On a phone the phone path comes first: the downloads are for the computer it connects through. */
 @media (max-width: 560px) and (pointer: coarse) {
@@ -160,8 +165,20 @@ h1.title {
 .meta span { display: inline-flex; align-items: center; gap: 6px; }
 .meta svg { width: 15px; height: 15px; color: var(--teal); }
 
+/* Wide screens: the product is in view next to the words, not below the fold. */
+@media (min-width: 1040px) {
+  .hero > .wrap { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 12fr); gap: 48px; align-items: center; }
+  .hero { padding: 64px 0 72px; }
+  .hero .hero-copy { text-align: start; margin: 0; }
+  .hero h1.title { margin-top: 0; font-size: clamp(48px, 5.6vw, 76px); }
+  .hero .cta, .hero .meta { justify-content: flex-start; }
+  .hero .after-dl, .hero .phone-need, .hero .also { margin-inline: 0; text-align: start; }
+  .hero .lead { margin-inline: 0; }
+}
+
 /* Device hardware surrounds the real app captures. Feature crops are explicitly captioned. */
 .stage { margin:56px auto 0; max-width:1080px; }
+@media (min-width: 1040px) { .hero .stage { margin-top:0; } }
 .device-scene { position:relative; padding:0 5% 32px 0; }
 .device-laptop { width:94%; }
 .laptop-display { position:relative; padding:8px; border-radius:22px 22px 10px 10px; background:#0c0d10; border:2px solid #555861; box-shadow:0 22px 60px #05051235,inset 0 0 0 1px #000; }
@@ -190,6 +207,7 @@ h1.title {
 .browser-address { flex:1; border-radius:10px; background:#e5e5eb; color:#3b3c43; font-size:12px; text-align:center; line-height:32px; }
 .home-indicator { height:24px; position:relative; background:#f4f4f6; }
 .home-indicator:after { content:""; position:absolute; bottom:7px; left:34%; width:32%; height:4px; background:#131417; border-radius:3px; }
+.device-scene .phone-screen img { aspect-ratio:195/332; }
 .device-scene .mobile-status { height:30px; padding:0 17px; font-size:8px; }
 .device-scene .camera-island { top:6px; height:18px; }
 .device-scene .status-icons { width:24px; }
