@@ -72,6 +72,7 @@ const TB_MORE: usize = 0x920;
 
 const CF_UNICODETEXT: u32 = 13;
 const TIMER_TICK: usize = 1;
+const TIMER_CLIP: usize = 2;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 
 const CMD: u32 = keys::XK_SUPER_L;
@@ -573,7 +574,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             }
         }
-        WM_CLIPBOARDUPDATE => clip_out(h),
+        WM_CLIPBOARDUPDATE => copied(h),
+        WM_TIMER if wp == TIMER_CLIP => {
+            KillTimer(h, TIMER_CLIP);
+            clip_out(h);
+        }
         WM_SETFOCUS => {
             clip_out(h);
             update_view();
@@ -1482,6 +1487,17 @@ unsafe fn set_clipboard(h: HWND, text: &str) {
     CloseClipboard();
 }
 
+/// How long the clipboard must stay as it is before a copy is read.
+const COPY_DONE_MS: u32 = 100;
+
+/// A program put something on the clipboard: `clip_out` once it is done. Many (whatever copies
+/// through OLE) first only promise the text, then open the clipboard again to put it there.
+/// Reading in between asks the program for the text while it waits for us to close the
+/// clipboard: neither gets on until it gives up, a second later, and its copy fails.
+unsafe fn copied(h: HWND) {
+    SetTimer(h, TIMER_CLIP, COPY_DONE_MS, None); // (from the start again with each change)
+}
+
 /// Local clipboard changed (or we regained focus): offer it to the Mac if it's new.
 unsafe fn clip_out(h: HWND) {
     if sh().clipboard.lock().unwrap().generation().is_none() || GetClipboardOwner() == h {
@@ -2254,6 +2270,93 @@ mod tests {
         assert_eq!(area, 3841 * 2161);
         assert_eq!(split(3, 2, 10), None, "too small to split");
         assert_eq!(LAYOUTS.len(), 5);
+    }
+
+    thread_local! {
+        /// Read at the change itself, as before `copied`; and what was read.
+        static AT_ONCE: Cell<bool> = const { Cell::new(false) };
+        static READ: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn reader(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let read = |h| { let t = get_clipboard(h); READ.with_borrow_mut(|r| r.push(t)) };
+        match m {
+            WM_CLIPBOARDUPDATE if AT_ONCE.get() => read(h),
+            WM_CLIPBOARDUPDATE => copied(h),
+            WM_TIMER if wp == TIMER_CLIP => {
+                KillTimer(h, TIMER_CLIP);
+                read(h);
+            }
+            _ => return DefWindowProcW(h, m, wp, lp),
+        }
+        0
+    }
+
+    unsafe fn message_window(class: &str) -> HWND {
+        let h = CreateWindowExW(0, wide(class).as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null());
+        assert!(!h.is_null());
+        h
+    }
+
+    /// Copies as .NET's Clipboard.SetText does: promise the text, then put it there, trying to
+    /// open the clipboard ten times without answering messages. Whether it could.
+    unsafe fn copy_in_two_steps(text: &str) -> bool {
+        let h = message_window("STATIC");
+        assert!(crate::share::open_clipboard(h, 100));
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT, null_mut());
+        CloseClipboard();
+        std::thread::sleep(Duration::from_millis(20));
+        let ok = (0..10).any(|_| OpenClipboard(h) != 0 || { std::thread::sleep(Duration::from_millis(100)); false });
+        if ok {
+            EmptyClipboard();
+            let w = wide(text);
+            let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+            std::ptr::copy_nonoverlapping(w.as_ptr(), GlobalLock(mem) as *mut u16, w.len());
+            GlobalUnlock(mem);
+            SetClipboardData(CF_UNICODETEXT, mem as _);
+            CloseClipboard();
+        }
+        DestroyWindow(h);
+        ok
+    }
+
+    /// Another program's copy succeeds while a connection's window watches the clipboard, and is
+    /// read whole. (On its own: it writes the clipboard, which other tests watch.)
+    #[test]
+    #[ignore]
+    fn a_copy_in_two_steps_is_not_disturbed() {
+        unsafe {
+            let class = wide("ItdaTestClipReader");
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(reader);
+            wc.lpszClassName = class.as_ptr();
+            assert_ne!(RegisterClassW(&wc), 0);
+            let h = message_window("ItdaTestClipReader");
+            assert_ne!(AddClipboardFormatListener(h), 0);
+            let run = |text: &'static str, at_once: bool| {
+                AT_ONCE.set(at_once);
+                READ.with_borrow_mut(|r| r.clear());
+                let copy = std::thread::spawn(move || copy_in_two_steps(text));
+                let mut end = None;
+                while end.is_none_or(|t| Instant::now() < t) {
+                    let mut m: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&m);
+                    }
+                    if end.is_none() && copy.is_finished() {
+                        end = Some(Instant::now() + Duration::from_millis(400));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                (copy.join().unwrap(), READ.take())
+            };
+            assert!(!run("at once", true).0, "this test no longer shows what reading at once does");
+            for text in ["first copy", "second copy"] {
+                assert_eq!(run(text, false), (true, vec![Some(text.into())]));
+            }
+            DestroyWindow(h);
+        }
     }
 }
 

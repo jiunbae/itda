@@ -47,6 +47,17 @@ jobs:
             server::tests::detail_sent_as_video_leaves_the_lossless_stream_whole 2>&1 | tee pump-tests.log
           grep -q 'test result: ok. 5 passed' pump-tests.log
           ! grep -q 'skipped:' pump-tests.log
+      - name: Video again after the encoder failed (Media Foundation), not skipped
+        shell: bash
+        run: |
+          cargo test --locked --release -- --nocapture --exact server::tests::video_comes_back_after_the_encoder_failed 2>&1 | tee one-test.log
+          grep -q 'test result: ok. 1 passed' one-test.log
+          ! grep -q 'skipped:' one-test.log
+      - name: Another program's copy while a connection watches the clipboard
+        shell: bash
+        run: |
+          cargo test --locked --release -- --ignored --exact ui::tests::a_copy_in_two_steps_is_not_disturbed 2>&1 | tee one-test.log
+          grep -q 'test result: ok. 1 passed' one-test.log
       - name: Video of a very wide screen (Media Foundation), not skipped
         shell: bash
         run: |
