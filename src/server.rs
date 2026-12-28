@@ -2828,6 +2828,7 @@ mod tests {
             assert!(start.elapsed() < VIDEO_RETRY * 10, "no video any more");
             scroll += 1;
             let px = page(w, h, scroll % 20);
+            let asked = Instant::now(); // (the encoder fails after this)
             let got = v.next(Some(&px), true);
             let flags = got.iter().find_map(|g| match g { Got::Video { flags, .. } => Some(*flags), _ => None });
             match (failed, flags) {
@@ -2835,12 +2836,12 @@ mod tests {
                 (None, None) => {
                     // (Everything: what video painted before isn't exact.)
                     assert!(v.shows(&px), "not all repainted after the failure");
-                    failed = Some(Instant::now());
+                    failed = Some(asked);
                 }
                 (Some(_), None) => assert!(v.shows(&px)),
                 (Some(at), Some(flags)) => {
                     // The first try fails too: the second comes twice as long after it.
-                    assert!(at.elapsed() + Duration::from_millis(200) >= VIDEO_RETRY * 3, "back after {:?}", at.elapsed());
+                    assert!(at.elapsed() >= VIDEO_RETRY * 3, "back after {:?}", at.elapsed());
                     assert_eq!(flags & crate::enc::H264_RESET, crate::enc::H264_RESET, "a stream the viewer can start with");
                     return;
                 }

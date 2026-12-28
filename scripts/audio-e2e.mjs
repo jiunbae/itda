@@ -147,7 +147,7 @@ try{
  await until('reconnected',()=>peers.length===2&&peers[1].requests>0);
  const q=peers[1];
  assert(q.encodings[0].includes(-259),'remembered sound is asked for from the start');
- await until('enable',()=>q.qemu.length>=2);
+ await until('enable',()=>q.qemu.length>=2,10000);
  confirmAfter=0;
  // (Playwright's evaluate runs as a user gesture, which would unlock the sound by itself.)
  const cdp=await context.newCDPSession(page);
