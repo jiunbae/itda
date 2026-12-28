@@ -1312,12 +1312,23 @@ function syncModalState() {
   $('.app').inert = !!top;
   $$('#modals .scrim').forEach(m => { m.inert = m !== top; });
 }
+// The later presses of a double-click belong to what the first one pressed. A dialog that opened in
+// between must not take them: it would close at once, or have one of its buttons pressed.
+let firstPress = 0;
+document.addEventListener('mousedown', e => { if (e.detail <= 1) firstPress = performance.now(); }, true);
+for (const type of ['mousedown', 'click']) {
+  document.addEventListener(type, e => {
+    const modal = e.detail > 1 && e.target.closest?.('#modals .scrim');
+    if (modal && modal.openedAt > firstPress) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+}
 function openModal(key, html, opts = {}) {
   closeModal(key);
   const previous = document.activeElement;
   const scrim = document.createElement('div');
   scrim.className = 'scrim';
   scrim.dataset.key = key;
+  scrim.openedAt = performance.now();
   scrim.innerHTML = html;
   scrim.returnFocus = previous;
   const dialog = scrim.querySelector('.dialog') || scrim.firstElementChild;

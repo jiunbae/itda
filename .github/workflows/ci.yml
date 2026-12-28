@@ -261,6 +261,8 @@ jobs:
         run: node scripts/viewer-browser-unlock-e2e.mjs
       - name: Device card and list action names, keyboard
         run: node scripts/device-actions-a11y-e2e.mjs
+      - name: Double-click on Connect or New connection keeps the dialog it opened
+        run: node scripts/double-click-connect-e2e.mjs
       - name: Phone web viewer (sign-in, lockout, expiry, login fix, toolbar)
         run: node scripts/viewer-phone-e2e.mjs
       - name: English interface (home, files, help, permissions, phone viewer)
