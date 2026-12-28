@@ -327,11 +327,56 @@ impl Region {
     }
 }
 
+/// How many bytes of lossless repairs may go next to a moving box. A tile's size is only known
+/// once it is encoded, and one can be larger than a whole update's part of the bitrate: what it
+/// takes too much is paid back by the updates that follow.
+#[derive(Default)]
+pub struct Repair(i64);
+
+impl Repair {
+    /// An update of `sent` bytes so far, whose part of the bitrate is `share`: it adds what it
+    /// leaves of that, at least an eighth (they must come at all). Unused, no more than three
+    /// updates' part is kept.
+    pub fn update(&mut self, share: usize, sent: usize) {
+        self.0 = (self.0 + share.saturating_sub(sent).max(share / 8) as i64).min(3 * share as i64);
+    }
+
+    /// Another tile may go.
+    pub fn ready(&self) -> bool {
+        self.0 > 0
+    }
+
+    pub fn sent(&mut self, bytes: usize) {
+        self.0 -= bytes as i64;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const REFINE: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn repairs_next_to_video_stay_within_their_part() {
+        let share = 8000;
+        for (video, tile, part) in [(share, 12_000, share / 8), (share, 500, share / 8), (2 * share, 12_000, share / 8), (share / 2, 12_000, share / 2)] {
+            let (mut r, mut sent) = (Repair::default(), 0);
+            for _ in 0..600 {
+                r.update(share, video);
+                while r.ready() {
+                    r.sent(tile);
+                    sent += tile;
+                }
+            }
+            assert!(sent >= 600 * part && sent < 600 * part + tile, "{video} {tile}: {sent}");
+        }
+        // Long unused, it doesn't all go at once.
+        let mut r = Repair::default();
+        (0..600).for_each(|_| r.update(share, 0));
+        r.sent(3 * share);
+        assert!(!r.ready());
+    }
     const HALF: usize = 1920 * 1080 / 2;
 
     fn ms(n: u64) -> Duration {

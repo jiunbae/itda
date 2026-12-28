@@ -678,6 +678,7 @@ struct Regional {
     sizer: crate::enc::Sizer,
     /// Boxes only on a link that shows room for them (`Rate::roomy`); tests can do without.
     careful: bool,
+    repair: crate::region::Repair,
 }
 
 /// What `Regional::update` made of a frame.
@@ -694,14 +695,14 @@ enum Regionally {
 
 impl Regional {
     fn new(careful: bool) -> Regional {
-        Regional { careful, plan: Region::new(REFINE), video: None, live: None, tried: None, sizer: Default::default() }
+        Regional { careful, plan: Region::new(REFINE), video: None, live: None, tried: None, sizer: Default::default(), repair: Default::default() }
     }
 
     /// Put into `u` what brings the viewer from `prev` to `frame` (both w×h). A box is at most
     /// `max_area` pixels, its video at most `bps`; `roomy` as `Region::plan` takes it.
     #[allow(clippy::too_many_arguments)]
     fn update(&mut self, u: &mut Update, enc: &mut Encoder, frame: &[u32], prev: &[u32], w: usize, h: usize, max_area: usize, roomy: bool, bps: u32, pf: &PixelFormat, drops: &mut Drops) -> io::Result<Regionally> {
-        let Regional { plan, video, live, tried, sizer, careful } = self;
+        let Regional { plan, video, live, tried, sizer, careful, repair } = self;
         let now = Instant::now();
         plan.screen(w, h, small_change(w, h));
         let changed = plan.changed(frame, prev);
@@ -752,8 +753,7 @@ impl Regional {
             }
         }
         // Losslessly: what changed and isn't in the video, and lossy tiles that now stand still
-        // (all of them once there is no motion; next to some, what the video leaves of `bps`, at
-        // least a quarter, so that they come but don't crowd a slow link).
+        // (all of them once there is no motion; next to some, only what `Repair` allows).
         let (still, at_once) = plan.repairs(video_box, now);
         let mut send = vec![false; tiles.len()];
         changed.iter().filter(|&&t| !sent.is_some_and(|b| plan.covers(&b, t))).for_each(|&t| send[t] = true);
@@ -764,16 +764,16 @@ impl Regional {
         enc.changes(u, frame, prev, w, h, true, |x, y, _, _| send[y / crate::enc::TILE * cols + x / crate::enc::TILE], pf, true)?;
         (0..send.len()).filter(|&t| send[t]).for_each(|t| plan.sent_exact(t));
         if !at_once {
-            let share = bps as usize / 8 / 60;
-            let budget = share.max(u.buf.len() + share / 4);
+            repair.update(bps as usize / 8 / 60, u.buf.len());
             for t in still {
-                let r = tiles[t];
+                if !repair.ready() {
+                    break;
+                }
+                let (r, before) = (tiles[t], u.buf.len());
                 enc.rect(&mut u.buf, frame, w, r.x, r.y, r.w, r.h, pf, true)?;
                 u.rects += 1;
                 plan.sent_exact(t);
-                if u.buf.len() >= budget {
-                    break;
-                }
+                repair.sent(u.buf.len() - before);
             }
         }
         Ok(Regionally::Sent { video: sent.is_some() })
