@@ -87,6 +87,8 @@ mod session;
 #[cfg(any(windows, target_os = "macos"))]
 mod rate;
 #[cfg(any(windows, target_os = "macos"))]
+mod region;
+#[cfg(any(windows, target_os = "macos"))]
 mod vscale;
 mod audio;
 #[cfg(target_os = "macos")]

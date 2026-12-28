@@ -859,6 +859,12 @@ impl Capture {
         self.generation += 1;
     }
 
+    /// A new picture as ScreenCaptureKit would deliver it (tests).
+    #[cfg(test)]
+    pub(crate) fn show(&self, pb: CFRetained<CVPixelBuffer>) {
+        *self.latest.lock().unwrap() = Some((pb, None));
+    }
+
     pub(crate) fn snapshot(&mut self) -> Snapshot {
         self.update();
         Snapshot { x: self.x, y: self.y, w: self.w, h: self.h, pixels: self.buf.clone(),
