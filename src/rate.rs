@@ -15,7 +15,8 @@
 //! On a longer way the window (demand.rs) fills before the acknowledgements get that slow, and
 //! it fills on a wide link too: there because of the distance, or of a delay that varies. Those
 //! look the same from here, so try it: with less bitrate more pictures arrive if the link was
-//! what held them up, and as few as before if it wasn't.
+//! what held them up, and as few as before if it wasn't. The other way round, a step up while the
+//! window is full is taken back when it only made fewer pictures arrive, or later.
 
 use std::time::{Duration, Instant};
 
@@ -43,7 +44,12 @@ const GAIN: f32 = 1.2;
 /// After a trial that changed nothing, none for this long: twice as long each time, up to
 /// TRY_AGAIN_MOST.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
-const TRY_AGAIN_MOST: Duration = Duration::from_secs(480);
+const TRY_AGAIN_MOST: Duration = Duration::from_secs(60);
+/// With this much less arriving than when that trial failed, the link is another one: try now.
+const CHANGED: f32 = 0.75;
+/// A step up with a full window is taken back when less than this still arrives, or it takes
+/// SLACK / 4 longer.
+const LOSS: f32 = 0.93;
 const UP: f32 = 1.15;
 /// How long the link must stay quiet at the full bitrate before larger pictures (`spare`) are
 /// tried again: twice as long each time they fill it, up to SPARE_AFTER_MOST.
@@ -53,11 +59,12 @@ const SPARE_AFTER_MOST: Duration = Duration::from_secs(80);
 const FLOOR_SHARE: u32 = 10;
 const FLOOR: u32 = 600_000;
 
-/// A lower bitrate being tried: what it was, how many pictures arrived in COUNTED ticks then,
-/// and the ticks since.
+/// Another bitrate being tried: what it was, how many pictures arrived in COUNTED ticks then and
+/// how long they took, and the ticks since.
 struct Trial {
     from: u32,
     arrived: u32,
+    srtt: Option<Duration>,
     ticks: u32,
 }
 
@@ -65,6 +72,8 @@ pub struct Rate {
     max: u32,
     min: u32,
     cur: u32,
+    /// The most the encoder in use takes (`limit`).
+    limit: u32,
     /// Smoothed ack delay (None: no acks since a tick that had none).
     srtt: Option<Duration>,
     /// An ack came since the last tick.
@@ -83,6 +92,10 @@ pub struct Rate {
     trial: Option<Trial>,
     no_trial_until: Instant,
     try_again: Duration,
+    /// Pictures that arrived in COUNTED ticks when the last trial failed.
+    failed: u32,
+    /// The last step up, if the window was full then.
+    raised: Option<Trial>,
     last_tick: Instant,
     last_down: Option<Instant>,
     last_change: Instant,
@@ -97,11 +110,17 @@ impl Rate {
     /// Starting (and highest) bitrate.
     pub fn new(max: u32, now: Instant) -> Rate {
         let min = (max / FLOOR_SHARE).max(FLOOR).min(max);
-        Rate { max, min, cur: max, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, full: false, acks: 0, recent: [(0, false); COUNTED], trial: None, no_trial_until: now, try_again: TRY_AGAIN, last_tick: now, last_down: None, last_change: now, spare: false, quiet: Duration::ZERO, spare_after: SPARE_AFTER }
+        Rate { max, min, cur: max, limit: u32::MAX, srtt: None, acked: false, base: None, window_min: None, window_start: now, held: 0, full: false, acks: 0, recent: [(0, false); COUNTED], trial: None, no_trial_until: now, try_again: TRY_AGAIN, failed: 0, raised: None, last_tick: now, last_down: None, last_change: now, spare: false, quiet: Duration::ZERO, spare_after: SPARE_AFTER }
     }
 
     pub fn bitrate(&self) -> u32 {
         self.cur
+    }
+
+    /// The encoder now in use takes at most `most` whatever `bitrate` says (a small picture, or
+    /// only a part of the screen): trying a lower one starts from there.
+    pub fn limit(&mut self, most: u32) {
+        self.limit = most;
     }
 
     /// Whether the link has shown room for a picture larger than its even part of the bitrate,
@@ -123,6 +142,7 @@ impl Rate {
         if max == self.max {
             return;
         }
+        self.raised = None;
         let cur = self.trial.take().map_or(self.cur, |t| t.from);
         let share = cur as f64 / self.max as f64;
         self.max = max;
@@ -153,21 +173,36 @@ impl Rate {
     }
 
     /// Whether to try a lower bitrate, or keep or undo the one being tried. True: a filling link.
-    fn try_lower(&mut self, now: Instant, congested: bool) -> bool {
-        self.recent.rotate_left(1);
-        self.recent[COUNTED - 1] = (std::mem::take(&mut self.acks), std::mem::take(&mut self.full));
-        let arrived: u32 = self.recent.iter().map(|r| r.0).sum();
-        let full = self.recent.iter().filter(|r| r.1).count();
+    fn try_lower(&mut self, now: Instant, congested: bool, arrived: u32, full: bool) -> bool {
         if congested {
-            self.trial = None; // plain to see
+            (self.trial, self.raised) = (None, None); // plain to see
             return false;
         }
+        if let Some(t) = &mut self.raised {
+            t.ticks += 1;
+            if t.ticks == TRIAL {
+                let slower = matches!((self.srtt, t.srtt), (Some(s), Some(b)) if s > b + SLACK / 4);
+                let (from, worse) = (t.from, full && (slower || (arrived as f32) < t.arrived as f32 * LOSS));
+                self.raised = None;
+                if worse {
+                    self.cur = from;
+                    (self.last_change, self.last_down) = (now, Some(now));
+                    return true;
+                }
+            }
+        }
         let Some(t) = &mut self.trial else {
+            if full && (arrived as f32) < self.failed as f32 * CHANGED {
+                (self.no_trial_until, self.try_again, self.failed) = (now, TRY_AGAIN, 0);
+            }
             // Without any queue it can't be the link.
             let queued = matches!((self.srtt, self.base), (Some(s), Some(b)) if s > b + SLACK / 4);
-            if full == COUNTED && queued && now >= self.no_trial_until && self.cur > self.min {
-                self.trial = Some(Trial { from: self.cur, arrived, ticks: 0 });
-                self.cur = ((self.cur as f32 * TRY) as u32).max(self.min);
+            let used = self.cur.min(self.limit);
+            let lower = ((used as f32 * TRY) as u32).max(self.min);
+            if full && queued && now >= self.no_trial_until && lower < used {
+                self.trial = Some(Trial { from: self.cur, arrived, srtt: self.srtt, ticks: 0 });
+                self.raised = None;
+                self.cur = lower;
                 self.last_change = now;
             }
             return false;
@@ -177,16 +212,23 @@ impl Rate {
             return false;
         }
         let (from, before) = (t.from, t.arrived);
+        let sooner = matches!((self.srtt, t.srtt), (Some(s), Some(b)) if s + SLACK / 4 < b);
         self.trial = None;
         self.last_change = now;
-        if full == 0 || arrived as f32 >= before as f32 * GAIN {
+        let more = arrived as f32 / before.max(1) as f32;
+        if more >= GAIN || (more >= 1.0 && (sooner || !self.recent.iter().any(|r| r.1))) {
             self.last_down = Some(now);
             self.try_again = TRY_AGAIN;
+            self.failed = 0;
             return true;
         }
         self.cur = from;
         self.no_trial_until = now + self.try_again;
-        self.try_again = (self.try_again * 2).min(TRY_AGAIN_MOST);
+        // (Not full to the end: the screen came to rest meanwhile, which says nothing.)
+        if full {
+            self.try_again = (self.try_again * 2).min(TRY_AGAIN_MOST);
+            self.failed = before;
+        }
         false
     }
 
@@ -213,7 +255,11 @@ impl Rate {
         let congested = slow || self.held > 0;
         self.held = 0;
         let before = self.cur;
-        let filling = self.try_lower(now, congested);
+        self.recent.rotate_left(1);
+        self.recent[COUNTED - 1] = (std::mem::take(&mut self.acks), std::mem::take(&mut self.full));
+        let arrived: u32 = self.recent.iter().map(|r| r.0).sum();
+        let full = self.recent.iter().all(|r| r.1);
+        let filling = self.try_lower(now, congested, arrived, full);
         if congested || filling {
             if self.spare {
                 // (Room for a long while: this is a new state of the link, not the same one again.)
@@ -221,7 +267,8 @@ impl Rate {
                 self.spare = false;
             }
             self.quiet = Duration::ZERO;
-        } else if acked && self.cur == self.max && self.trial.is_none() {
+        } else if acked && self.cur >= self.max.min(self.limit) && self.trial.is_none() && !self.recent[COUNTED - 1].1 {
+            // (A full window shows no room, whatever filled it.)
             self.quiet += TICK;
             if !self.spare && self.quiet >= self.spare_after {
                 self.spare = true;
@@ -235,6 +282,7 @@ impl Rate {
                 self.last_change = now;
             }
         } else if self.cur < self.max && self.trial.is_none() && !filling && now.duration_since(self.last_change) >= PROBE_AFTER && self.last_down.is_none_or(|t| now.duration_since(t) >= PROBE_AFTER) {
+            self.raised = full.then_some(Trial { from: self.cur, arrived, srtt: self.srtt, ticks: 0 });
             self.cur = ((self.cur as f32 * UP) as u32).min(self.max);
             self.last_change = now;
         }
@@ -430,7 +478,7 @@ mod tests {
         // The distance holds it at 25 pictures whatever the bitrate.
         let rates = full_window(&mut r, &mut t, 600, 200 * MS, 240 * MS, |_| 25.0);
         let low = rates.iter().filter(|&&b| b < 4_000_000).count();
-        assert!((1..=15).contains(&low), "a few short tries in ten minutes: {low}");
+        assert!((1..=25).contains(&low), "a short try a minute: {low}");
         assert_eq!(r.bitrate(), 4_000_000);
         // With no queue at all, not even tried.
         let mut r = Rate::new(4_000_000, t);
@@ -448,5 +496,69 @@ mod tests {
         assert!(r.bitrate() < 4_000_000);
         r.rebase(8_000_000);
         assert_eq!(r.bitrate(), 8_000_000);
+    }
+
+    /// Seconds of full window at 25 pictures whatever the bitrate, until one is being tried.
+    fn until_tried(r: &mut Rate, t: &mut Instant) {
+        assert!((0..200).any(|_| { full_window(r, t, 1, 200 * MS, 240 * MS, |_| 25.0); r.trial.is_some() }));
+    }
+
+    #[test]
+    fn a_try_starts_from_what_the_encoder_takes() {
+        // A box of a 4K screen: its encoder never uses more than 3 of the 16 Mbit/s.
+        let mut t = Instant::now();
+        let mut r = Rate::new(16_000_000, t);
+        r.limit(3_000_000);
+        r.ack(80 * MS);
+        let rates = full_window(&mut r, &mut t, 30, 80 * MS, 120 * MS, |b| 60.0 * 1_600_000.0 / b.min(3_000_000) as f32);
+        assert!(rates[8..].iter().all(|&b| b <= 2_300_000), "{rates:?}");
+        assert!(!r.roomy());
+    }
+
+    #[test]
+    fn a_screen_that_stops_during_a_try_decides_nothing() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(4_000_000, t);
+        r.ack(200 * MS);
+        until_tried(&mut r, &mut t);
+        for _ in 0..3 * 60 {
+            t += Duration::from_micros(16_667);
+            r.tick(t);
+        }
+        assert_eq!(r.bitrate(), 4_000_000);
+        assert!(r.roomy());
+    }
+
+    #[test]
+    fn a_link_that_got_slower_is_tried_at_once() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(4_000_000, t);
+        r.ack(200 * MS);
+        // Tried in vain, so not again for a while.
+        full_window(&mut r, &mut t, 200, 200 * MS, 240 * MS, |_| 25.0);
+        while r.trial.is_some() {
+            full_window(&mut r, &mut t, 1, 200 * MS, 240 * MS, |_| 25.0);
+        }
+        // Now it carries 25 pictures only at 1.6 Mbit/s.
+        r.ack(200 * MS);
+        let rates = full_window(&mut r, &mut t, 10, 200 * MS, 240 * MS, |b| 25.0 * 1_600_000.0 / b as f32);
+        assert!(rates[4..].iter().all(|&b| b <= 3_000_000), "{rates:?}");
+    }
+
+    #[test]
+    fn a_step_up_that_costs_pictures_is_taken_back() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(4_000_000, t);
+        r.ack(150 * MS);
+        run(&mut r, &mut t, 3, 150 * MS, true);
+        assert!(r.bitrate() < 1_600_000);
+        // The distance allows 36 pictures, the link carries those at 1.6 Mbit/s: the window is
+        // always full, so nothing else shows that it is the link.
+        let rates = full_window(&mut r, &mut t, 60, 150 * MS, 170 * MS, |b| 36.0f32.min(36.0 * 1_600_000.0 / b as f32));
+        assert!(rates.iter().all(|&b| b <= 2_200_000), "{rates:?}");
+        assert!(!r.roomy(), "a full window shows no room");
+        // It can still climb once the link carries more.
+        let rates = full_window(&mut r, &mut t, 30, 150 * MS, 170 * MS, |_| 36.0);
+        assert_eq!(*rates.last().unwrap(), 4_000_000, "{rates:?}");
     }
 }

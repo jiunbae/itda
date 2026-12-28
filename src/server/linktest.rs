@@ -426,7 +426,7 @@ fn link_run() {
         }
         let (cap, woken, region) = (cap.clone(), woken.clone(), mode == "region");
         worker = Some(std::thread::spawn(move || {
-            let _ = pump_with(&Outbox::new(served).unwrap(), &rx, &woken, &cap, (s.w, s.h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), region.then(|| Regional::new(true)));
+            let _ = pump_with(&Outbox::new(served).unwrap(), &rx, &woken, &cap, (s.w, s.h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), region.then(|| Regional::new(true)), platform::video);
         }));
         let (packets, arriving) = channel();
         std::thread::spawn(move || carry(far, packets, link, start, seed));

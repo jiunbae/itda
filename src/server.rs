@@ -670,6 +670,8 @@ const BOX_RESET: u32 = crate::enc::H264_RESET | 2;
 struct Regional {
     plan: Region,
     video: Option<Video>,
+    /// When to try again after the box couldn't be encoded.
+    retry: VideoRetry,
     /// The box the viewer's decoder is following; None: the next one starts with a key frame.
     live: Option<Rect>,
     /// The box last given to the encoder, whether or not a picture came out.
@@ -695,14 +697,20 @@ enum Regionally {
 
 impl Regional {
     fn new(careful: bool) -> Regional {
-        Regional { careful, plan: Region::new(REFINE), video: None, live: None, tried: None, sizer: Default::default(), repair: Default::default() }
+        Regional { careful, plan: Region::new(REFINE), video: None, retry: Default::default(), live: None, tried: None, sizer: Default::default(), repair: Default::default() }
+    }
+
+    /// The box couldn't be encoded: whole-screen video for now.
+    fn failed(&mut self, now: Instant) {
+        (self.video, self.live, self.tried) = (None, None, None);
+        self.retry.failed(now);
     }
 
     /// Put into `u` what brings the viewer from `prev` to `frame` (both w×h). A box is at most
     /// `max_area` pixels, its video at most `bps`; `roomy` as `Region::plan` takes it.
     #[allow(clippy::too_many_arguments)]
-    fn update(&mut self, u: &mut Update, enc: &mut Encoder, frame: &[u32], prev: &[u32], w: usize, h: usize, max_area: usize, roomy: bool, bps: u32, pf: &PixelFormat, drops: &mut Drops) -> io::Result<Regionally> {
-        let Regional { plan, video, live, tried, sizer, careful, repair } = self;
+    fn update(&mut self, u: &mut Update, enc: &mut Encoder, frame: &[u32], prev: &[u32], w: usize, h: usize, max_area: usize, roomy: bool, bps: u32, pf: &PixelFormat, drops: &mut Drops, make: MakeVideo) -> io::Result<Regionally> {
+        let Regional { plan, video, retry: _, live, tried, sizer, careful, repair } = self;
         let now = Instant::now();
         plan.screen(w, h, small_change(w, h));
         let changed = plan.changed(frame, prev);
@@ -722,7 +730,7 @@ impl Regional {
             // Another size; or another place, with nothing out yet for the last one: an encoder
             // that holds pictures back would give that place's here.
             if video.as_ref().map(|v| v.source()) != Some((b.w, b.h)) || (live.is_none() && *tried != Some(b)) {
-                (*video, *live) = (platform::video(b.w, b.h, b.w, b.h), None);
+                (*video, *live) = (make(b.w, b.h, b.w, b.h), None);
                 if let Some(v) = video.as_mut().filter(|v| bps < v.bitrate()) {
                     v.set_bitrate(bps);
                 }
@@ -764,6 +772,9 @@ impl Regional {
         enc.changes(u, frame, prev, w, h, true, |x, y, _, _| send[y / crate::enc::TILE * cols + x / crate::enc::TILE], pf, true)?;
         (0..send.len()).filter(|&t| send[t]).for_each(|t| plan.sent_exact(t));
         if !at_once {
+            // (A box's encoder may use far less than the whole screen's bitrate: the rest of that
+            // isn't for repairs, or together they'd fill a link that carries the video easily.)
+            let bps = video.as_ref().map_or(bps, |v| bps.min(v.bitrate()));
             repair.update(bps as usize / 8 / 60, u.buf.len());
             for t in still {
                 if !repair.ready() {
@@ -803,6 +814,8 @@ pub(crate) trait VideoEncode: Send {
     }
 }
 pub(crate) type Video = Box<dyn VideoEncode>;
+/// Makes one, for a screen's (or box's) size and the picture's (`platform::video`).
+type MakeVideo = fn(usize, usize, usize, usize) -> Option<Video>;
 
 /// Server → client: capture, diff, encode, send.
 /// Frames the encoder gave nothing for. Skipping them is right for a rate-control drop, which
@@ -903,12 +916,12 @@ fn sound_waker(tx: Sender<Msg>) -> SoundWaker {
 
 #[allow(clippy::too_many_arguments)]
 fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platform::Capture>, size: (usize, usize), stop: &AtomicBool, view_only: bool, steer: &Steer, sound: SoundWaker) -> io::Result<()> {
-    pump_with(out, rx, woken, cap, size, stop, view_only, steer, sound, region_video().then(|| Regional::new(true)))
+    pump_with(out, rx, woken, cap, size, stop, view_only, steer, sound, region_video().then(|| Regional::new(true)), platform::video)
 }
 
 /// `pump`, with region video or without (then exactly as before there was any).
 #[allow(clippy::too_many_arguments)]
-fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platform::Capture>, mut size: (usize, usize), stop: &AtomicBool, view_only: bool, steer: &Steer, sound: SoundWaker, mut regional: Option<Regional>) -> io::Result<()> {
+fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platform::Capture>, mut size: (usize, usize), stop: &AtomicBool, view_only: bool, steer: &Steer, sound: SoundWaker, mut regional: Option<Regional>, make: MakeVideo) -> io::Result<()> {
     let mut pf = PixelFormat::parse(&PIXEL_FORMAT);
     let mut encs: Vec<i32> = Vec::new();
     let mut demand = Demand::default();
@@ -940,6 +953,8 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
     // The encoder's bitrate never above this: a picture the viewer's window made small needs
     // only its own size's (a 4K screen in a small window: 720p's 3 Mbit/s, not 4K's 16).
     let mut bitrate_cap = u32::MAX;
+    // The most the encoder that made the last picture takes: that, or a box's own (`Regional`).
+    let mut in_use = u32::MAX;
     let mut reset = true;
     let mut exact: Vec<u32> = Vec::new();
     let mut last_change = Instant::now();
@@ -1077,6 +1092,7 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
             if demand.full() && last_change.elapsed() < REFINE && cap.lock().unwrap().fresh_since(seen) {
                 r.full();
             }
+            r.limit(in_use);
             if let Some(bps) = r.tick(Instant::now()) {
                 v.set_bitrate(bps.min(bitrate_cap));
                 if let Some(b) = regional.as_mut().and_then(|r| r.video.as_mut()) {
@@ -1239,7 +1255,7 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
         }
         if want_video && video.as_ref().map(|v| (v.source(), v.size())) != Some(((w, h), coded)) {
             let was = video.as_ref().filter(|v| v.source() == (w, h)).map_or((w & !1, h & !1), |v| v.size());
-            video = platform::video(w, h, coded.0, coded.1);
+            video = make(w, h, coded.0, coded.1);
             if video.is_none() {
                 video_retry.failed(Instant::now());
             }
@@ -1261,10 +1277,10 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
         // Region video (region.rs), when on: only a box around the motion as video. `regionally`:
         // this update is done; `whole`: the motion is too large for that, so on as without it.
         let (mut regionally, mut whole) = (false, false);
-        if let Some(r) = regional.as_mut().filter(|_| video.is_some() && want_video && zrle && !full && encs.contains(&ENC_ITDA_SCALED_VIDEO) && demand.whole(w, h)) {
+        if let Some(r) = regional.as_mut().filter(|r| r.retry.ready(Instant::now()) && video.is_some() && want_video && zrle && !full && encs.contains(&ENC_ITDA_SCALED_VIDEO) && demand.whole(w, h)) {
             // At the screen's own pixels a box as large as the scaled picture costs the same.
             let max_area = (coded.0 * coded.1).min(w * h / 2);
-            match r.update(&mut u, &mut enc, frame, &prev, w, h, max_area, rate.as_ref().is_none_or(|r| r.roomy()), rate.as_ref().map_or(ceiling, |r| r.bitrate()), &pf, &mut drops)? {
+            match r.update(&mut u, &mut enc, frame, &prev, w, h, max_area, rate.as_ref().is_none_or(|r| r.roomy()), rate.as_ref().map_or(ceiling, |r| r.bitrate()), &pf, &mut drops, make)? {
                 Regionally::Whole => whole = true,
                 Regionally::Sent { video } => {
                     regionally = true;
@@ -1274,6 +1290,7 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
                     }
                     if video {
                         last_change = Instant::now();
+                        in_use = r.video.as_ref().map_or(u32::MAX, |v| v.bitrate());
                         // The viewer dropped the whole screen's decoder for the box's.
                         reset = true;
                     }
@@ -1284,8 +1301,7 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
                     continue;
                 }
                 Regionally::Failed => {
-                    crate::log!("region video off for this viewer");
-                    regional = None;
+                    r.failed(Instant::now());
                     exact.clear();
                     reset = true;
                 }
@@ -1349,6 +1365,7 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
                         reset = false;
                         lossless = false;
                         last_change = Instant::now();
+                        in_use = bitrate_cap;
                         // The whole picture is now lossy: the still repaint must cover it all.
                         exact.clear();
                     }
@@ -2365,7 +2382,7 @@ mod tests {
         let (w, h) = (1920, 1080);
         let still = page(w, h, 0);
         let mut v = Watcher::new(w, h, still.clone(), move |out, rx, cap| {
-            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), Some(Regional::new(false))).unwrap();
+            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), Some(Regional::new(false)), platform::video).unwrap();
         });
         let whole = |got: &[Got]| matches!(got, [Got::Video { at: [0, 0, 1920, 1080], flags: 1, picture: Some((1440, 810)) }]);
         // Repaints may come in several updates.
@@ -2449,7 +2466,7 @@ mod tests {
         use super::*;
         let (w, h) = (1920, 1080);
         let mut v = Watcher::new(w, h, page(w, h, 0), move |out, rx, cap| {
-            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), Some(Regional::new(false))).unwrap();
+            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), Some(Regional::new(false)), platform::video).unwrap();
         });
         let last = photo_after_motion(&mut v);
         assert_eq!(v.off(&last), (0, 0));
@@ -2754,6 +2771,111 @@ mod tests {
         now += VIDEO_RETRY_MOST * 3;
         r.failed(now);
         assert!(r.ready(now + VIDEO_RETRY));
+    }
+
+    /// A real encoder that fails at its third picture, the first time one is made; the next one
+    /// is only made at the second try. `box_only`: nothing happens to the whole screen's.
+    #[cfg(any(windows, target_os = "macos"))]
+    mod failing {
+        use super::super::{platform, Video, VideoEncode};
+        use std::cell::Cell;
+        thread_local!(static MADE: Cell<u32> = const { Cell::new(0) });
+
+        struct Failing(Video, u32);
+        impl VideoEncode for Failing {
+            fn size(&self) -> (usize, usize) { self.0.size() }
+            fn source(&self) -> (usize, usize) { self.0.source() }
+            fn encode(&mut self, px: &[u32], stride: usize, key: bool) -> std::io::Result<Vec<u8>> {
+                self.1 += 1;
+                if self.1 >= 3 { Err(std::io::Error::other("the driver restarted")) } else { self.0.encode(px, stride, key) }
+            }
+            fn bitrate(&self) -> u32 { self.0.bitrate() }
+            fn set_bitrate(&mut self, bps: u32) { self.0.set_bitrate(bps) }
+        }
+
+        pub fn any(w: usize, h: usize, vw: usize, vh: usize) -> Option<Video> {
+            let v = platform::video(w, h, vw, vh)?;
+            match MADE.replace(MADE.get() + 1) {
+                0 => Some(Box::new(Failing(v, 0))),
+                1 => None,
+                _ => Some(v),
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn box_only(w: usize, h: usize, vw: usize, vh: usize) -> Option<Video> {
+            if w == 1920 { platform::video(w, h, vw, vh) } else { any(w, h, vw, vh) }
+        }
+    }
+
+    /// The pump itself: video, the encoder fails, lossless pictures, and video again (a new
+    /// stream) once a try succeeds.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn video_comes_back_after_the_encoder_failed() {
+        use super::*;
+        let (w, h) = (640, 360);
+        if platform::video(w, h, w, h).is_none() {
+            return eprintln!("skipped: no H.264 encoder here");
+        }
+        let mut v = Watcher::new(w, h, page(w, h, 0), move |out, rx, cap| {
+            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), None, failing::any).unwrap();
+        });
+        assert!(v.video(None, false));
+        let (mut failed, mut scroll) = (None, 0);
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < VIDEO_RETRY * 10, "no video any more");
+            scroll += 1;
+            let px = page(w, h, scroll % 20);
+            let got = v.next(Some(&px), true);
+            let flags = got.iter().find_map(|g| match g { Got::Video { flags, .. } => Some(*flags), _ => None });
+            match (failed, flags) {
+                (None, Some(_)) => {}
+                (None, None) => {
+                    // (Everything: what video painted before isn't exact.)
+                    assert!(v.shows(&px), "not all repainted after the failure");
+                    failed = Some(Instant::now());
+                }
+                (Some(_), None) => assert!(v.shows(&px)),
+                (Some(at), Some(flags)) => {
+                    // The first try fails too: the second comes twice as long after it.
+                    assert!(at.elapsed() + Duration::from_millis(200) >= VIDEO_RETRY * 3, "back after {:?}", at.elapsed());
+                    assert_eq!(flags & crate::enc::H264_RESET, crate::enc::H264_RESET, "a stream the viewer can start with");
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    /// Region video whose box can't be encoded: whole-screen video meanwhile, then boxes again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn region_video_comes_back_after_its_encoder_failed() {
+        use super::*;
+        let (w, h) = (1920, 1080);
+        let still = page(w, h, 0);
+        let mut v = Watcher::new(w, h, still.clone(), move |out, rx, cap| {
+            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), Some(Regional::new(false)), failing::box_only).unwrap();
+        });
+        v.next(None, false);
+        while !v.shows(&still) {
+            v.next(None, true);
+        }
+        // What went out, in turn: a box, the whole screen, a box.
+        let (mut turns, start, mut i) = (Vec::new(), Instant::now(), 0);
+        while turns != [true, false, true] {
+            assert!(start.elapsed() < VIDEO_RETRY * 10, "{turns:?}");
+            i += 1;
+            for g in v.next(Some(&with_patch(&still, w, [256, 256, 384, 256], i)), true) {
+                let Got::Video { at, .. } = g else { continue };
+                if turns.last() != Some(&(at[2] != w)) {
+                    turns.push(at[2] != w);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     #[test]
