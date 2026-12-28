@@ -79,6 +79,22 @@ try {
   await closed();
   console.log(`PASS: ${engine} double-click on New connection keeps the form open`);
 
+  // A click beside a form someone has typed in is likely meant to bring the window to the front.
+  await page.locator('#newBtn').click();
+  await page.locator('#f-host').fill('office-pc.example');
+  await page.waitForTimeout(600);
+  await page.mouse.click(8, 690);
+  assert.equal(await page.locator('[data-key="edit"]').count(), 1, 'a click beside the form threw away the typed address');
+  assert.equal(await page.locator('#f-host').inputValue(), 'office-pc.example');
+  assert(await page.locator('#f-host').evaluate(el => el === document.activeElement), 'typing cannot go on after a click beside the form');
+  await page.locator('[data-key="edit"] [data-x="cancel"]').click();
+  await closed();
+  await page.locator('#newBtn').click();
+  await page.waitForTimeout(600);
+  await page.mouse.click(8, 690);
+  await closed();
+  console.log(`PASS: ${engine} a click beside a form closes it only while nothing was typed`);
+
   // The second press may also fall on a button of the new dialog: it must not press it.
   await page.evaluate(() => { askPassword = false; });
   await card.hover();
