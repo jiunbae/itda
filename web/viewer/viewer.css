@@ -214,7 +214,7 @@ body.app .tools [data-t="hp-info"] .tl { display: inline; }
 .sheet .row button { flex: 1; border: 0; border-radius: 10px; padding: 10px; background: rgba(255,255,255,.1); color: inherit; }
 .sheet .row button.go { background: #a4a1ff; color: #17153d; font-weight: 650; }
 .status {
-  position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; padding: 24px;
+  position: absolute; inset: 0; z-index: 4; display: grid; place-items: safe center; padding: 24px; overflow: auto;
   background: rgba(10, 10, 20, .72); color: #f2f1fb; text-align: center;
 }
 .status .card { max-width: 360px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
@@ -230,7 +230,7 @@ body.app .tools [data-t="hp-info"] .tl { display: inline; }
 .toast {
   position: fixed; z-index: 10; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: rgba(28, 27, 44, .95); color: #f2f1fb; padding: 10px 16px; border-radius: 12px; font-size: 14px;
-  box-shadow: 0 6px 22px rgba(0,0,0,.4); max-width: calc(100% - 32px);
+  box-shadow: 0 6px 22px rgba(0,0,0,.4); width: max-content; max-width: min(560px, calc(100% - 32px)); pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 .monitor-layout { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }

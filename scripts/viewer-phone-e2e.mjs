@@ -52,7 +52,8 @@ const server = http.createServer(async (req, res) => {
   const file = p === "/home/" ? "web/index.html" : p.startsWith("/home/") ? `web/${p.slice(6)}` : p === "/" ? "web/viewer/index.html" : p === "/icon.svg" ? "assets/itda.svg" : p.startsWith("/hp-setup") || p === "/i18n.js" || p.startsWith("/locales/") ? `web${p}` : `web/viewer${p}`;
   try {
     const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : file.endsWith(".svg") ? "image/svg+xml" : "text/html";
-    const data = fs.readFileSync(path.join(repo, file));
+    let data = fs.readFileSync(path.join(repo, file));
+    if (file === "web/viewer/viewer.js") data += "\nwindow.testNotice = toast;"; // (it's a module)
     res.writeHead(200, { "Content-Type": type });
     res.end(data);
   } catch { res.writeHead(404); res.end(); }
@@ -247,6 +248,31 @@ try {
   assert(await page.locator("#status [data-a=fix]").evaluate((b) => b.classList.contains("go")), "fixing is the primary action");
   assert(/같은 정보로 다시/.test(await text("#status [data-a=retry]")), "retry says it reuses the saved login");
   await shot("04-auth-failed");
+  // A phone held sideways, as low as it gets: every part of the card can be reached.
+  await page.setViewportSize({ width: 667, height: 240 });
+  const reach = await page.evaluate(() => {
+    const st = document.querySelector("#status"), top = () => st.querySelector("h2").getBoundingClientRect().top;
+    st.scrollTop = 0;
+    const first = top();
+    st.scrollTop = 1e5;
+    return { first, last: Math.max(...[...st.querySelectorAll("button")].map((b) => b.getBoundingClientRect().bottom)), high: innerHeight };
+  });
+  assert(reach.first >= 0 && reach.last <= reach.high, `a tall card is cut off on a low screen: ${JSON.stringify(reach)}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  // A long notice uses a phone's width, stays long enough to read, and taps go through it.
+  const notice = await page.evaluate(() => {
+    const real = window.setTimeout, stays = [];
+    window.setTimeout = (f, ms, ...a) => (stays.push(ms), real(f, ms, ...a));
+    try { testNotice("연결됨"); testNotice(T("viewer.hp.otherUserNamed", { user: "minji" })); } finally { window.setTimeout = real; }
+    const r = document.querySelector("#toast").getBoundingClientRect();
+    const under = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    const out = { stays, left: r.left, right: innerWidth - r.right, width: r.width, through: !under?.closest("#toast") };
+    document.querySelector("#toast").hidden = true;
+    return out;
+  });
+  assert(notice.width > 340 && notice.left >= 15 && notice.right >= 15, `a long notice is squeezed: ${JSON.stringify(notice)}`);
+  assert(notice.stays[0] === 2600 && notice.stays[1] >= 5000 && notice.stays[1] <= 8000, `how long notices stay: ${notice.stays}`);
+  assert(notice.through, "a notice takes the taps meant for the screen");
   await page.locator("#status [data-a=fix]").tap();
   await page.waitForSelector("#editor:not([hidden])");
   const pass = await page.locator("#edForm [name=password]").evaluate((i) => [i.type, i.value, i.placeholder]);
