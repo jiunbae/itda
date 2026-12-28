@@ -258,7 +258,6 @@ impl Rate {
         let queued = self.queued();
         let Some(t) = &mut self.trial else {
             if !full {
-                self.recent.clear();
                 return false;
             }
             if self.recent.len() == COUNTED {
@@ -287,7 +286,7 @@ impl Rate {
         self.last_change = now;
         // (Not by how many arrived while it is full: they come a window at a time, a fifth more or
         // less in COUNTED ticks for no reason.)
-        if (!t.full && t.after.n >= t.before.n) || t.after.each() + SLACK / 4 < t.before.each() {
+        if (!t.full && t.after.n >= t.before.n) || (t.after.n > 0 && t.after.each() + SLACK / 4 < t.before.each()) {
             self.last_down = Some(now);
             self.try_again = TRY_AGAIN;
             self.failed = 0;
@@ -340,6 +339,11 @@ impl Rate {
         let counts = moving && std::mem::replace(&mut self.moving, moving);
         if moving {
             self.moved = now;
+        }
+        // Pictures arrive and the window has room: what came before was a hiccup of the link, not
+        // the state it is in. (At rest nothing arrives, and it is kept for the next movement.)
+        if !full && acks.n > 0 && self.trial.is_none() && self.raised.is_none() {
+            self.recent.clear();
         }
         let filling = self.try_lower(now, congested, acks, full, counts);
         if congested || filling {
@@ -737,5 +741,45 @@ mod tests {
         let rates = full_window(&mut r, &mut t, 100, 200 * MS, 5.6, |b| 25.0f32.min(22.0 * 4_000_000.0 / b as f32));
         assert!(rates.iter().any(|&b| b < 4_000_000), "{rates:?}");
         assert!(r.unqueued == Some(200 * MS) && r.base > r.unqueued, "{:?}", r.base);
+    }
+
+    #[test]
+    fn a_link_that_hiccups_keeps_its_bitrate() {
+        // Every few seconds the link delays a few pictures, whatever their size: a full window
+        // then says nothing about the time between.
+        let mut t = Instant::now();
+        let mut r = Rate::new(4_000_000, t);
+        r.ack(100 * MS);
+        let mut sum = 0;
+        for i in 0..120 {
+            run(&mut r, &mut t, 2, 100 * MS, false);
+            for _ in 0..18 {
+                t += Duration::from_micros(16_667);
+                r.ack(140 * MS);
+                r.full();
+                r.tick(t);
+            }
+            sum += if i >= 60 { r.bitrate() / 1000 } else { 0 };
+        }
+        assert!(sum / 60 > 3_600, "{} kbit/s", sum / 60);
+    }
+
+    #[test]
+    fn a_try_in_which_nothing_arrives_is_not_kept() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(4_000_000, t);
+        r.ack(200 * MS);
+        while r.trial.is_none() {
+            t += TICK;
+            r.ack(240 * MS);
+            r.full();
+            r.tick(t);
+        }
+        while r.trial.is_some() {
+            t += TICK;
+            r.full();
+            r.tick(t);
+        }
+        assert_eq!(r.bitrate(), 4_000_000);
     }
 }
