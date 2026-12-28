@@ -1364,8 +1364,13 @@ function openModal(key, html, opts = {}) {
       items[i < 0 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
     }
   });
+  let typed = false;
+  scrim.addEventListener('input', () => { typed = true; });
   scrim.addEventListener('mousedown', e => {
-    if (e.target === scrim && !opts.sticky) closeModal(key);
+    if (e.target !== scrim || opts.sticky) return;
+    // What was typed isn't thrown away by a click that may only bring the window to the front.
+    if (typed) e.preventDefault();
+    else closeModal(key);
   });
   $('#modals').appendChild(scrim);
   syncModalState();
