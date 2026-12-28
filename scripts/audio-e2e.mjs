@@ -42,6 +42,7 @@ function frame(bytes){let h;if(bytes.length<126)h=Buffer.from([0x82,bytes.length
 const u16=n=>{const b=Buffer.alloc(2);b.writeUInt16BE(n);return b;};
 const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n>>>0);return b;};
 const rect=(x,y,w,h,e,d=Buffer.alloc(0))=>Buffer.concat([u16(x),u16(y),u16(w),u16(h),u32(e),d]);
+let confirmAfter=0; // ms: a slow link
 const update=rects=>Buffer.concat([Buffer.from([0,0]),u16(rects.length),...rects]);
 const solid=(w,h,g)=>{const d=Buffer.alloc(w*h*4);for(let i=0;i<d.length;i+=4)d[i+1]=g;return d;};
 const pcm=(frames,l,r)=>{const b=Buffer.alloc(frames*4);for(let i=0;i<frames;i++){b.writeInt16LE(l,i*4);b.writeInt16LE(r,i*4+2);}return b;};
@@ -67,7 +68,7 @@ server.on('upgrade',(req,socket)=>{
    if(t===2){const e=[];for(let i=4;i<n;i+=4)e.push(m.readInt32BE(i));peer.encodings.push(e);
     // Like Itda's server: confirm -259 in the next update.
     // (A Remote Desktop opened without sound has none to confirm.)
-    if(e.includes(-259)&&!peer.confirmed&&!peer.url.includes('audio=0')){peer.confirmed=true;peer.send(update([rect(0,0,0,0,-259)]));}}
+    if(e.includes(-259)&&!peer.confirmed&&!peer.url.includes('audio=0')){peer.confirmed=true;setTimeout(()=>peer.send(update([rect(0,0,0,0,-259)])),confirmAfter);}}
    if(t===3&&!peer.requests++)peer.send(update([rect(0,0,64,48,0,solid(64,48,40))]));
    // (Enable counts only while -259 is listed, as on Itda's server.)
    if(t===255){peer.qemu.push([...m]);if(m.length===4&&m[3]===0)peer.wants=peer.encodings.at(-1)?.includes(-259)===true;}
@@ -140,21 +141,27 @@ try{
  await until('disable again',()=>p.qemu.length===6);
 
  // Remembered on: listed from the first SetEncodings; the sound waits for the first click.
- host.opts.audio=true;
+ // (On a slow link: the computer says it has sound only after 3 seconds.)
+ host.opts.audio=true;confirmAfter=3000;
  await page.reload();
  await until('reconnected',()=>peers.length===2&&peers[1].requests>0);
  const q=peers[1];
  assert(q.encodings[0].includes(-259),'remembered sound is asked for from the start');
  await until('enable',()=>q.qemu.length>=2);
+ confirmAfter=0;
+ // (Playwright's evaluate runs as a user gesture, which would unlock the sound by itself.)
+ const cdp=await context.newCDPSession(page);
+ const js=async expression=>(await cdp.send('Runtime.evaluate',{expression,returnByValue:true,userGesture:false})).result.value;
+ const wait=async(what,expression,ms)=>{for(const end=Date.now()+ms;!await js(expression);await page.waitForTimeout(20))if(Date.now()>end)throw Error(what);};
  assert.deepEqual(q.qemu.slice(0,2),[FORMAT,ENABLE]);
  q.send(audioData(pcm(480,16384,16384)));await page.waitForTimeout(100);
- assert.equal(await page.evaluate(()=>window.played.length),0,'no sound before a click (the browser holds it)');
+ assert.equal(await js('window.played.length'),0,'no sound before a click (the browser holds it)');
  // It says so, and a touch is enough.
- await page.waitForFunction(()=>{const t=document.querySelector('#toast');return !t.hidden&&t.textContent.includes('소리');},null,{timeout:6000}).catch(()=>{throw Error('nothing says the sound waits for a click');});
- const cdp=await context.newCDPSession(page);
+ await wait('nothing says the sound waits for a click',"(()=>{const t=document.querySelector('#toast');return !t.hidden&&t.textContent.includes('소리');})()",6000);
+ assert.equal(await js('navigator.userActivation.isActive'),false,'only the touch may unlock it');
  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:450,y:400}]});
  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
- await page.waitForFunction(()=>window.lastAudio.state==='running',null,{timeout:2000}).catch(()=>{throw Error('a touch did not start the sound');});
+ await wait('a touch did not start the sound',"window.lastAudio.state==='running'",2000);
  q.send(audioData(pcm(480,16384,16384)));
  await page.waitForFunction(()=>window.played.length===1);
  // A Remote Desktop: opened with sound off it says so (the bridge then asks the PC for no

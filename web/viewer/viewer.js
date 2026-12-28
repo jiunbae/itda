@@ -844,6 +844,8 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     return null;
   });
   let name = '';
+  // (Once the computer says it has sound, however long after connecting.)
+  rfb.addEventListener('audiosupport', () => soundWaitingSoon(rfb), { once: true });
   rfb.addEventListener('desktopname', (e) => { name = (e.detail && e.detail.name) || ''; });
   rfb.addEventListener('connect', () => {
     if (S.rfb !== rfb) return;
@@ -873,7 +875,6 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // Screen Sharing standing in for a locked Mac switches to high-performance once it's
     // unlocked, as in the app.
     else if (hpExpected(S.host) && macHost(S.host)) refreshBrowserHpMode(h, rfb, attempt);
-    if (S.audio) soundWaitingSoon(rfb);
     endRecovery(); // a working connection: the next drop starts from a 2 s wait
     if (!APP) watchLink(rfb, ws, attempt);
     if (!APP) return toast(T('viewer.toast.connected', { name: h.label }));
@@ -1740,7 +1741,7 @@ function audioCheckSoon(r) {
 // Sound remembered as on, in a page nobody has clicked yet: the button says on, yet the browser
 // keeps it silent.
 function soundWaitingSoon(r) {
-  setTimeout(() => { if (S.rfb === r && S.audio && r._itdaAudioServer && r.itdaAudioWaiting?.()) toast(T('viewer.toast.soundWaiting')); }, 2500);
+  setTimeout(() => { if (S.rfb === r && S.audio && r.itdaAudioWaiting?.()) toast(T('viewer.toast.soundWaiting')); }, 2500);
 }
 // (By the HTML standard a finger counts as the person's act when it lifts, a mouse when it presses.)
 for (const ev of ['pointerdown', 'pointerup', 'touchend', 'keydown']) document.addEventListener(ev, () => { if (S.audio) S.rfb?.itdaAudioResume?.(); }, true);
