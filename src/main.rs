@@ -99,6 +99,8 @@ mod server;
 mod share;
 #[cfg(windows)]
 mod toolbar;
+#[cfg(any(windows, test))]
+mod turn;
 #[cfg(windows)]
 mod ui;
 
