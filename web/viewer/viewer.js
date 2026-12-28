@@ -193,7 +193,14 @@ function show(id) {
   for (const s of ['login', 'list', 'view']) $('#' + s).hidden = s !== id;
 }
 
-function toast(text, ms = 2600) {
+// How long a notice stays: long enough to read it. (A Korean character says about two Latin ones.)
+function readTime(text) {
+  let n = 0;
+  for (const c of text) n += c > '\u10ff' ? 90 : 45;
+  return Math.min(8000, Math.max(2600, 1000 + n));
+}
+
+function toast(text, ms = readTime(text)) {
   const t = $('#toast');
   t.textContent = text;
   t.hidden = false;
