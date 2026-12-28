@@ -1795,13 +1795,14 @@ mod tests {
             let photo = with_patch(&moved, w, [1280, 640, 256, 128], seed + 100);
             let spot = with_patch(&photo, w, [1504, 732, 2, 16], 5);
             let mut v = watch(w, h, still.clone());
-            v.next(None, false);
+            if !v.next(None, false) {
+                return false;
+            }
             if begun {
                 v.next(None, true);
                 assert!(v.shows(&still));
             }
-            assert!(v.next(Some(&moved), true));
-            if !v.next(Some(&photo), true) {
+            if !v.next(Some(&moved), true) || !v.next(Some(&photo), true) {
                 return false;
             }
             if refresh {
@@ -1815,11 +1816,13 @@ mod tests {
                 assert_eq!(v.area, w * h, "neither the spot's tile nor a repaint");
                 return false;
             }
+            // (Before the repaint covers it.)
+            assert!(v.shown.iter().zip(&spot).all(|(s, p)| s.is_none_or(|s| s == *p)), "the spot's tile came out wrong");
             v.next(None, true);
             assert!(v.shows(&spot), "the still picture is exact");
             true
         });
-        assert!(in_time, "too slow a machine to test anything: every try took longer than REFINE");
+        assert!(in_time, "too slow a machine to test anything: every try took longer than REFINE, or its encoder gave no picture");
     }
 
     /// The app viewer's liveness probe (one pixel, non-incremental) on a still, exact picture:
@@ -1996,6 +1999,7 @@ mod tests {
                     shown[(y + i / rw) * w + x + i % rw] = Some(u32::from_le_bytes([p[0], p[1], p[2], 0]));
                 }
             }
+            assert!(shown.iter().zip(px).all(|(s, p)| s.is_none_or(|s| s == *p)), "a lossless tile came out wrong");
             (video, shown.iter().zip(px).all(|(s, p)| *s == Some(*p)), area)
         };
         assert!(next(&plain(0), false).0);
@@ -2020,7 +2024,7 @@ mod tests {
             assert!(next(&last, true).1, "the still picture is exact");
             true
         });
-        assert!(in_time, "too slow a machine to test anything: every try took longer than REFINE");
+        assert!(in_time, "too slow a machine to test anything: every try took longer than REFINE, or its encoder gave no picture");
         tx.send(Msg::Gone).unwrap();
         worker.join().unwrap();
     }
