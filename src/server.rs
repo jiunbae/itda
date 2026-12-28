@@ -2027,7 +2027,7 @@ mod tests {
             v.socket.read_exact(&mut header).unwrap();
             assert_eq!(header, [0, 0, 0, 1]);
             v.area = 0;
-            assert!(!v.rect(), "a probe was answered with video");
+            assert!(matches!(v.rect(), Got::Exact { .. }), "a probe was answered with video");
             assert_eq!(v.area, 1);
         }
         assert!(v.shows(&still));
