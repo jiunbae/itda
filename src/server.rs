@@ -1713,6 +1713,24 @@ mod tests {
             false
         }
 
+        /// Ask for this rectangle again, as the app viewer's liveness probe does (`request`).
+        fn refresh(&mut self, [x, y, w, h]: [u16; 4]) {
+            use super::*;
+            let mut b = [0; 9];
+            for (i, v) in [x, y, w, h].into_iter().enumerate() {
+                b[1 + 2 * i..][..2].copy_from_slice(&v.to_be_bytes());
+            }
+            let msg = request(&b);
+            assert!(matches!(msg, Msg::Refresh { .. }), "taken as a request for the whole screen");
+            self.tx.send(msg).unwrap();
+            let mut header = [0; 4];
+            self.socket.read_exact(&mut header).unwrap();
+            assert_eq!(header, [0, 0, 0, 1]);
+            (self.exact, self.area) = (Vec::new(), 0);
+            assert!(!self.rect(), "answered with video");
+            assert_eq!(self.area, w as usize * h as usize);
+        }
+
         /// Whether the picture is losslessly `px`.
         fn shows(&self, px: &[u32]) -> bool {
             self.shown.iter().zip(px).all(|(s, p)| *s == Some(p & 0xffffff))
@@ -1764,29 +1782,44 @@ mod tests {
     /// enters the viewer's zlib stream: compressed and then dropped, it left the viewer unable
     /// to read, or misreading, the lossless rectangles that followed. `begun`: with a still
     /// repaint before; without one the stream's own header was in what got dropped.
+    /// `refresh`: the viewer asks for a tile of the photo again before the spot changes.
     #[cfg(any(windows, target_os = "macos"))]
-    fn photo_then_spot(begun: bool) {
+    fn photo_then_spot(begun: bool, refresh: bool) {
         let (w, h) = (1920, 1080);
         let still = page(w, h, 0);
-        let mut v = watch(w, h, still.clone());
-        v.next(None, false);
-        if begun {
-            v.next(None, true);
-            assert!(v.shows(&still));
-        }
-        // (Again if this machine was too slow: past REFINE the photo is part of the repaint.)
-        let photo = (1..10).find_map(|seed| {
+        // Once in time, on a new connection each try. On a machine that takes longer than REFINE
+        // the photo or the spot is part of a repaint of the whole screen, which can look right even
+        // with bytes missing before it: that try shows nothing.
+        let in_time = (1..10).any(|seed| {
             let moved = with_patch(&still, w, [256, 256, 384, 256], seed);
-            assert!(v.next(Some(&moved), true));
             let photo = with_patch(&moved, w, [1280, 640, 256, 128], seed + 100);
-            v.next(Some(&photo), true).then_some(photo)
-        }).expect("the photo never went out as video");
-        let spot = with_patch(&photo, w, [1504, 732, 2, 16], 5);
-        assert!(!v.next(Some(&spot), true), "a spot is no video");
-        if !v.shows(&spot) {
+            let spot = with_patch(&photo, w, [1504, 732, 2, 16], 5);
+            let mut v = watch(w, h, still.clone());
+            v.next(None, false);
+            if begun {
+                v.next(None, true);
+                assert!(v.shows(&still));
+            }
+            assert!(v.next(Some(&moved), true));
+            if !v.next(Some(&photo), true) {
+                return false;
+            }
+            if refresh {
+                // The photo's last tile: the last of what was dropped, and where the spot will be.
+                v.refresh([1472, 704, 64, 64]);
+                let exact = |y: usize| (y * w + 1472..y * w + 1536).all(|i| v.shown[i] == Some(photo[i]));
+                assert!((704..768).all(exact), "the tile asked for came out wrong");
+            }
+            assert!(!v.next(Some(&spot), true), "a spot is no video");
+            if v.area != 64 * 64 {
+                assert_eq!(v.area, w * h, "neither the spot's tile nor a repaint");
+                return false;
+            }
             v.next(None, true);
-        }
-        assert!(v.shows(&spot), "the still picture is exact");
+            assert!(v.shows(&spot), "the still picture is exact");
+            true
+        });
+        assert!(in_time, "too slow a machine to test anything: every try took longer than REFINE");
     }
 
     /// The app viewer's liveness probe (one pixel, non-incremental) on a still, exact picture:
@@ -1836,13 +1869,20 @@ mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_photo_sent_as_video_leaves_the_lossless_stream_whole() {
-        photo_then_spot(true);
+        photo_then_spot(true, false);
+    }
+
+    /// A tile the viewer asks for again goes through the same stream, between the two.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_tile_asked_for_after_a_photo_sent_as_video_is_right() {
+        photo_then_spot(true, true);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_photo_sent_before_any_lossless_update_does_too() {
-        photo_then_spot(false);
+        photo_then_spot(false, false);
     }
 
     /// Small changes take the bytes they always did: exactly what one encoder, given only what
@@ -1930,13 +1970,14 @@ mod tests {
         tx.send(Msg::Encodings(vec![ENC_H264, ENC_ZRLE])).unwrap();
         // The viewer: its one inflater, and its picture (None: painted by video).
         let (mut z, mut shown) = (flate2::Decompress::new(true), vec![None; w * h]);
-        // Show `px` and take the next update: did it come as video?
+        // Show `px` and take the next update: did it come as video, is the picture exact
+        // now, and how much of it came losslessly?
         let mut next = |px: &[u32], incremental: bool| {
             cap.lock().unwrap().set_pixels(px.to_vec());
             tx.send(Msg::Request { incremental }).unwrap();
             let mut head = [0; 4];
             c.read_exact(&mut head).unwrap();
-            let mut video = false;
+            let (mut video, mut area) = (false, 0);
             for _ in 0..u16::from_be_bytes([head[2], head[3]]) {
                 let mut r = vec![0; 16];
                 c.read_exact(&mut r).unwrap();
@@ -1950,21 +1991,36 @@ mod tests {
                 r.resize(16 + len, 0);
                 c.read_exact(&mut r[16..]).unwrap();
                 let (x, y, rw, _, got) = crate::enc::tests::decode(&r, &mut z, 3, &mut [false; 256]);
+                area += got.len();
                 for (i, p) in got.iter().enumerate() {
                     shown[(y + i / rw) * w + x + i % rw] = Some(u32::from_le_bytes([p[0], p[1], p[2], 0]));
                 }
             }
-            (video, shown.iter().zip(px).all(|(s, p)| *s == Some(*p)))
+            (video, shown.iter().zip(px).all(|(s, p)| *s == Some(*p)), area)
         };
         assert!(next(&plain(0), false).0);
-        assert_eq!(next(&plain(0), true), (false, true), "the still repaint");
-        // (Again if this machine took longer than REFINE: the detail was then part of a repaint.)
-        let mut px = (1..20).map(noisy).zip(1..).find_map(|(px, n)| (next(&plain(n), true).0 && next(&px, true).0).then_some(px)).expect("the detail never went out as video");
-        // One pixel of the last noisy tile: its other pixels are what the stream just had.
-        px[63 * w + 511] ^= 0xff_ffff;
-        let (video, exact) = next(&px, true);
-        assert!(!video, "one tile is no video");
-        assert!(exact || next(&px, true).1, "the still picture is exact");
+        assert_eq!(next(&plain(0), true), (false, true, w * h), "the still repaint");
+        // Once in time: on a machine that takes longer than REFINE the detail or the last change is
+        // part of a repaint of the whole screen, which can look right even with bytes missing before
+        // it: that try shows nothing.
+        let in_time = (1..20).any(|n| {
+            let px = noisy(n);
+            // One pixel of the last noisy tile: its other pixels are what the stream just had.
+            let mut last = px.clone();
+            last[63 * w + 511] ^= 0xff_ffff;
+            if !next(&plain(n), true).0 || !next(&px, true).0 {
+                return false;
+            }
+            let (video, _, area) = next(&last, true);
+            assert!(!video, "one tile is no video");
+            if area != 64 * 64 {
+                assert_eq!(area, w * h, "neither the changed tile nor a repaint");
+                return false;
+            }
+            assert!(next(&last, true).1, "the still picture is exact");
+            true
+        });
+        assert!(in_time, "too slow a machine to test anything: every try took longer than REFINE");
         tx.send(Msg::Gone).unwrap();
         worker.join().unwrap();
     }
