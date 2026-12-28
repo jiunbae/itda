@@ -452,7 +452,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("ui.info.clipSsh", "Over SSH"),
     ("ui.info.clipNeedsSsh", "Not shared — turn on ‘Encrypt with SSH’"),
     ("ui.info.title", "Connection info — Itda"),
-    ("ui.lost.title", "The connection to the remote screen dropped"),
+    ("ui.lost.title", "The connection dropped"),
     ("ui.lost.auto", "{status}\nIt reconnects automatically when the network is back."),
     ("ui.lost.close", "Close"),
     ("pcshare.askText", "{peer} wants to see and control this PC’s screen.\n\nAllow it?\n\n(If you allow it, the screen and input are shared until the connection ends, and if they turn sound on, they also hear this PC’s sound. You can disconnect anytime from Itda in the notification area.)"),
