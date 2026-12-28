@@ -96,11 +96,10 @@ thread_local! {
     static TO_FULL: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Open sessions with clipboard sharing enabled.
     static CLIP_SESSIONS: RefCell<HashMap<String, SessionClipboard>> = RefCell::new(HashMap::new());
+    static CLIP_SEEN: RefCell<ClipSeen> = RefCell::new(ClipSeen::default());
 }
 /// The focused connection receives the local clipboard and may deliver SSH clipboard text.
 static FRONT_SESSION: Mutex<Option<String>> = Mutex::new(None);
-/// The pasteboard text last handed to a connection or brought from one.
-static LAST_CLIP: Mutex<String> = Mutex::new(String::new());
 
 /// A connection: its window, opened and closed on the UI thread. Dropping it closes it.
 pub struct Proc {
@@ -436,10 +435,18 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
             if v["ev"] == "clip" {
                 if is_current_window(&sid, window_id) && can_receive_rfb_clipboard(&sid) {
                     if let Some(text) = v["text"].as_str() {
-                        apply_remote_clipboard(text);
+                        apply_remote_clipboard(&sid, text);
                     }
                 }
                 return;
+            }
+            // Text copied before connecting: its window came forward before there was a page
+            // to take it.
+            if v["ev"] == "connected" && is_current_window(&sid, window_id) {
+                CLIP_SEEN.with(|c| c.borrow_mut().connected(&sid));
+                if is_front_session(&sid) {
+                    offer_clipboard(&sid);
+                }
             }
             if v["ev"] == "opts" {
                 if !is_current_window(&sid, window_id) {
@@ -538,6 +545,33 @@ pub(super) fn session_eval(id: &str, js: &str) {
     });
 }
 
+/// The text each connected session was last given or brought here, so that it isn't sent twice.
+/// One that hasn't connected yet has no entry: it can't take any.
+#[derive(Default)]
+struct ClipSeen(HashMap<String, String>);
+
+impl ClipSeen {
+    fn connected(&mut self, id: &str) {
+        self.0.entry(id.to_owned()).or_default();
+    }
+    fn has(&mut self, id: &str, text: &str) {
+        if let Some(seen) = self.0.get_mut(id) {
+            *seen = text.to_owned();
+        }
+    }
+    /// Whether to give `text` to this session now (it counts as given).
+    fn offer(&mut self, id: &str, text: &str) -> bool {
+        let new = self.0.get(id).is_some_and(|seen| seen != text);
+        if new {
+            self.has(id, text);
+        }
+        new
+    }
+    fn closed(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+}
+
 struct SessionClipboard {
     // Identifies this enable period, including across a close and reopen of the same host.
     token: Arc<()>,
@@ -586,9 +620,9 @@ fn can_receive_rfb_clipboard(id: &str) -> bool {
 }
 
 /// The UI thread handles both transports in delivery order.
-fn apply_remote_clipboard(text: &str) {
+fn apply_remote_clipboard(id: &str, text: &str) {
     crate::host_mac::clipboard_set(text);
-    *LAST_CLIP.lock().unwrap() = text.to_owned();
+    CLIP_SEEN.with(|c| c.borrow_mut().has(id, text));
 }
 
 fn is_front_session(id: &str) -> bool {
@@ -603,6 +637,26 @@ fn accept_ssh_clipboard(id: &str, token: &Arc<()>) -> bool {
 #[cfg(test)]
 mod session_clipboard_tests {
     use super::*;
+
+    #[test]
+    fn text_copied_before_connecting_waits_for_the_connection() {
+        let mut seen = ClipSeen::default();
+        assert!(!seen.offer("a", "one"), "the window is up but nothing can take the text yet");
+        seen.connected("a");
+        assert!(seen.offer("a", "one"), "given once connected");
+        assert!(!seen.offer("a", "one"), "but not twice");
+        seen.connected("b");
+        assert!(seen.offer("b", "one"), "another device hasn't had it");
+        seen.has("a", "from a");
+        assert!(!seen.offer("a", "from a"), "not sent back where it came from");
+        assert!(seen.offer("b", "from a"));
+        seen.connected("a");
+        assert!(!seen.offer("a", "from a"), "a new link in the same window keeps what it had");
+        seen.closed("a");
+        assert!(!seen.offer("a", "from a"));
+        seen.connected("a");
+        assert!(seen.offer("a", "from a"), "a new window starts afresh");
+    }
 
     #[test]
     fn clipboard_delivery_requires_the_focused_enabled_session() {
@@ -650,14 +704,13 @@ mod session_clipboard_tests {
     }
 }
 
-/// Text copied on this Mac goes to the connection when its window comes forward.
+/// Text copied on this Mac goes to the connection when it connects or its window comes forward.
 fn offer_clipboard(id: &str) {
     // (Read natively: pbpaste decodes by the locale, and one opened from the Finder has none.)
     let text = crate::host_mac::clipboard_get().ok().flatten().unwrap_or_default();
-    if text.is_empty() || text.len() > 256 << 10 || *LAST_CLIP.lock().unwrap() == text {
+    if text.is_empty() || text.len() > 256 << 10 || !CLIP_SEEN.with(|c| c.borrow_mut().offer(id, &text)) {
         return;
     }
-    *LAST_CLIP.lock().unwrap() = text.clone();
     SESSIONS.with(|s| {
         if let Some(p) = s.borrow().get(id) {
             let _ = p.view.evaluate_script(&format!("window.itdaPaste&&itdaPaste({})", json!(text)));
@@ -713,6 +766,7 @@ fn flush(target: &EventLoopWindowTarget<Wake>) {
         MONITOR_AUTO_FULL.with(|h| {h.borrow_mut().remove(&id);});
         MONITOR_PANES.with(|p| p.borrow_mut().retain(|(owner,_),_| owner!=&id));
         CLIP_SESSIONS.with(|s| s.borrow_mut().remove(&id));
+        CLIP_SEEN.with(|c| c.borrow_mut().closed(&id));
         {
             let mut front = FRONT_SESSION.lock().unwrap();
             if front.as_deref() == Some(id.as_str()) {
@@ -1050,7 +1104,7 @@ pub fn run(quick: Option<String>) {
             TaoEvent::UserEvent(Wake::SshClipboard { id, token, text }) => {
                 // The watcher may have posted just before this session was disabled or closed.
                 if accept_ssh_clipboard(&id, &token) {
-                    apply_remote_clipboard(&text);
+                    apply_remote_clipboard(&id, &text);
                 }
             }
             TaoEvent::UserEvent(Wake::Quit) => {
