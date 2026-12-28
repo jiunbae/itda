@@ -2186,28 +2186,28 @@ mod tests {
     /// Everything a viewer without region video gets, for a fixed course of pictures through
     /// every branch of the pump: compared with what the pump sends without region video in it
     /// (WIRE was recorded by running this same test on the merge's other parent). Video bytes are the
-    /// system encoder's own business: of those only the rectangle, flags and picture size count.
+    /// system encoder's own business: of those only the rectangle, flags and a key frame's size count.
     #[cfg(target_os = "macos")]
     #[test]
     fn without_region_video_the_wire_is_as_before() {
         use super::*;
         const WIRE: &str = "
-| first: video [0, 0, 1920, 1080] flags 1 picture Some((1440, 810))
-| scrolled: video [0, 0, 1920, 1080] flags 0 picture None
+| first: video [0, 0, 1920, 1080] flags 1
+| scrolled: video [0, 0, 1920, 1080] flags 0
 | still: exact 17 161287d4d9c1ddfe
 | caret: exact 2 567077dd736ea196
-| window: video [0, 0, 1920, 1080] flags 0 picture None
-| window: video [0, 0, 1920, 1080] flags 0 picture None
-| window: video [0, 0, 1920, 1080] flags 0 picture None
-| window: video [0, 0, 1920, 1080] flags 0 picture None
-| window: video [0, 0, 1920, 1080] flags 0 picture None
+| window: video [0, 0, 1920, 1080] flags 0
+| window: video [0, 0, 1920, 1080] flags 0
+| window: video [0, 0, 1920, 1080] flags 0
+| window: video [0, 0, 1920, 1080] flags 0
+| window: video [0, 0, 1920, 1080] flags 0
 | caret on video: exact 2 a1b2541186764984
 | still: exact 17 055932d2a89df109
-| window: video [0, 0, 1920, 1080] flags 0 picture None
-| photo: video [0, 0, 1920, 1080] flags 0 picture None
+| window: video [0, 0, 1920, 1080] flags 0
+| photo: video [0, 0, 1920, 1080] flags 0
 | spot in the photo: exact 1 4c0bacac1f60df5a
 | still: exact 17 51aa77608a1690d4
-| asked: video [0, 0, 1920, 1080] flags 0 picture Some((1440, 810))
+| asked: video [0, 0, 1920, 1080] flags 0
 ";
         let (w, h) = (1920, 1080);
         let mut v = Watcher::new(w, h, page(w, h, 0), move |out, rx, cap| {
@@ -2221,7 +2221,11 @@ mod tests {
             let mut mix = |b: &[u8]| b.iter().for_each(|&b| sum = (sum ^ b as u64).wrapping_mul(0x100000001b3));
             for g in got {
                 match g {
-                    Got::Video { at, flags, picture } => wire += &format!(" video {at:?} flags {flags} picture {picture:?}"),
+                    Got::Video { at, flags, picture } => {
+                        // (Some encoders make every picture a key frame, with its size.)
+                        assert!(picture == Some((1440, 810)) || picture.is_none() && !["first", "asked"].contains(&name), "{name}: {picture:?}");
+                        wire += &format!(" video {at:?} flags {flags}");
+                    }
                     Got::Exact { at, bytes } => {
                         n += 1;
                         at.iter().for_each(|v| mix(&(*v as u32).to_be_bytes()));
