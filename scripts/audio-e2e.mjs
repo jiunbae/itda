@@ -149,7 +149,12 @@ try{
  assert.deepEqual(q.qemu.slice(0,2),[FORMAT,ENABLE]);
  q.send(audioData(pcm(480,16384,16384)));await page.waitForTimeout(100);
  assert.equal(await page.evaluate(()=>window.played.length),0,'no sound before a click (the browser holds it)');
- await page.mouse.click(450,400);
+ // It says so, and a touch is enough.
+ await page.waitForFunction(()=>{const t=document.querySelector('#toast');return !t.hidden&&t.textContent.includes('소리');},null,{timeout:6000}).catch(()=>{throw Error('nothing says the sound waits for a click');});
+ const cdp=await context.newCDPSession(page);
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:450,y:400}]});
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ await page.waitForFunction(()=>window.lastAudio.state==='running',null,{timeout:2000}).catch(()=>{throw Error('a touch did not start the sound');});
  q.send(audioData(pcm(480,16384,16384)));
  await page.waitForFunction(()=>window.played.length===1);
  // A Remote Desktop: opened with sound off it says so (the bridge then asks the PC for no
