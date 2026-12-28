@@ -4,15 +4,16 @@
 //! caps sharing at ~9 frames a second.
 //!
 //! `Dup::update` keeps a caller's virtual-desktop buffer current; when duplication isn't
-//! possible (secure desktop, display mode change, a remote session, a rotated display, a
-//! second duplication in this process) it fails and the caller falls back to GDI. HDR and
+//! possible (secure desktop, display mode change, a remote session, a second
+//! duplication in this process) it fails and the caller falls back to GDI. HDR and
 //! 10-bit desktops are handed over converted to 8-bit BGRA.
 
+use crate::turn::{Panel, Turn};
 use windows::core::Interface;
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_MODE_ROTATION_ROTATE90, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::*;
 
 struct Out {
@@ -22,6 +23,17 @@ struct Out {
     staging: Option<ID3D11Texture2D>,
     /// Where this display sits on the desktop.
     rect: RECT,
+    turn: Turn,
+}
+
+/// How Windows says a display is rotated.
+fn turn(r: DXGI_MODE_ROTATION) -> Turn {
+    match r {
+        DXGI_MODE_ROTATION_ROTATE90 => Turn::Quarter,
+        DXGI_MODE_ROTATION_ROTATE180 => Turn::Half,
+        DXGI_MODE_ROTATION_ROTATE270 => Turn::ThreeQuarters,
+        _ => Turn::None,
+    }
 }
 
 pub struct Dup {
@@ -49,9 +61,6 @@ impl Dup {
                     if !desc.AttachedToDesktop.as_bool() {
                         continue;
                     }
-                    if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
-                        return Err("rotated display".into());
-                    }
                     if device.is_none() {
                         D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).map_err(at("device"))?;
                     }
@@ -63,7 +72,7 @@ impl Dup {
                         Err(_) => output.cast::<IDXGIOutput1>().map_err(at("output1"))?.DuplicateOutput(&dev),
                     }
                     .map_err(|e| format!("duplicate {name}: {e}"))?;
-                    outs.push(Out { dup, device: dev, ctx: c, staging: None, rect: desc.DesktopCoordinates });
+                    outs.push(Out { dup, device: dev, ctx: c, staging: None, rect: desc.DesktopCoordinates, turn: turn(desc.Rotation) });
                 }
             }
             if outs.is_empty() {
@@ -103,7 +112,8 @@ impl Dup {
                 return Err(()); // (an 8-bit copy was asked for; the caller falls back to GDI)
             }
             let (tw, th) = (desc.Width as i32, desc.Height as i32);
-            // What changed: moved areas' destinations and dirty rectangles, in display pixels.
+            // What changed: moved areas' destinations and dirty rectangles, in the
+            // panel's pixels (before any rotation).
             self.rects.clear();
             let mut whole = true;
             let mut need = 0u32;
@@ -155,24 +165,9 @@ impl Dup {
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             out.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(|_| ())?;
             let pitch = map.RowPitch as usize / 4;
-            let src = std::slice::from_raw_parts(map.pData as *const u32, pitch * th as usize);
-            // Display pixel (x, y) is buffer pixel (x + dx, y + dy).
-            let (dx, dy) = (out.rect.left - ox, out.rect.top - oy);
+            let panel = Panel { px: std::slice::from_raw_parts(map.pData as *const u32, pitch * th as usize), pitch, w: tw, h: th, turn: out.turn };
             for r in &self.rects {
-                let x0 = r.left.max(0).max(-dx);
-                let x1 = r.right.min(tw).min(w as i32 - dx);
-                let y0 = r.top.max(0).max(-dy);
-                let y1 = r.bottom.min(th).min(h as i32 - dy);
-                if x0 >= x1 || y0 >= y1 {
-                    continue;
-                }
-                for y in y0..y1 {
-                    let s = &src[y as usize * pitch + x0 as usize..y as usize * pitch + x1 as usize];
-                    let o = (y + dy) as usize * w + (x0 + dx) as usize;
-                    for (d, p) in dst[o..o + s.len()].iter_mut().zip(s) {
-                        *d = p & 0x00ff_ffff;
-                    }
-                }
+                panel.copy([r.left, r.top, r.right, r.bottom], dst, w, h, (out.rect.left - ox, out.rect.top - oy));
             }
             out.ctx.Unmap(staging, 0);
             Ok(())
