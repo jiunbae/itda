@@ -1423,7 +1423,15 @@ unsafe fn info(h: HWND) {
         security = if secure { tr!("ui.info.ssh") } else { tr!("ui.info.plain") },
         user = if user.is_empty() { tr!("ui.info.vncPassword") } else { &user },
         monitors = if screens == 0 { tr!("ui.info.noMonitors").to_string() } else { tr!("ui.info.monitors", n = screens) },
-        clipboard = if sh().ext_clip.load(Relaxed) { tr!("ui.info.clipExt") } else { tr!("ui.info.clipBasic") },
+        clipboard = if CLIP_BRIDGE.lock().unwrap().is_some() {
+            tr!("ui.info.clipSsh")
+        } else if clip_needs_ssh() {
+            tr!("ui.info.clipNeedsSsh")
+        } else if sh().ext_clip.load(Relaxed) {
+            tr!("ui.info.clipExt")
+        } else {
+            tr!("ui.info.clipBasic")
+        },
         mb = format!("{:.1}", RX_BYTES.load(Relaxed) as f64 / 1e6),
         time = format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60),
         log = crate::log::path().display(),
@@ -1491,6 +1499,8 @@ unsafe fn clip_out(h: HWND) {
     }
     if let Some(b) = CLIP_BRIDGE.lock().unwrap().as_ref() {
         b.send(&t); // (it skips repeats itself)
+    } else if clip_needs_ssh() && !CLIP_HINTED.swap(true, Relaxed) {
+        toast(h, tr!("ui.toast.clipNeedsSsh"));
     }
     if ui(|u| u.last_clip == t) {
         return;
@@ -1498,6 +1508,13 @@ unsafe fn clip_out(h: HWND) {
     ui(|u| u.last_clip = t.clone());
     crate::clip::send_local(&t);
 }
+/// A Mac's Screen Sharing takes no copied text (see clip::offer_message); the SSH bridge does.
+fn clip_needs_ssh() -> bool {
+    crate::rfb::APPLE.load(Relaxed) && !sh().ext_clip.load(Relaxed)
+}
+/// Said once per connection window.
+static CLIP_HINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The connection is in use: its window, or one of its display windows, is in front.
 unsafe fn in_front(main: HWND) -> bool {
     let fg = GetForegroundWindow();

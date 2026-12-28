@@ -238,6 +238,8 @@ jobs:
         run: node scripts/audio-reconnect-e2e.mjs && AUDIO_POLICY=sticky node scripts/audio-reconnect-e2e.mjs
       - name: Relative pointer lock and the background hint
         run: node scripts/viewer-pointer-e2e.mjs
+      - name: Copied text and a Mac's own Screen Sharing
+        run: node scripts/viewer-mac-clipboard-e2e.mjs
       - name: Hidden viewer paces servers without Continuous Updates
         run: node scripts/viewer-hidden-pacing-e2e.mjs
       - name: Viewer mode diagnostics and drop/reconnect ownership
