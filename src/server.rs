@@ -833,6 +833,32 @@ impl Drops {
     }
 }
 
+/// When to try the video encoder again after it failed. It can fail for a moment (the PC woke
+/// up, the graphics driver restarted), and without it anything that moves goes out losslessly,
+/// slowly. A platform without one is asked less and less often.
+#[derive(Default)]
+struct VideoRetry {
+    at: Option<Instant>,
+    wait: Duration,
+}
+
+const VIDEO_RETRY: Duration = Duration::from_secs(2);
+const VIDEO_RETRY_MOST: Duration = Duration::from_secs(300);
+
+impl VideoRetry {
+    fn failed(&mut self, now: Instant) {
+        // (Long fine since the last try: a new failure, not the same one going on.)
+        let fine = self.at.is_none_or(|at| now.saturating_duration_since(at) > VIDEO_RETRY_MOST);
+        self.wait = if fine { VIDEO_RETRY } else { (self.wait * 2).min(VIDEO_RETRY_MOST) };
+        self.at = Some(now + self.wait);
+    }
+
+    /// Whether video may be used, or tried.
+    fn ready(&self, now: Instant) -> bool {
+        self.at.is_none_or(|at| now >= at)
+    }
+}
+
 /// How long a macOS video pump waits for its next capture: the rest of the frame gap once a
 /// new frame has arrived, else until the fallback poll.
 fn video_wait(gap: Duration, since_capture: Duration, arrived: bool) -> Duration {
@@ -902,11 +928,11 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
     let mut prev: Vec<u32> = Vec::new();
     let mut enc = Encoder::new();
     let mut sizer = crate::enc::Sizer::default();
-    // H.264 for this viewer: the encoder (made when first needed), whether the platform has
-    // one, whether the next video rectangle must reset the viewer's decoder, the last frame
+    // H.264 for this viewer: the encoder (made when first needed), when to try again after it
+    // failed, whether the next video rectangle must reset the viewer's decoder, the last frame
     // painted losslessly, and when the screen last changed.
     let mut video: Option<Video> = None;
-    let mut video_ok = true;
+    let mut video_retry = VideoRetry::default();
     // Its bitrate, adapted to what the link carries (rate.rs).
     let mut rate: Option<crate::rate::Rate> = None;
     // Its picture size, for viewers that scale it up (vscale.rs).
@@ -1204,7 +1230,7 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
             (w & !1, h & !1)
         };
         // (The picture's size, not the screen's: a 5120-wide one is sent smaller.)
-        let want_video = video_ok && encs.contains(&ENC_H264) && coded.0.max(coded.1) <= crate::vscale::MOST;
+        let want_video = video_retry.ready(Instant::now()) && encs.contains(&ENC_H264) && coded.0.max(coded.1) <= crate::vscale::MOST;
         let was_cap = std::mem::replace(&mut bitrate_cap, if encs.contains(&ENC_ITDA_SCALED_VIDEO) && scaler.view_limited() { video_bitrate(coded.0, coded.1) } else { u32::MAX });
         if bitrate_cap != was_cap {
             if let (Some(r), Some(v)) = (rate.as_ref(), video.as_mut().filter(|v| v.size() == coded)) {
@@ -1214,7 +1240,9 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
         if want_video && video.as_ref().map(|v| (v.source(), v.size())) != Some(((w, h), coded)) {
             let was = video.as_ref().filter(|v| v.source() == (w, h)).map_or((w & !1, h & !1), |v| v.size());
             video = platform::video(w, h, coded.0, coded.1);
-            video_ok = video.is_some();
+            if video.is_none() {
+                video_retry.failed(Instant::now());
+            }
             if let Some(v) = video.as_mut() {
                 // A new size: keep what the link has shown it can carry.
                 let r = rate.get_or_insert_with(|| crate::rate::Rate::new(v.bitrate(), Instant::now()));
@@ -1326,7 +1354,8 @@ fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<p
                     }
                     Err(e) => {
                         crate::log!("video encoder failed, back to ZRLE: {e}");
-                        (video, video_ok) = (None, false);
+                        video = None;
+                        video_retry.failed(Instant::now());
                         enc.changes(&mut u, frame, &prev, w, h, true, |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
                     }
                 }
@@ -2700,6 +2729,31 @@ mod tests {
         assert_eq!(video_wait(VIDEO_FRAME, VIDEO_FRAME + ms(5), true), Duration::ZERO);
         // None arrived (or the one named was already taken): don't spin, poll as a fallback.
         assert_eq!(video_wait(VIDEO_FRAME, VIDEO_FRAME + ms(5), false), VIDEO_POLL);
+    }
+
+    #[test]
+    fn a_failed_video_encoder_is_tried_again() {
+        use super::{VideoRetry, VIDEO_RETRY, VIDEO_RETRY_MOST};
+        use std::time::{Duration, Instant};
+        let (mut now, mut r) = (Instant::now(), VideoRetry::default());
+        assert!(r.ready(now));
+        r.failed(now);
+        assert!(!r.ready(now) && r.ready(now + VIDEO_RETRY));
+        // Failing at every try: in an hour, few of them.
+        let end = now + Duration::from_secs(3600);
+        let mut tries = 0;
+        while now < end {
+            now += Duration::from_secs(1);
+            if r.ready(now) {
+                r.failed(now);
+                tries += 1;
+            }
+        }
+        assert!((12..25).contains(&tries), "{tries}");
+        // Fine for long after the last one: a failure then is again tried soon.
+        now += VIDEO_RETRY_MOST * 3;
+        r.failed(now);
+        assert!(r.ready(now + VIDEO_RETRY));
     }
 
     #[test]
