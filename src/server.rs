@@ -906,6 +906,10 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
             if !out.room() && last_change.elapsed() < REFINE {
                 r.held();
             }
+            // (A change is waiting: on a still screen a full window means nothing.)
+            if demand.full() && last_change.elapsed() < REFINE && cap.lock().unwrap().fresh_since(seen) {
+                r.full();
+            }
             if let Some(bps) = r.tick(Instant::now()) {
                 v.set_bitrate(bps.min(bitrate_cap));
                 crate::trace::add("kbps", bps as f32 / 1000.0);
