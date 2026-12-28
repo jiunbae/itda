@@ -78,6 +78,11 @@ impl Rate {
         self.spare
     }
 
+    /// Whether the link carries what it is given: it never filled, or not for a while (`spare`).
+    pub fn roomy(&self) -> bool {
+        self.last_down.is_none() || self.spare
+    }
+
     /// A new encoder whose own starting bitrate is `max` (the screen size changed): keep how
     /// much the link has shown it can take. (A new encoder for the same screen, e.g. at another
     /// picture size (vscale.rs), starts at the same `max`: nothing changes.)
@@ -184,6 +189,19 @@ mod tests {
         let mut r = Rate::new(20_000_000, t);
         assert!(run(&mut r, &mut t, 10, 30 * MS, false).is_empty());
         assert_eq!(r.bitrate(), 20_000_000);
+    }
+
+    #[test]
+    fn a_link_is_roomy_until_it_fills_and_again_after_a_quiet_while() {
+        let mut t = Instant::now();
+        let mut r = Rate::new(4_000_000, t);
+        assert!(r.roomy());
+        run(&mut r, &mut t, 2, 30 * MS, false);
+        assert!(r.roomy());
+        run(&mut r, &mut t, 1, 30 * MS, true);
+        assert!(!r.roomy());
+        let back = (1..60).find(|_| { run(&mut r, &mut t, 1, 30 * MS, false); r.roomy() });
+        assert!(back.is_some_and(|s| s >= SPARE_AFTER.as_secs() as i32), "{back:?}");
     }
 
     #[test]
