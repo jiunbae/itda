@@ -72,6 +72,8 @@ pub struct Shared {
     /// Displays reported by the server; empty if it doesn't support ExtendedDesktopSize.
     pub screens: Mutex<Vec<Screen>>,
     pub ext_clip: AtomicBool,
+    /// The most bytes of text the server takes without having asked for them.
+    pub clip_unasked: AtomicU32,
     pub clipboard: Mutex<crate::clip::Clipboard>,
     pub cursor: Mutex<Option<Cursor>>,
     pub error: Mutex<Option<String>>,
@@ -123,6 +125,7 @@ pub fn init(out: TcpStream, w: u16, h: u16) -> io::Result<()> {
         fb: Mutex::new(fb),
         screens: Mutex::new(Vec::new()),
         ext_clip: AtomicBool::new(false),
+        clip_unasked: AtomicU32::new(0),
         clipboard: Mutex::default(),
         cursor: Mutex::new(None),
         error: Mutex::new(None),
@@ -402,6 +405,7 @@ pub fn spawn(mut reader: BufReader<Rx>, dial: Dial, creds: Creds) {
                 Ok(sess) => {
                     s.sock.store(sess.writer.as_raw_socket(), Relaxed);
                     s.ext_clip.store(false, Relaxed);
+                    s.clip_unasked.store(0, Relaxed);
                     s.video_seen.store(false, SeqCst);
                     s.win_key.store(false, Relaxed);
                     s.scale_told.store(1000, SeqCst);

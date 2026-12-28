@@ -1521,6 +1521,13 @@ unsafe fn clip_message(h: HWND, m: u32, wp: WPARAM, read: unsafe fn(HWND)) -> bo
 
 /// Local clipboard changed (or we regained focus): offer it to the Mac if it's new.
 unsafe fn clip_out(h: HWND) {
+    clip_send(h, false);
+}
+/// The same just before a key that pastes it.
+unsafe fn clip_ahead(h: HWND) {
+    clip_send(h, true);
+}
+unsafe fn clip_send(h: HWND, pasting: bool) {
     if sh().clipboard.lock().unwrap().generation().is_none() || GetClipboardOwner() == h {
         return;
     }
@@ -1543,7 +1550,7 @@ unsafe fn clip_out(h: HWND) {
         return;
     }
     ui(|u| u.last_clip = t.clone());
-    crate::clip::send_local(&t);
+    crate::clip::send_local(&t, pasting);
 }
 /// A Mac's Screen Sharing takes no copied text (see clip::offer_message); the SSH bridge does.
 fn clip_needs_ssh() -> bool {
@@ -2094,10 +2101,10 @@ unsafe fn key(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> bool {
     }
     if press {
         // Pasting what a program (dictation, a snippet tool) copied just before it sent the key:
-        // the text must get there first.
+        // the text must get there first. (Over SSH, to a Mac, the two can still cross.)
         let mods = [down(VK_CONTROL), down(VK_SHIFT), WIN_KEYS.lock().unwrap().iter().any(|k| k.is_some())];
         if pastes(vk, mods) {
-            clip_now(sh().hwnd.load(Relaxed) as HWND, clip_out);
+            clip_now(sh().hwnd.load(Relaxed) as HWND, clip_ahead);
         }
         if let Some(sym) = keys::keysym(vk, scan, ext, SWAP.load(Relaxed)) {
             let conn = sh().key_on(true, sym);
