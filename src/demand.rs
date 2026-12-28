@@ -156,6 +156,11 @@ impl Demand {
         self.want
     }
 
+    /// Pushed updates are waiting for acknowledgements: a change can't go out now.
+    pub fn full(&self) -> bool {
+        self.region.is_some() && self.due().is_none()
+    }
+
     /// Ack delays since the last call.
     pub fn take_acks(&mut self) -> Vec<Duration> {
         std::mem::take(&mut self.acks)
@@ -243,6 +248,7 @@ mod tests {
         let mut d = Demand::default();
         on(&mut d);
         assert_eq!(d.due(), Some(true), "pushes without a request");
+        assert!(!d.full());
         d.request(true); // incremental requests are ignored
         let mut out = Vec::new();
         for n in 1..=MAX_FRAMES as u32 {
