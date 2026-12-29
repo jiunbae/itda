@@ -161,8 +161,8 @@ impl Rate {
         self.cur
     }
 
-    /// The encoder now in use takes at most `most` whatever `bitrate` says (a small picture, or
-    /// only a part of the screen): trying a lower one starts from there.
+    /// The encoder now in use takes at most `most` whatever `bitrate` says (a small picture):
+    /// trying a lower one starts from there.
     pub fn limit(&mut self, most: u32) {
         self.limit = most;
     }
@@ -172,11 +172,6 @@ impl Rate {
     /// on a link that fills: such pictures come in one burst, and each waits for the whole one.
     pub fn spare(&self) -> bool {
         self.spare
-    }
-
-    /// Whether the link carries what it is given: it never filled, or not for a while (`spare`).
-    pub fn roomy(&self) -> bool {
-        self.last_down.is_none() || self.spare
     }
 
     /// A new encoder whose own starting bitrate is `max` (the screen size changed): keep how
@@ -386,6 +381,13 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
+    impl Rate {
+        /// The link carries what it is given: it never filled, or not for a while.
+        fn roomy(&self) -> bool {
+            self.last_down.is_none() || self.spare
+        }
+    }
+
     /// Run `secs` seconds of 60 acks a second at `delay`, ticking as the pump would.
     fn run(r: &mut Rate, t: &mut Instant, secs: u32, delay: Duration, held: bool) -> Vec<u32> {
         let mut changes = Vec::new();
@@ -406,19 +408,6 @@ mod tests {
         let mut r = Rate::new(20_000_000, t);
         assert!(run(&mut r, &mut t, 10, 30 * MS, false).is_empty());
         assert_eq!(r.bitrate(), 20_000_000);
-    }
-
-    #[test]
-    fn a_link_is_roomy_until_it_fills_and_again_after_a_quiet_while() {
-        let mut t = Instant::now();
-        let mut r = Rate::new(4_000_000, t);
-        assert!(r.roomy());
-        run(&mut r, &mut t, 2, 30 * MS, false);
-        assert!(r.roomy());
-        run(&mut r, &mut t, 1, 30 * MS, true);
-        assert!(!r.roomy());
-        let back = (1..60).find(|_| { run(&mut r, &mut t, 1, 30 * MS, false); r.roomy() });
-        assert!(back.is_some_and(|s| s >= SPARE_AFTER.as_secs() as i32), "{back:?}");
     }
 
     #[test]
@@ -598,7 +587,7 @@ mod tests {
 
     #[test]
     fn a_try_starts_from_what_the_encoder_takes() {
-        // A box of a 4K screen: its encoder never uses more than 3 of the 16 Mbit/s.
+        // A 4K screen in a small window: its encoder never uses more than 3 of the 16 Mbit/s.
         let mut t = Instant::now();
         let mut r = Rate::new(16_000_000, t);
         r.limit(3_000_000);

@@ -1,8 +1,8 @@
-//! Region video against whole-screen video over an emulated link: a synthetic screen, the real
+//! The shared screen over an emulated link: a synthetic screen, the real
 //! pump and encoder, a TCP-like link in user space and a viewer that acknowledges like a real
 //! one. What arrived is decoded afterwards (ffmpeg), so decoding costs the run nothing.
 //! One run a process, set by ITDA_L_* (see `run`):
-//! ITDA_L_MODE=region cargo test --release link_run -- --ignored --nocapture
+//! ITDA_L_LINK=c cargo test --release link_run -- --ignored --nocapture
 
 use super::*;
 use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType};
@@ -382,7 +382,7 @@ fn judge(got: &[Arrived], s: &Scene, sent: &[f64], from: f64, to: f64, back: Opt
         sharp / (to - from) * 100.0, all_bytes as f64 * 8e-6 / (to - from), video_bytes as f64 * 8e-6 / (to - from))
 }
 
-/// ITDA_L_MODE=whole|region|none (none: the screen is drawn, nobody watches), ITDA_L_SIZE=1080|2160,
+/// ITDA_L_MODE=whole|none (none: the screen is drawn, nobody watches), ITDA_L_SIZE=1080|2160,
 /// ITDA_L_SCENE=window|mixed|scroll|caret, ITDA_L_LINK=a|b|c|d|drop, ITDA_L_NOISY=0|1, ITDA_L_SEED, ITDA_L_SECS,
 /// ITDA_L_JUDGE=0 to only count CPU and memory.
 #[test]
@@ -424,9 +424,9 @@ fn link_run() {
         for (fd, name, size) in [(served.as_raw_fd(), 0x1001, 128 << 10), (far.as_raw_fd(), 0x1002, 32 << 10)] {
             assert_eq!(unsafe { setsockopt(fd, 0xffff, name, &size, 4) }, 0);
         }
-        let (cap, woken, region) = (cap.clone(), woken.clone(), mode == "region");
+        let (cap, woken) = (cap.clone(), woken.clone());
         worker = Some(std::thread::spawn(move || {
-            let _ = pump_with(&Outbox::new(served).unwrap(), &rx, &woken, &cap, (s.w, s.h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), region.then(|| Regional::new(true)), platform::video);
+            let _ = pump(&Outbox::new(served).unwrap(), &rx, &woken, &cap, (s.w, s.h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0));
         }));
         let (packets, arriving) = channel();
         std::thread::spawn(move || carry(far, packets, link, start, seed));
