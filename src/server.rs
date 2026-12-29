@@ -675,6 +675,8 @@ pub(crate) trait VideoEncode: Send {
     }
 }
 pub(crate) type Video = Box<dyn VideoEncode>;
+/// Makes one, for a screen's size and the picture's (`platform::video`).
+type MakeVideo = fn(usize, usize, usize, usize) -> Option<Video>;
 
 /// Server → client: capture, diff, encode, send.
 /// Frames the encoder gave nothing for. Skipping them is right for a rate-control drop, which
@@ -702,6 +704,32 @@ impl Drops {
     /// The encoder gave a picture.
     fn clear(&mut self) {
         self.since = None;
+    }
+}
+
+/// When to try the video encoder again after it failed. It can fail for a moment (the PC woke
+/// up, the graphics driver restarted), and without it anything that moves goes out losslessly,
+/// slowly. A platform without one is asked less and less often.
+#[derive(Default)]
+struct VideoRetry {
+    at: Option<Instant>,
+    wait: Duration,
+}
+
+const VIDEO_RETRY: Duration = Duration::from_secs(2);
+const VIDEO_RETRY_MOST: Duration = Duration::from_secs(300);
+
+impl VideoRetry {
+    fn failed(&mut self, now: Instant) {
+        // (Long fine since the last try: a new failure, not the same one going on.)
+        let fine = self.at.is_none_or(|at| now.saturating_duration_since(at) > VIDEO_RETRY_MOST);
+        self.wait = if fine { VIDEO_RETRY } else { (self.wait * 2).min(VIDEO_RETRY_MOST) };
+        self.at = Some(now + self.wait);
+    }
+
+    /// Whether video may be used, or tried.
+    fn ready(&self, now: Instant) -> bool {
+        self.at.is_none_or(|at| now >= at)
     }
 }
 
@@ -747,7 +775,13 @@ fn sound_waker(tx: Sender<Msg>) -> SoundWaker {
     }
 }
 
-fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platform::Capture>, mut size: (usize, usize), stop: &AtomicBool, view_only: bool, steer: &Steer, sound: SoundWaker) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platform::Capture>, size: (usize, usize), stop: &AtomicBool, view_only: bool, steer: &Steer, sound: SoundWaker) -> io::Result<()> {
+    pump_with(out, rx, woken, cap, size, stop, view_only, steer, sound, platform::video)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pump_with(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platform::Capture>, mut size: (usize, usize), stop: &AtomicBool, view_only: bool, steer: &Steer, sound: SoundWaker, make: MakeVideo) -> io::Result<()> {
     let mut pf = PixelFormat::parse(&PIXEL_FORMAT);
     let mut encs: Vec<i32> = Vec::new();
     let mut demand = Demand::default();
@@ -767,11 +801,11 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
     let mut prev: Vec<u32> = Vec::new();
     let mut enc = Encoder::new();
     let mut sizer = crate::enc::Sizer::default();
-    // H.264 for this viewer: the encoder (made when first needed), whether the platform has
-    // one, whether the next video rectangle must reset the viewer's decoder, the last frame
+    // H.264 for this viewer: the encoder (made when first needed), when to try again after it
+    // failed, whether the next video rectangle must reset the viewer's decoder, the last frame
     // painted losslessly, and when the screen last changed.
     let mut video: Option<Video> = None;
-    let mut video_ok = true;
+    let mut video_retry = VideoRetry::default();
     // Its bitrate, adapted to what the link carries (rate.rs).
     let mut rate: Option<crate::rate::Rate> = None;
     // Its picture size, for viewers that scale it up (vscale.rs).
@@ -906,6 +940,11 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
             if !out.room() && last_change.elapsed() < REFINE {
                 r.held();
             }
+            // (A change is waiting: on a still screen a full window means nothing.)
+            if demand.full() && last_change.elapsed() < REFINE && cap.lock().unwrap().fresh_since(seen) {
+                r.full();
+            }
+            r.limit(bitrate_cap);
             if let Some(bps) = r.tick(Instant::now()) {
                 v.set_bitrate(bps.min(bitrate_cap));
                 crate::trace::add("kbps", bps as f32 / 1000.0);
@@ -1056,7 +1095,7 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
             (w & !1, h & !1)
         };
         // (The picture's size, not the screen's: a 5120-wide one is sent smaller.)
-        let want_video = video_ok && encs.contains(&ENC_H264) && coded.0.max(coded.1) <= crate::vscale::MOST;
+        let want_video = video_retry.ready(Instant::now()) && encs.contains(&ENC_H264) && coded.0.max(coded.1) <= crate::vscale::MOST;
         let was_cap = std::mem::replace(&mut bitrate_cap, if encs.contains(&ENC_ITDA_SCALED_VIDEO) && scaler.view_limited() { video_bitrate(coded.0, coded.1) } else { u32::MAX });
         if bitrate_cap != was_cap {
             if let (Some(r), Some(v)) = (rate.as_ref(), video.as_mut().filter(|v| v.size() == coded)) {
@@ -1065,8 +1104,10 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         }
         if want_video && video.as_ref().map(|v| (v.source(), v.size())) != Some(((w, h), coded)) {
             let was = video.as_ref().filter(|v| v.source() == (w, h)).map_or((w & !1, h & !1), |v| v.size());
-            video = platform::video(w, h, coded.0, coded.1);
-            video_ok = video.is_some();
+            video = make(w, h, coded.0, coded.1);
+            if video.is_none() {
+                video_retry.failed(Instant::now());
+            }
             if let Some(v) = video.as_mut() {
                 // A new size: keep what the link has shown it can carry.
                 let r = rate.get_or_insert_with(|| crate::rate::Rate::new(v.bitrate(), Instant::now()));
@@ -1145,7 +1186,8 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
                     }
                     Err(e) => {
                         crate::log!("video encoder failed, back to ZRLE: {e}");
-                        (video, video_ok) = (None, false);
+                        video = None;
+                        video_retry.failed(Instant::now());
                         enc.changes(&mut u, frame, &prev, w, h, true, |x, y, tw, th| demand.covers(x, y, tw, th), &pf, zrle)?;
                     }
                 }
@@ -1181,6 +1223,9 @@ fn pump(out: &Outbox, rx: &Receiver<Msg>, woken: &AtomicBool, cap: &Mutex<platfo
         prev.extend_from_slice(frame);
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod linktest;
 
 #[cfg(test)]
 mod tests {
@@ -1658,6 +1703,8 @@ mod tests {
         /// The last update's lossless rectangles as they came, and their area.
         exact: Vec<u8>,
         area: usize,
+        /// The last video rectangle's.
+        flags: u32,
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -1673,7 +1720,7 @@ mod tests {
             let pumped = cap.clone();
             let worker = Some(std::thread::spawn(move || run_pump(Outbox::new(served).unwrap(), rx, pumped)));
             tx.send(Msg::Encodings(vec![ENC_H264, ENC_ITDA_SCALED_VIDEO, ENC_ZRLE])).unwrap();
-            Watcher { w, h, cap, tx, socket, worker, z: flate2::Decompress::new(true), shown: vec![None; w * h], exact: Vec::new(), area: 0 }
+            Watcher { w, h, cap, tx, socket, worker, z: flate2::Decompress::new(true), shown: vec![None; w * h], exact: Vec::new(), area: 0, flags: 0 }
         }
 
         /// Show `px` (or the same picture still) and take the next update: was there video in it?
@@ -1698,7 +1745,9 @@ mod tests {
             let (x, y, w, h) = (u(0), u(2), u(4), u(6));
             let len = u32::from_be_bytes(msg[12..16].try_into().unwrap()) as usize;
             if i32::from_be_bytes(msg[8..12].try_into().unwrap()) == ENC_H264 {
-                self.socket.read_exact(&mut vec![0; 4 + len]).unwrap();
+                let mut data = vec![0; 4 + len];
+                self.socket.read_exact(&mut data).unwrap();
+                self.flags = u32::from_be_bytes(data[..4].try_into().unwrap());
                 (y..y + h).for_each(|r| self.shown[r * self.w + x..][..w].fill(None));
                 return true;
             }
@@ -2303,6 +2352,102 @@ mod tests {
         assert_eq!(video_wait(VIDEO_FRAME, VIDEO_FRAME + ms(5), true), Duration::ZERO);
         // None arrived (or the one named was already taken): don't spin, poll as a fallback.
         assert_eq!(video_wait(VIDEO_FRAME, VIDEO_FRAME + ms(5), false), VIDEO_POLL);
+    }
+
+    #[test]
+    fn a_failed_video_encoder_is_tried_again() {
+        use super::{VideoRetry, VIDEO_RETRY, VIDEO_RETRY_MOST};
+        use std::time::{Duration, Instant};
+        let (mut now, mut r) = (Instant::now(), VideoRetry::default());
+        assert!(r.ready(now));
+        r.failed(now);
+        assert!(!r.ready(now) && r.ready(now + VIDEO_RETRY));
+        // Failing at every try: in an hour, few of them.
+        let end = now + Duration::from_secs(3600);
+        let mut tries = 0;
+        while now < end {
+            now += Duration::from_secs(1);
+            if r.ready(now) {
+                r.failed(now);
+                tries += 1;
+            }
+        }
+        assert!((12..25).contains(&tries), "{tries}");
+        // Fine for long after the last one: a failure then is again tried soon.
+        now += VIDEO_RETRY_MOST * 3;
+        r.failed(now);
+        assert!(r.ready(now + VIDEO_RETRY));
+    }
+
+    /// A real encoder that fails at its third picture, the first time one is made; the next one
+    /// is only made at the second try.
+    #[cfg(any(windows, target_os = "macos"))]
+    mod failing {
+        use super::super::{platform, Video, VideoEncode};
+        use std::cell::Cell;
+        thread_local!(static MADE: Cell<u32> = const { Cell::new(0) });
+
+        struct Failing(Video, u32);
+        impl VideoEncode for Failing {
+            fn size(&self) -> (usize, usize) { self.0.size() }
+            fn source(&self) -> (usize, usize) { self.0.source() }
+            fn encode(&mut self, px: &[u32], stride: usize, key: bool) -> std::io::Result<Vec<u8>> {
+                self.1 += 1;
+                if self.1 >= 3 { Err(std::io::Error::other("the driver restarted")) } else { self.0.encode(px, stride, key) }
+            }
+            fn bitrate(&self) -> u32 { self.0.bitrate() }
+            fn set_bitrate(&mut self, bps: u32) { self.0.set_bitrate(bps) }
+        }
+
+        pub fn any(w: usize, h: usize, vw: usize, vh: usize) -> Option<Video> {
+            let v = platform::video(w, h, vw, vh)?;
+            match MADE.replace(MADE.get() + 1) {
+                0 => Some(Box::new(Failing(v, 0))),
+                1 => None,
+                _ => Some(v),
+            }
+        }
+    }
+
+    /// The pump itself: video, the encoder fails, lossless pictures, and video again (a new
+    /// stream) once a try succeeds.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn video_comes_back_after_the_encoder_failed() {
+        use super::*;
+        let (w, h) = (640, 360);
+        if platform::video(w, h, w, h).is_none() {
+            return eprintln!("skipped: no H.264 encoder here");
+        }
+        let mut v = Watcher::new(w, h, page(w, h, 0), move |out, rx, cap| {
+            pump_with(&out, &rx, &AtomicBool::new(false), &cap, (w, h), &AtomicBool::new(false), true, &Default::default(), sound_waker(channel().0), failing::any).unwrap();
+        });
+        assert!(v.next(None, false));
+        let (mut failed, mut scroll) = (None, 0);
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < VIDEO_RETRY * 10, "no video any more");
+            scroll += 1;
+            let px = page(w, h, scroll % 20);
+            let asked = Instant::now(); // (the encoder fails after this)
+            let flags = v.next(Some(&px), true).then_some(v.flags);
+            match (failed, flags) {
+                (None, Some(_)) => {}
+                (None, None) => {
+                    // (Everything: what video painted before isn't exact.)
+                    assert!(v.shows(&px), "not all repainted after the failure");
+                    failed = Some(asked);
+                }
+                (Some(_), None) => assert!(v.shows(&px)),
+                (Some(at), Some(flags)) => {
+                    // The first try fails too: the second comes twice as long after it.
+                    assert!(at.elapsed() >= VIDEO_RETRY * 3, "back after {:?}", at.elapsed());
+                    assert_eq!(flags & crate::enc::H264_RESET, crate::enc::H264_RESET, "a stream the viewer can start with");
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     #[test]

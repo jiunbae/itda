@@ -969,6 +969,7 @@ I18N.add('en', {
   'viewer.toast.rdpSoundReconnect': 'Sound on. Reconnecting to get the PC’s sound…',
   'viewer.toast.driveReady': 'The PC’s Itda drive is this Mac’s Itda folder',
   'viewer.toast.soundOn': 'Sound on',
+  'viewer.toast.soundWaiting': 'Click or tap the screen once to hear the sound',
   'viewer.toast.soundOff': 'Sound off',
   'viewer.toast.noRemoteSound.mac': 'This connection can’t carry the Mac’s sound',
   'viewer.toast.noRemoteSound.pc': 'This connection can’t carry the PC’s sound',

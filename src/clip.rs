@@ -66,12 +66,35 @@ fn ext_msg(flags: u32, data: &[u8]) -> Vec<u8> {
     m
 }
 
-/// UI side: the local clipboard changed (text uses \n line endings on the wire).
-pub fn send_local(text: &str) {
+fn provide(t: &str) -> Vec<u8> {
+    let mut inner = ((t.len() + 1) as u32).to_be_bytes().to_vec();
+    inner.extend_from_slice(t.as_bytes());
+    inner.push(0);
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let _ = z.write_all(&inner);
+    ext_msg(PROVIDE | TEXT, &z.finish().unwrap_or_default())
+}
+
+/// The most text a server takes without having asked, from its capabilities (the flags, then a
+/// size for each format; text is the first one).
+fn unasked(flags: u32, sizes: &[u8]) -> u32 {
+    if flags & TEXT == 0 || flags & PROVIDE == 0 {
+        return 0;
+    }
+    sizes.first_chunk().map_or(0, |b| u32::from_be_bytes(*b))
+}
+
+/// UI side: the local clipboard changed (text uses \n line endings on the wire). `pasting`: a
+/// key that pastes it goes out next, so send the text itself if the server takes that, not only
+/// word of it, which the server answers a round trip later.
+pub fn send_local(text: &str, pasting: bool) {
     let s = sh();
     let t = text.replace("\r\n", "\n");
     let Some(generation) = s.clipboard.lock().unwrap().offer(t.clone()) else { return };
-    if let Some(m) = offer_message(t, s.ext_clip.load(Relaxed), crate::rfb::APPLE.load(Relaxed)) {
+    let extended = s.ext_clip.load(Relaxed);
+    if pasting && extended && t.len() < s.clip_unasked.load(Relaxed) as usize {
+        s.send_clipboard(generation, &provide(&t));
+    } else if let Some(m) = offer_message(t, extended, crate::rfb::APPLE.load(Relaxed)) {
         s.send_clipboard(generation, &m);
     }
 }
@@ -124,6 +147,7 @@ pub fn on_extended(s: &Shared, generation: Option<u64>, p: &[u8]) {
     if flags & CAPS != 0 {
         crate::log!("extended clipboard supported (server caps {flags:#010x})");
         s.ext_clip.store(true, Relaxed);
+        s.clip_unasked.store(unasked(flags, data), Relaxed);
         s.send(&ext_msg(CAPS | TEXT | REQUEST | PEEK | NOTIFY | PROVIDE, &MAX_TEXT.to_be_bytes()));
         return;
     }
@@ -143,12 +167,7 @@ pub fn on_extended(s: &Shared, generation: Option<u64>, p: &[u8]) {
     };
     if flags & REQUEST != 0 && flags & TEXT != 0 {
         let Some(t) = outgoing else { return };
-        let mut inner = ((t.len() + 1) as u32).to_be_bytes().to_vec();
-        inner.extend_from_slice(t.as_bytes());
-        inner.push(0);
-        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
-        let _ = z.write_all(&inner);
-        s.send_clipboard(generation, &ext_msg(PROVIDE | TEXT, &z.finish().unwrap_or_default()));
+        s.send_clipboard(generation, &provide(&t));
     } else if flags & PEEK != 0 {
         s.send_clipboard(generation, &ext_msg(NOTIFY | formats, &[]));
     } else if flags & NOTIFY != 0 {
@@ -180,6 +199,19 @@ mod tests {
         assert_eq!(offer(false, false).as_deref(), Some(&b"\x06\0\0\0\0\0\0\x02hi"[..]));
         assert!(offer(true, false).is_some());
         assert_eq!(offer(false, true), None, "macOS Screen Sharing would empty its clipboard");
+    }
+
+    #[test]
+    fn text_sent_unasked_only_as_the_server_takes_it() {
+        let all = CAPS | TEXT | REQUEST | PEEK | NOTIFY | PROVIDE;
+        assert_eq!(unasked(all, &MAX_TEXT.to_be_bytes()), MAX_TEXT);
+        assert_eq!(unasked(all & !PROVIDE, &MAX_TEXT.to_be_bytes()), 0);
+        assert_eq!(unasked(all & !TEXT, &MAX_TEXT.to_be_bytes()), 0);
+        assert_eq!(unasked(all, &[]), 0);
+        // What it gets is what a share reads.
+        let m = provide("새 글");
+        assert_eq!(m[8..12], (PROVIDE | TEXT).to_be_bytes());
+        assert_eq!(crate::rfb::clip_text(&m[12..]).as_deref(), Some("새 글"));
     }
 
     #[test]

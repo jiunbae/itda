@@ -844,6 +844,8 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     return null;
   });
   let name = '';
+  // (Once the computer says it has sound, however long after connecting.)
+  rfb.addEventListener('audiosupport', () => soundWaitingSoon(rfb), { once: true });
   rfb.addEventListener('desktopname', (e) => { name = (e.detail && e.detail.name) || ''; });
   rfb.addEventListener('connect', () => {
     if (S.rfb !== rfb) return;
@@ -1736,7 +1738,13 @@ function audioCheckSoon(r) {
   clearTimeout(S.audioCheck);
   S.audioCheck = setTimeout(() => { if (S.rfb === r && S.audio && !r._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, 4000);
 }
-for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (S.audio) S.rfb?.itdaAudioResume?.(); }, true);
+// Sound remembered as on, in a page nobody has clicked yet: the button says on, yet the browser
+// keeps it silent.
+function soundWaitingSoon(r) {
+  setTimeout(() => { if (S.rfb === r && S.audio && r.itdaAudioWaiting?.()) toast(T('viewer.toast.soundWaiting')); }, 2500);
+}
+// (By the HTML standard a finger counts as the person's act when it lifts, a mouse when it presses.)
+for (const ev of ['pointerdown', 'pointerup', 'touchend', 'keydown']) document.addEventListener(ev, () => { if (S.audio) S.rfb?.itdaAudioResume?.(); }, true);
 
 // [keys shown, the description's message ID, keysyms]
 const COMBOS = [

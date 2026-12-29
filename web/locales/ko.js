@@ -969,6 +969,7 @@ I18N.add('ko', {
   'viewer.toast.rdpSoundReconnect': '소리를 켰습니다. PC 소리를 받으려고 다시 연결합니다…',
   'viewer.toast.driveReady': 'PC의 Itda 드라이브가 이 Mac의 Itda 폴더입니다',
   'viewer.toast.soundOn': '소리 켜짐',
+  'viewer.toast.soundWaiting': '화면을 한 번 누르면 소리가 들립니다',
   'viewer.toast.soundOff': '소리 꺼짐',
   'viewer.toast.noRemoteSound.mac': '이 연결에서는 Mac의 소리를 받을 수 없습니다',
   'viewer.toast.noRemoteSound.pc': '이 연결에서는 PC의 소리를 받을 수 없습니다',

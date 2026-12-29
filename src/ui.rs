@@ -72,6 +72,7 @@ const TB_MORE: usize = 0x920;
 
 const CF_UNICODETEXT: u32 = 13;
 const TIMER_TICK: usize = 1;
+const TIMER_CLIP: usize = 2;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 
 const CMD: u32 = keys::XK_SUPER_L;
@@ -573,9 +574,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             }
         }
-        WM_CLIPBOARDUPDATE => clip_out(h),
+        WM_CLIPBOARDUPDATE | WM_TIMER if clip_message(h, m, wp, clip_out) => {}
         WM_SETFOCUS => {
-            clip_out(h);
+            if !COPYING.get() {
+                clip_out(h); // (else the timer does)
+            }
             update_view();
             return DefWindowProcW(h, m, wp, lp);
         }
@@ -1286,7 +1289,9 @@ unsafe extern "system" fn child_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
     match m {
         // A display window coming forward offers the clipboard like the main window does.
         WM_SETFOCUS => {
-            clip_out(sh().hwnd.load(Relaxed) as HWND);
+            if !COPYING.get() {
+                clip_out(sh().hwnd.load(Relaxed) as HWND);
+            }
             update_view();
             return DefWindowProcW(h, m, wp, lp);
         }
@@ -1482,8 +1487,47 @@ unsafe fn set_clipboard(h: HWND, text: &str) {
     CloseClipboard();
 }
 
+/// How long the clipboard must stay as it is before a copy is read.
+const COPY_DONE_MS: u32 = 100;
+
+/// A program put something on the clipboard: `clip_out` once it is done. Many (whatever copies
+/// through OLE) first only promise the text, then open the clipboard again to put it there.
+/// Reading in between asks the program for the text while it waits for us to close the
+/// clipboard: neither gets on until it gives up, a second later, and its copy fails.
+unsafe fn copied(h: HWND) {
+    COPYING.set(true);
+    SetTimer(h, TIMER_CLIP, COPY_DONE_MS, None); // (from the start again with each change)
+}
+thread_local! {
+    /// A copy waits to be read (`copied`).
+    static COPYING: Cell<bool> = const { Cell::new(false) };
+}
+/// Read the copy that waits, if any.
+unsafe fn clip_now(h: HWND, read: unsafe fn(HWND)) {
+    if COPYING.replace(false) {
+        KillTimer(h, TIMER_CLIP);
+        read(h);
+    }
+}
+/// A change of the clipboard, or the timer after it. False: another message.
+unsafe fn clip_message(h: HWND, m: u32, wp: WPARAM, read: unsafe fn(HWND)) -> bool {
+    match m {
+        WM_CLIPBOARDUPDATE => copied(h),
+        WM_TIMER if wp == TIMER_CLIP => clip_now(h, read),
+        _ => return false,
+    }
+    true
+}
+
 /// Local clipboard changed (or we regained focus): offer it to the Mac if it's new.
 unsafe fn clip_out(h: HWND) {
+    clip_send(h, false);
+}
+/// The same just before a key that pastes it.
+unsafe fn clip_ahead(h: HWND) {
+    clip_send(h, true);
+}
+unsafe fn clip_send(h: HWND, pasting: bool) {
     if sh().clipboard.lock().unwrap().generation().is_none() || GetClipboardOwner() == h {
         return;
     }
@@ -1506,7 +1550,7 @@ unsafe fn clip_out(h: HWND) {
         return;
     }
     ui(|u| u.last_clip = t.clone());
-    crate::clip::send_local(&t);
+    crate::clip::send_local(&t, pasting);
 }
 /// A Mac's Screen Sharing takes no copied text (see clip::offer_message); the SSH bridge does.
 fn clip_needs_ssh() -> bool {
@@ -2001,6 +2045,11 @@ fn down(vk: u16) -> bool {
     unsafe { GetKeyState(vk as i32) < 0 }
 }
 
+/// Ctrl+V, Win+V or Shift+Insert, with [Ctrl, Shift, Win] held.
+fn pastes(vk: u32, [ctrl, shift, win]: [bool; 3]) -> bool {
+    vk == 0x56 && (ctrl || win) || vk == VK_INSERT as u32 && shift
+}
+
 /// Returns false when Windows should handle the key instead.
 unsafe fn key(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> bool {
     let vk = wp as u32;
@@ -2051,6 +2100,12 @@ unsafe fn key(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> bool {
         return true;
     }
     if press {
+        // Pasting what a program (dictation, a snippet tool) copied just before it sent the key:
+        // the text must get there first. (Over SSH, to a Mac, the two can still cross.)
+        let mods = [down(VK_CONTROL), down(VK_SHIFT), WIN_KEYS.lock().unwrap().iter().any(|k| k.is_some())];
+        if pastes(vk, mods) {
+            clip_now(sh().hwnd.load(Relaxed) as HWND, clip_ahead);
+        }
         if let Some(sym) = keys::keysym(vk, scan, ext, SWAP.load(Relaxed)) {
             let conn = sh().key_on(true, sym);
             ui(|u| u.keys.insert(id, (sym, conn)));
@@ -2254,6 +2309,106 @@ mod tests {
         assert_eq!(area, 3841 * 2161);
         assert_eq!(split(3, 2, 10), None, "too small to split");
         assert_eq!(LAYOUTS.len(), 5);
+    }
+
+    #[test]
+    fn keys_that_paste() {
+        let (none, ctrl, shift, win) = ([false; 3], [true, false, false], [false, true, false], [false, false, true]);
+        assert!(pastes(0x56, ctrl) && pastes(0x56, win) && pastes(0x56, [true, true, false]) && pastes(VK_INSERT as u32, shift));
+        assert!(!pastes(0x56, none) && !pastes(0x56, shift) && !pastes(VK_INSERT as u32, none) && !pastes(0x43, ctrl));
+    }
+
+    thread_local! {
+        /// Read at the change itself, as before `copied`; and what was read.
+        static AT_ONCE: Cell<bool> = const { Cell::new(false) };
+        static READ: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn reader(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        unsafe fn read(h: HWND) {
+            let t = get_clipboard(h);
+            READ.with_borrow_mut(|r| r.push(t));
+        }
+        if m == WM_CLIPBOARDUPDATE && AT_ONCE.get() {
+            read(h);
+        } else if !clip_message(h, m, wp, read) {
+            return DefWindowProcW(h, m, wp, lp);
+        }
+        0
+    }
+
+    unsafe fn message_window(class: &str) -> HWND {
+        let h = CreateWindowExW(0, wide(class).as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null());
+        assert!(!h.is_null());
+        h
+    }
+
+    /// Copies as .NET's Clipboard.SetText does: promise the text, then put it there, trying to
+    /// open the clipboard ten times without answering messages. Whether it could. `after`: only
+    /// once another program has it open.
+    unsafe fn copy_in_two_steps(text: &str, after: bool) -> bool {
+        let h = message_window("STATIC");
+        assert!(crate::share::open_clipboard(h, 100));
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT, null_mut());
+        CloseClipboard();
+        std::thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        while after && GetOpenClipboardWindow().is_null() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ok = (0..10).any(|_| OpenClipboard(h) != 0 || { std::thread::sleep(Duration::from_millis(100)); false });
+        if ok {
+            EmptyClipboard();
+            let w = wide(text);
+            let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+            std::ptr::copy_nonoverlapping(w.as_ptr(), GlobalLock(mem) as *mut u16, w.len());
+            GlobalUnlock(mem);
+            SetClipboardData(CF_UNICODETEXT, mem as _);
+            CloseClipboard();
+        }
+        DestroyWindow(h);
+        ok
+    }
+
+    /// Another program's copy succeeds while a connection's window watches the clipboard, and is
+    /// read whole. (On its own: it writes the clipboard, which other tests watch.)
+    #[test]
+    #[ignore]
+    fn a_copy_in_two_steps_is_not_disturbed() {
+        unsafe {
+            let class = wide("ItdaTestClipReader");
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(reader);
+            wc.lpszClassName = class.as_ptr();
+            assert_ne!(RegisterClassW(&wc), 0);
+            let h = message_window("ItdaTestClipReader");
+            assert_ne!(AddClipboardFormatListener(h), 0);
+            let run = |text: &'static str, at_once: bool| {
+                AT_ONCE.set(at_once);
+                READ.with_borrow_mut(|r| r.clear());
+                let copy = std::thread::spawn(move || copy_in_two_steps(text, at_once));
+                let mut end = None;
+                while end.is_none_or(|t| Instant::now() < t) {
+                    let mut m: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&m);
+                    }
+                    if end.is_none() && copy.is_finished() {
+                        end = Some(Instant::now() + Duration::from_millis(400));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                (copy.join().unwrap(), READ.take())
+            };
+            assert!(!run("at once", true).0, "this test no longer shows what reading at once does");
+            for text in ["first copy", "second copy"] {
+                // (On a busy computer the two steps may be further apart than the wait.)
+                let right = (true, vec![Some(text.to_string())]);
+                assert!((0..5).any(|_| { let got = run(text, false); println!("{got:?}"); got == right }), "{text}");
+            }
+            DestroyWindow(h);
+        }
     }
 }
 
