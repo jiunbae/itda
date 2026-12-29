@@ -68,6 +68,15 @@ try{
  await show();await bar.locator('[data-t=more]').click();await menu.waitFor();
  await p.keyboard.press('Escape');await menu.waitFor({state:'hidden'});
  await bar.locator('[data-t=more]').click();await menu.waitFor();await p.mouse.click(200,500);await menu.waitFor({state:'hidden'});
+ // Closing the menu or a sheet late, away from the bar, still lets the bar go.
+ const goes=why=>p.waitForFunction(()=>document.querySelector('#tools').classList.contains('dim'),null,{timeout:5000}).catch(()=>{throw Error('the bar stayed after '+why);});
+ await show();await bar.locator('[data-t=more]').click();await p.mouse.move(200,500);await p.waitForTimeout(1300);await p.keyboard.press('Escape');await goes('the menu closed');
+ // The mode's details open from the menu by keyboard; focus stays on the bar.
+ await show();await bar.locator('[data-t=more]').click();await menu.locator('[data-t=hp-info]').press('Enter');
+ await p.locator('#sheet[data-kind=hp-info]').waitFor();
+ assert(await p.evaluate(()=>document.activeElement?.dataset.t)==='more','opening the mode details lost the keyboard focus');
+ await p.mouse.move(200,500);await p.waitForTimeout(1300);
+ await p.evaluate(()=>{document.activeElement.blur();document.querySelector('#sheet').hidden=true;});await goes('a sheet closed');
  await show();await bar.locator('[data-t=files]').click();await bar.locator('[data-t=end]').click();
  assert(await p.evaluate(()=>['files','close'].every(ev=>ipcEvents.some(m=>m.ev===ev))),'Files or Disconnect did not reach the app');
  assert(errors.length===0,errors.join('\n'));

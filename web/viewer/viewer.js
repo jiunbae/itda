@@ -1624,7 +1624,7 @@ const IN_MORE = new Set([ // in this order
   'hp-info', 'hp', 'hp-disable', 'hp-quality', 'hp-curtain', 'scale', 'viewonly', 'apple-screen-sharing']);
 let moreOpen = false;
 // High-performance is chosen but this connection runs without it: the menu's button says so.
-const hpMissed = () => hpCapable() && !!S.host.hp?.on && !S.hpActual;
+const hpMissed = () => hpCapable() && !!S.host.hp?.on && !S.hpActual && !!S.hpMode && S.hpMode !== 'checking';
 function showMore(on) {
   if (moreOpen === on) return;
   moreOpen = on;
@@ -1666,7 +1666,8 @@ function renderTools() {
   const more = APP ? all.filter((b) => IN_MORE.has(b[0])).sort((a, b) => [...IN_MORE].indexOf(a[0]) - [...IN_MORE].indexOf(b[0])) : [];
   t.innerHTML = all.filter((b) => !more.includes(b)).map(draw).join('')
     + (more.length ? `<div class="more"${moreOpen ? '' : ' hidden'}>${more.map(row).join('')}</div>` : '');
-  if (focused) t.querySelector(`[data-t="${focused}"]`)?.focus();
+  // A row of the menu that has just closed gives its focus to the menu's button.
+  if (focused) t.querySelector(`[data-t="${APP && !moreOpen && IN_MORE.has(focused) ? 'more' : focused}"]`)?.focus();
   if (!sh.hidden && sh.dataset.kind === 'hp-info') {
     if (S.rfb) renderHpInfo(sh);
     else sh.hidden = true;
@@ -1680,7 +1681,11 @@ let dimTimer, toolsHovered = false;
 function dimToolsSoon(wait = 2500) {
   $('#tools').classList.remove('dim');
   clearTimeout(dimTimer);
-  dimTimer = setTimeout(() => { if ($('#sheet').hidden && !moreOpen && !toolsHovered) $('#tools').classList.add('dim'); }, wait);
+  dimTimer = setTimeout(() => {
+    // An open menu or sheet keeps the bar; look again, since not every way of closing one says so.
+    if (!$('#sheet').hidden || moreOpen) return dimToolsSoon(1000);
+    if (!toolsHovered) $('#tools').classList.add('dim');
+  }, wait);
 }
 $('#tools').addEventListener('pointerdown', () => dimToolsSoon());
 // A mouse on the bar keeps it; leaving lets it go soon. Not for touches, which "leave" on lifting.
