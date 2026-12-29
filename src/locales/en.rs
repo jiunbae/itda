@@ -588,6 +588,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("gw.lanSshOnly", "At the local network address, Itda connects only over SSH"),
     ("gw.hpNoPassword", "No high-performance sharing password is saved for this device"),
     ("gw.hpUnreachable", "Couldn’t reach Itda’s high-performance sharing on the remote Mac"),
+    ("gw.hpSilent", "Itda on the remote Mac isn’t responding. Set up high performance again to restart it"),
     ("gw.hpPasswordChanged", "The remote Mac’s high-performance sharing password changed"),
     // host_mac.rs (sent to the viewer's Itda as a refusal reason: never "password" or
     // "authentication" in these, which it would take for wrong credentials)

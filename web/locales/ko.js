@@ -2335,6 +2335,7 @@ I18N.add('ko', {
   'srv.hpScreenDenied': '원격 Mac에서 Itda의 화면 기록 권한이 꺼져 있습니다. 개인정보 보호 및 보안에서 허용한 뒤 고성능 연결을 다시 시도하세요.',
   'srv.hpNoPassword': '이 기기에 고성능 공유 암호가 없습니다',
   'srv.hpUnreachable': '원격 Mac의 Itda 고성능 공유에 연결하지 못했습니다',
+  'srv.hpSilent': '원격 Mac의 Itda가 응답하지 않습니다. 고성능 설정을 누르면 Itda를 다시 시작합니다',
   'srv.hpPasswordChanged': '원격 Mac의 고성능 공유 암호가 바뀌었습니다',
   'srv.hpLocked': '그 Mac의 화면이 잠겨 기본 화면 공유로 다시 연결합니다',
   'srv.hpOtherUser': '다른 사용자가 그 Mac 화면을 쓰기 시작해 기본 화면 공유로 다시 연결합니다',

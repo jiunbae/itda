@@ -1520,7 +1520,7 @@ pub(crate) fn open_hp(host: &store::Host, login: &store::Login, ssh_pass: &str) 
     let cfg = crate::hp_upgrade::ssh_cfg_with(host, login, ssh_pass.to_string());
     let t = Tunnel::open(cfg.clone())?;
     let quiet = |e: &io::Error| matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted);
-    let mut raw = rfb::open(&t.addr()?, &Creds { user: String::new(), pass: pass.clone() });
+    let mut raw = rfb::open_within(&t.addr()?, &Creds { user: String::new(), pass: pass.clone() }, HP_GREETING);
     // Nothing answering: Itda may just not be running there (quit, or the Mac restarted). If
     // sharing is on for that Mac, start it in the background and try once more.
     if raw.as_ref().is_err_and(quiet) {
@@ -1543,10 +1543,17 @@ pub(crate) fn open_hp(host: &store::Host, login: &store::Login, ssh_pass: &str) 
         io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => setup("srv.hpUnreachable", tr!("gw.hpUnreachable")),
         // The password it has changed (e.g. Itda was reinstalled there).
         io::ErrorKind::PermissionDenied if rfb::auth_failed(&e) => setup("srv.hpPasswordChanged", tr!("gw.hpPasswordChanged")),
+        // It takes connections and says nothing: Itda there has frozen. (Setting it up again
+        // restarts it.)
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => setup("srv.hpSilent", tr!("gw.hpSilent")),
         _ => e,
     })?;
     Ok((t, raw))
 }
+
+/// Itda's sharing speaks the moment it is connected to, and SSH to that Mac works by then: past
+/// this it isn't going to, and Screen Sharing shouldn't have to wait any longer.
+const HP_GREETING: Duration = Duration::from_secs(6);
 
 /// Prefer language-independent codes for the causes the existing SSH/RFB attempt identified.
 fn ssh_auth_hint_code(kind: &str) -> Option<&'static str> {

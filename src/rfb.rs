@@ -245,7 +245,7 @@ const QUIET: Duration = Duration::from_secs(20);
 /// and has `server::ASK_TIME` to answer.
 const ANSWER: Duration = Duration::from_secs(crate::server::ASK_TIME.as_secs() + 15);
 
-fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
+fn authenticate(addr: &str, creds: &Creds, greeting: Duration) -> io::Result<Raw> {
     progress("resolve");
     let mut addrs: Vec<_> = addr.to_socket_addrs()?.collect();
     if addrs.is_empty() {
@@ -274,13 +274,14 @@ fn authenticate(addr: &str, creds: &Creds) -> io::Result<Raw> {
     s.set_nodelay(true)?;
     crate::keepalive::watch(&s, crate::keepalive::DEVICE);
     // A server that accepts but never speaks shouldn't hang the connect forever.
-    s.set_read_timeout(Some(QUIET))?;
+    s.set_read_timeout(Some(greeting))?;
     let mut w = s.try_clone()?;
     let mut r = BufReader::with_capacity(1 << 20, Rx(s));
 
     // ProtocolVersion. macOS announces 3.889; we speak 3.8.
     let mut v = [0u8; 12];
     r.read_exact(&mut v)?;
+    r.get_ref().0.set_read_timeout(Some(QUIET))?;
     if &v[..4] != b"RFB " {
         return Err(kinded(io::ErrorKind::Other, "not_vnc", tr!("rfb.notVnc")));
     }
@@ -398,8 +399,13 @@ pub struct Raw {
 
 /// Authenticate and stop after ServerInit (the web gateway relays from there).
 pub fn open(addr: &str, creds: &Creds) -> io::Result<Raw> {
+    open_within(addr, creds, QUIET)
+}
+
+/// `open`, giving up when the server hasn't said its first word within `greeting`.
+pub fn open_within(addr: &str, creds: &Creds, greeting: Duration) -> io::Result<Raw> {
     crate::log!("open {addr}");
-    let r = authenticate(addr, creds);
+    let r = authenticate(addr, creds, greeting);
     if let Err(e) = &r {
         crate::log!("handshake failed: {e} [{}]", classify(e));
     }
@@ -407,7 +413,7 @@ pub fn open(addr: &str, creds: &Creds) -> io::Result<Raw> {
 }
 
 fn handshake(addr: &str, creds: &Creds) -> io::Result<Session> {
-    let Raw { reader: r, writer: mut w, width, height, name, .. } = authenticate(addr, creds)?;
+    let Raw { reader: r, writer: mut w, width, height, name, .. } = authenticate(addr, creds, QUIET)?;
     // SetPixelFormat + SetEncodings + first full update request, in one packet.
     let mut m = vec![0u8, 0, 0, 0];
     m.extend_from_slice(&PIXEL_FORMAT);
@@ -527,6 +533,17 @@ fn put_cstr(dst: &mut [u8], s: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// A frozen program still takes connections (its system does), and never speaks.
+    #[test]
+    fn a_silent_server_is_given_up_on_in_the_time_allowed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let creds = super::Creds { user: String::new(), pass: String::new() };
+        let at = std::time::Instant::now();
+        let e = super::open_within(&listener.local_addr().unwrap().to_string(), &creds, std::time::Duration::from_millis(300)).err().expect("opened");
+        assert_eq!(super::classify(&e), "timeout");
+        assert!(at.elapsed() < std::time::Duration::from_secs(5), "{:?}", at.elapsed());
+    }
+
     #[test]
     fn opening_distinguishes_a_closed_socket_from_an_rfb_refusal() {
         use std::io::{Read, Write};
