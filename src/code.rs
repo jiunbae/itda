@@ -184,7 +184,7 @@ impl Gate {
             let mut open = tokio::task::JoinSet::new();
             loop {
                 let s = tokio::select! {
-                    _ = shut.cancelled() => return, // (and `open` ends with it)
+                    _ = shut.cancelled() => break,
                     s = l.accept() => s,
                 };
                 while open.try_join_next().is_some() {}
@@ -196,6 +196,13 @@ impl Gate {
                     }
                     Ok(_) => {}
                     Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+            drop(open);
+            // The port stays taken until the end, so no other program can stand in for the gate.
+            loop {
+                if l.accept().await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
         });
@@ -234,10 +241,14 @@ impl Gate {
     /// The two have met: nothing goes to n0 from here on.
     async fn shut(&self, ep: &Endpoint) {
         self.shut.cancel();
-        // (iroh would keep trying, and asks the relays over UDP too how this network looks.)
         if let Ok(book) = ep.address_lookup() {
             book.clear();
         }
+        // iroh also keeps a UDP connection to a relay, to see how this network looks from there.
+        // It ends with the next full look around, which a changed list of relays brings on, but
+        // an empty one doesn't: so a relay that is nowhere takes the others' place.
+        let nowhere: iroh::RelayUrl = "https://nowhere.invalid".parse().expect("an address");
+        ep.insert_relay(nowhere.clone(), Arc::new(iroh::RelayConfig::new(nowhere, None))).await;
         for relay in iroh::RelayMode::Default.relay_map().urls::<Vec<_>>() {
             ep.remove_relay(&relay).await;
         }
@@ -522,21 +533,25 @@ async fn one_in(i: iroh::endpoint::Incoming, guest: EndpointId) -> Option<Guest>
 async fn host_on(ep: &Endpoint, gate: Gate, guest: EndpointId, me: Hello, pc: Arc<dyn Computer>, life: Duration, stop: Arc<Stop>, tell: &(dyn Fn(Shown) + Send + Sync)) -> io::Result<()> {
     tell(Shown::Ready);
     let Ok(r) = timeout(life, guest_in(ep, guest)).await else { return Err(fail("code_expired", tr!("code.err.expired"))) };
-    let (c, mut tx, mut rx, hello) = r?;
+    let (c, tx, mut rx, hello) = r?;
+    *gate.kept.lock().unwrap() = Some((c.clone(), tx));
     gate.shut(ep).await;
     let from = peer(&c);
     let who = if hello.name.is_empty() { tr!("code.someone").to_string() } else { hello.name };
     tell(Shown::Asking(who.clone()));
-    let (pc2, who2, c2) = (pc.clone(), who.clone(), c.clone());
+    let (pc2, who2, gone) = (pc.clone(), who.clone(), Arc::new(AtomicBool::new(false)));
+    let gone2 = gone.clone();
     let until = std::time::Instant::now() + crate::server::ASK_TIME;
-    let yes = tokio::task::spawn_blocking(move || {
-        pc2.allow(&who2, from.map(|a| a.ip()), Box::new(move || stop.stopped() || c2.close_reason().is_some() || std::time::Instant::now() >= until))
-    })
-    .await
-    .unwrap_or(false);
-    if c.close_reason().is_some() {
-        return Err(fail("lost", tr!("code.err.lost")));
-    }
+    let ask = tokio::task::spawn_blocking(move || {
+        pc2.allow(&who2, from.map(|a| a.ip()), Box::new(move || stop.stopped() || gone2.load(Relaxed) || std::time::Instant::now() >= until))
+    });
+    let yes = tokio::select! {
+        r = ask => r.unwrap_or(false),
+        e = ended(&c, &mut rx) => {
+            gone.store(true, Relaxed); // (takes the question away)
+            return Err(e);
+        }
+    };
     let mut answer = Hello { ok: yes, why: if yes { "" } else { "declined" }.into(), ..me };
     let screen = if yes { pc.ready() } else { Ok(()) };
     if screen.is_err() {
@@ -549,9 +564,13 @@ async fn host_on(ep: &Endpoint, gate: Gate, guest: EndpointId, me: Hello, pc: Ar
         // (Nothing about this computer for someone it said no to.)
         answer.name.clear();
     }
-    write_line(&mut tx, &answer).await?;
     // (The goodbye waits until the answer has arrived.)
-    *gate.kept.lock().unwrap() = Some((c.clone(), tx));
+    let kept = gate.kept.lock().unwrap().take();
+    if let Some((c, mut tx)) = kept {
+        let r = write_line(&mut tx, &answer).await;
+        *gate.kept.lock().unwrap() = Some((c, tx));
+        r.map_err(|_| fail("lost", tr!("code.err.lost")))?;
+    }
     if !answer.ok {
         screen?;
         return Err(fail("code_declined", tr!("code.err.youDeclined")));
@@ -632,17 +651,18 @@ async fn join_on(ep: &Endpoint, gate: Gate, to: EndpointAddr, me: Hello, tell: &
     let (mut tx, mut rx) = c.open_bi().await.map_err(other)?;
     write_line(&mut tx, &me).await?;
     *gate.kept.lock().unwrap() = Some((c.clone(), tx));
+    gate.shut(ep).await;
     tell(Joining::Asking);
     let answer = timeout(crate::server::ASK_TIME + Duration::from_secs(15), read_line(&mut rx)).await;
     let answer = match answer {
         Ok(Ok(a)) => a,
-        _ => return Err(fail("code_declined", tr!("code.err.noAnswer"))),
+        Ok(Err(_)) => return Err(fail("lost", tr!("code.err.lost"))),
+        Err(_) => return Err(fail("code_declined", tr!("code.err.noAnswer"))),
     };
     if !answer.ok {
         c.close(0u32.into(), b"");
         return Err(if answer.why == "screen" { fail("code_screen", tr!("code.err.screen")) } else { fail("code_declined", tr!("code.err.declined")) });
     }
-    gate.shut(ep).await;
     let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     tell(Joining::Open(Joined { port: l.local_addr()?.port(), pass: answer.pass, name: answer.name, os: answer.os }));
     let take = async {

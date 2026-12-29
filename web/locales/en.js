@@ -2365,7 +2365,7 @@ I18N.add('en', {
   'code.consent.peer': 'What the other device receives',
   'code.consent.peer.1': 'This computer’s name and IP addresses (including those used inside your home or office)',
   'code.consent.peer.2': 'The screen, sound and clipboard, only if you allow it to open this computer',
-  'code.consent.peer.3': 'When you open another computer, this device’s clipboard isn’t sent until you turn that on',
+  'code.consent.peer.3': 'When you open another computer, this device’s clipboard isn’t sent by itself',
   'code.consent.when': 'The screen only goes directly between the two devices. If they can’t reach each other directly, or that path is lost, the connection ends. n0 is contacted only from when you make or enter a code until the two are connected, and you can turn this off anytime on the Share page.',
   'code.consent.yes': 'Agree and turn on',
   'code.share.title': 'Open this computer with a code',

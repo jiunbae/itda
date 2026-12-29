@@ -2588,4 +2588,4 @@ window.addEventListener('blur', () => hideCtx());
 I18N.onChange(() => { hideCtx(); render(); });
 render();
 send('ready');
-send('code_info');
+if (!window.ITDA_FILE_HOST) send('code_info');

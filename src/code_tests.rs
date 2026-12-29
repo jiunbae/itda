@@ -110,7 +110,7 @@ fn here(key: SecretKey) -> iroh::endpoint::Builder {
 type Ended = mpsc::Receiver<io::Result<()>>;
 
 /// The computer showing `code`: where it is, what it says, and how it ends.
-fn show(code: &str, pc: Arc<Echo>, life: Duration, stop: Arc<Stop>) -> (EndpointAddr, mpsc::Receiver<Shown>, Ended) {
+fn show(code: &str, pc: Arc<dyn Computer>, life: Duration, stop: Arc<Stop>) -> (EndpointAddr, mpsc::Receiver<Shown>, Ended) {
     let code = code.to_string();
     let ((at, at2), (tell, told), (done, ended)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
     let flag = stop.clone();
@@ -235,6 +235,46 @@ fn the_computer_ending_it_ends_the_viewer_too() {
     assert_eq!(class(end.recv_timeout(SOON)), "lost");
 }
 
+/// Whoever cancels while the person is being asked, the other side knows at once.
+#[test]
+fn leaving_while_asked_is_told_at_once() {
+    struct Slow(mpsc::Sender<Duration>);
+    impl Computer for Slow {
+        fn allow(&self, _: &str, _: Option<IpAddr>, over: Box<dyn Fn() -> bool + Send>) -> bool {
+            let t = Instant::now();
+            while !over() && t.elapsed() < SOON {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = self.0.send(t.elapsed());
+            false
+        }
+        fn screen(&self, _: Option<SocketAddr>, _: &str) -> io::Result<std::net::TcpStream> {
+            panic!("shown")
+        }
+        fn ready(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for host_leaves in [false, true] {
+        let ((asked, gone), code) = (mpsc::channel(), "K7M29QXD4TPA");
+        let (host, guest) = (Arc::new(Stop::default()), Arc::new(Stop::default()));
+        let (at, shown, host_end) = show(code, Arc::new(Slow(asked)), LIFE, host.clone());
+        let (_told, guest_end) = type_in(keys(code).guest, at, guest.clone());
+        while !matches!(shown.recv_timeout(SOON).unwrap(), Shown::Asking(_)) {}
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        if host_leaves {
+            host.stop();
+            assert_eq!(class(guest_end.recv_timeout(SOON)), "lost");
+        } else {
+            guest.stop();
+            assert_eq!(class(host_end.recv_timeout(SOON)), "lost");
+        }
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(gone.recv_timeout(SOON).unwrap() < Duration::from_secs(4), "the question stayed");
+    }
+}
+
 #[test]
 fn only_the_newest_code_is_listened_to() {
     let s = Slot::new();
@@ -269,7 +309,12 @@ fn the_gate_only_leads_to_n0_and_nowhere_once_shut() {
         gate.shut.cancel();
         let end = timeout(Duration::from_secs(5), held.read(&mut b)).await.expect("still open");
         assert!(matches!(end, Ok(0) | Err(_)));
-        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        // Still taken, by nobody who answers.
+        let mut s = tokio::net::TcpStream::connect(at).await.unwrap();
+        let _ = s.write_all(b"CONNECT dns.iroh.link:443 HTTP/1.1\r\n\r\n").await;
+        let end = timeout(Duration::from_secs(5), s.read(&mut b)).await.expect("let through");
+        assert!(matches!(end, Ok(0) | Err(_)));
+        assert!(tokio::net::TcpListener::bind(at).await.is_err());
     });
 }
 

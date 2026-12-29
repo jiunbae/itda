@@ -498,6 +498,7 @@ fn send(v: Value) {
     let script = format!("window.itda&&itda.recv({v})");
     // Browser sharing information and remote-setup checks belong to the home window.
     if v["type"] == "web" || v["type"] == "web_sessions" || v["type"] == "remote_setup"
+        || v["type"] == "code_shown" || v["type"] == "code_open"
         || (v["type"] == "ssh_screen_challenge" && v["request"].is_string())
     {
         plat::eval_files("home", &script);
