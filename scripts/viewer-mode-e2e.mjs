@@ -41,27 +41,29 @@ try{
  });
  await p.clock.install();
  await p.goto(`http://127.0.0.1:${server.address().port}/?open=studio`);
+ // The picture's settings are in the toolbar's menu: open it first, as a person does.
+ const press=async l=>{if(!await l.isVisible()){if(await p.locator('#tools.dim').count()){await p.locator('#toolsGrip').hover();await p.clock.runFor(200);}await p.locator('[data-t=more]').click();}await l.click();};
  const hp=p.locator('[data-t=hp]'),quality=p.locator('[data-t=hp-quality]');
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('확인하지 못함'));
  assert(!await hp.evaluate(b=>b.classList.contains('on')),'HTTP500 claimed active mode');
  const session=await p.evaluate(()=>fixtureSessions),attempt=requests[0];
  assert(await p.locator('[data-t=hp-disable]').count()===1,'unknown mode lacks explicit disable action');
- httpStatus=200;mode=null;await hp.click();
+ httpStatus=200;mode=null;await press(hp);
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('확인하지 못함'));
- mode={hp:true};await hp.click();await quality.waitFor();
+ mode={hp:true};await press(hp);await quality.waitFor({state:'attached'});
  assert((await quality.getAttribute('title')).includes('확인 중'),'unknown capture mislabeled as fast/native');
  await p.clock.fastForward(13010);
  assert((await quality.getAttribute('title')).includes('확인하지 못함'),'missing IPC response never leaves checking state');
- await quality.click();
+ await press(quality);
  let request=await p.evaluate(()=>ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
  const sendStatus=(req,extra)=>p.evaluate(({req,extra})=>itdaHp({id:'studio',req,status:true,quality:'points',quality_active:true,capture_width:1440,capture_height:900,...extra}),{req,extra});
  await sendStatus('obsolete',{quality:'native'});
  assert((await quality.getAttribute('title')).includes('확인 중'),'stale status changed quality');
  for(let i=0;i<5;i++)await sendStatus(request,{quality_active:false,capture_width:0,capture_height:0});
  assert((await quality.getAttribute('title')).includes('확인하지 못함'),'exhausted capture status lacks recovery');
- await quality.click();
+ await press(quality);
  const pendingCount=await p.evaluate(()=>ipcEvents.filter(m=>m.ev==='hp-status').length);
- await quality.click();
+ await press(quality);
  assert(await p.evaluate(()=>ipcEvents.filter(m=>m.ev==='hp-status').length)===pendingCount,'checking clicks fan out status requests');
  const retry=await p.evaluate(()=>ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
  assert(retry!==request,'quality retry did not invalidate old status replies');
@@ -69,29 +71,29 @@ try{
  assert((await quality.getAttribute('title')).includes('확인 중'),'old retry response was accepted');
  await p.evaluate(req=>itdaHp({id:'studio',req,status:true,error:'fixture SSH unavailable'}),retry);
  assert((await quality.getAttribute('title')).includes('확인하지 못함'),'SSH error did not immediately offer retry');
- await quality.click();
+ await press(quality);
  const recovered=await p.evaluate(()=>ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
  await sendStatus(recovered,{quality:'native',capture_width:2880,capture_height:1800});
  assert(await quality.evaluate(b=>b.classList.contains('on')),'verified native capture not active');
  assert(await p.evaluate(()=>fixtureSessions)===session&&requests.every(r=>r===attempt),'diagnostic retries reconnected session or changed attempt token');
  assert(!await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-quality'||m.ev==='hp-off')),'unknown status retry modified saved settings');
  // Reconnect creates a new attempt; a delayed answer from the old one stays ignored.
- await hp.click();await p.waitForFunction(()=>fixtureSessions===2);
+ await press(hp);await p.waitForFunction(()=>fixtureSessions===2);
  await sendStatus(retry,{quality:'native'});
  assert(await quality.count()===0,'old connection status restored Retina control');
  const before=p.url();
  mode=null;await p.goto(before);
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('확인하지 못함'));
- await p.locator('[data-t=hp-disable]').click();
+ await press(p.locator('[data-t=hp-disable]'));
  assert(await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off')),'unknown mode cannot be disabled');
  mode={hp:true};
  await p.goto(before+'&hold=1');
- await hp.waitFor();
+ await hp.waitFor({state:'attached'});
  assert((await hp.getAttribute('title')).includes('사용 설정됨'),'preconnect label claims unknown/active transport');
- await hp.click();
+ await press(hp);
  assert(await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off')),'cannot disable saved HP before connect completes');
  await p.goto(before);
- await quality.waitFor();
+ await quality.waitFor({state:'attached'});
  const dropped=await p.evaluate(()=>{fixtureRfb.dispatchEvent(new Event('disconnect'));const b=document.querySelector('[data-t=hp]'),label=b.title;b.click();return{label,off:ipcEvents.some(m=>m.ev==='hp-off')};});
  assert(dropped.label.includes('사용 설정됨')&&dropped.off,'disconnect left stale label or lost disable action');
  // The replacement that click opened connects; the dropped attempt's delayed callback must
@@ -156,7 +158,7 @@ try{
  await p.clock.runFor(450);
  assert(await p.evaluate(()=>fixtureRfb.scaleUpdates===1),'the current connection did not report viewport scale');
  // A quick View Only round trip must revoke text waiting for Extended Clipboard.
- await p.goto(before);await quality.waitFor();
+ await p.goto(before);await quality.waitFor({state:'attached'});
  await p.evaluate(()=>{
   itdaPaste('queued before View Only');
   const toggle=()=>document.querySelector('[data-t=viewonly]').click();
@@ -197,7 +199,7 @@ try{
  await p.clock.runFor(200);
  assert(await p.evaluate(()=>fixtureRfb.pastes?.join()==='legacy clipboard'),'preconnect text did not reach a legacy server exactly once');
  // The old transport can dispatch an event after a replacement takes ownership.
- await p.goto(before);await quality.waitFor();
+ await p.goto(before);await quality.waitFor({state:'attached'});
  const clips=await p.evaluate(()=>{
   const copy=(rfb,text)=>rfb.dispatchEvent(new CustomEvent('clipboard',{detail:{text}}));
   const retired=fixtureRfb;
@@ -216,7 +218,7 @@ try{
  assert(clips.texts.length===1&&clips.texts[0]==='active clipboard','clipboard accepted from a retired, restricted or closed transport: '+JSON.stringify(clips.texts));
  // Native shutdown can arrive before the drop callback or after it schedules a retry.
  for(const delay of [0,100]){
-  await p.goto(before);await quality.waitFor();
+  await p.goto(before);await quality.waitFor({state:'attached'});
   let closing=await app();
   if(delay){
    await p.evaluate(()=>fixtureRfb.dispatchEvent(new Event('disconnect')));
@@ -244,7 +246,7 @@ try{
  assert(await p.evaluate(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('자동으로 고성능 모드로 전환'))),'locked fallback did not say it will switch');
  const info = p.locator('[data-t=hp-info]');
  const panel = p.locator('#sheet[data-kind=hp-info]');
- await info.click();
+ await press(info);
  assert((await panel.innerText()).includes('로그인 화면') && (await panel.innerText()).includes('자동으로 고성능'), 'the persistent lock status did not explain automatic recovery');
  assert(await panel.locator('[data-a=hp-action]').count() === 0, 'lock state offered setup instead of waiting for the screen');
  const lockedSessions=await p.evaluate(()=>fixtureSessions);
@@ -255,17 +257,17 @@ try{
  assert(await p.evaluate(()=>fixtureSessions)===lockedSessions+1,'unlock did not switch to high-performance');
  await panel.locator('.hp-mode-name').filter({hasText:'고성능'}).waitFor();
  // A press meant as "try again" landing just after the switch must not turn it off.
- await hp.click();
+ await press(hp);
  assert(!await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off')),'a press during the unlock switch turned high-performance off');
  const asked=readyRequests;await p.clock.runFor(20000);await p.waitForTimeout(50);
  assert(readyRequests===asked,'kept asking after switching: '+(readyRequests-asked));
- await hp.click();
+ await press(hp);
  assert(await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off')),'after the switch settled the button no longer turns high-performance off');
  // The Mac locks during high-performance sharing: the gateway ends it with LOCKED_CLOSE. The
  // viewer reconnects at once (no drop/retry countdown), lands on Screen Sharing with the locked
  // message, and switches back once unlocked.
  hpReady=false;mode={hp:true};
- await p.goto(before);await quality.waitFor();
+ await p.goto(before);await quality.waitFor({state:'attached'});
  const lockDrop=()=>p.evaluate(()=>{fixtureWs.dispatchEvent(new CloseEvent('close',{code:4030,reason:'그 Mac의 화면이 잠겨 기본 화면 공유로 다시 연결합니다'}));fixtureRfb.dispatchEvent(new Event('disconnect'));});
  {
   const base=await app();
@@ -293,7 +295,7 @@ try{
  // and check every 30 seconds from the start.
  hpReady=false;mode={hp:true};
  await p.clock.runFor(16000);
- await p.goto(before);await quality.waitFor();
+ await p.goto(before);await quality.waitFor({state:'attached'});
  {
   const base=await app();
   mode={hp:false,locked:true,other_user:true,reason:'다른 사용자가 이 Mac 화면을 쓰고 있어 고성능 모드로 보여 줄 수 없습니다'};readyRequests=0;
@@ -323,7 +325,7 @@ try{
   mode = report;
   await p.goto(before);
   if (host.hp.on) await p.waitForFunction(() => !document.querySelector('[data-t=hp-info]')?.title.includes('확인 중') && !!document.querySelector('[data-t=hp-info]'));
-  await info.click();
+  await press(info);
   await panel.waitFor();
  }
  host.hp.on = false;
@@ -352,7 +354,7 @@ try{
  assert(await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-permissions' && m.permission==='access')),'Accessibility action did not open remote settings');
 
  await showMode({hp:true});
- assert(await info.locator('.tl').isVisible() && (await info.innerText()).includes('고성능'),'actual mode is only in the tooltip');
+ assert((await info.locator('.tl').textContent()).includes('고성능') && !await p.locator('[data-t=more].note').count(),'the menu does not name the actual mode, or still marks a problem');
  let qualityReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
  await sendStatus(qualityReq,{quality:'native',quality_selected:'points',capture_width:2880,capture_height:1800});
  const values = () => panel.locator('dd').allTextContents();
@@ -386,7 +388,7 @@ try{
  for (let i = 0; i < 4 && await p.evaluate(n => fixtureSessions === n, beforeDrop); i++) { await p.clock.runFor(2100); await p.waitForTimeout(20); }
  assert(await p.evaluate(n => fixtureSessions === n + 1, beforeDrop),'the dropped connection did not reconnect');
  await sendStatus(qualityReq,{quality:'points',quality_selected:'points'});
- await info.click();
+ await press(info);
  await panel.waitFor();
  assert(await panel.locator('dd').count() === 0,'a dropped connection kept its old current/next');
  const afterDrop = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);

@@ -2136,6 +2136,8 @@ fn on_session(id: &str, v: Value) {
             }
         }
         "closed" => {}
+        // The toolbar's Files button: this device's file window.
+        "files" => plat::files_window(id, false),
         // The connection's window asked to close (macOS).
         "close" => stop_session(id),
         e => crate::log!("session {id}: unknown event {e}"),
