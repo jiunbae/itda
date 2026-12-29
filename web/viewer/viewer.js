@@ -1227,7 +1227,7 @@ function leave() {
 // Itda's own sharing on that Mac (hardware H.264): the app sets it up over SSH, the person
 // answers macOS's permission prompts on that Mac through this very connection, and then this
 // window reconnects to it. If it can't be reached, the app falls back to Screen Sharing.
-const hpCapable = () => APP && macHost(S.host) && S.host?.kind !== 'rdp' && !S.host?.hp_via;
+const hpCapable = () => APP && !S.host?.code && macHost(S.host) && S.host?.kind !== 'rdp' && !S.host?.hp_via;
 async function fetchHpMode(h, attempt, controller = new AbortController()) {
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
@@ -1640,7 +1640,7 @@ function renderTools() {
     ...(APP ? [] : [['back', 'back', T('viewer.status.list')], 'sep', ['keyboard', 'keyboard', T('viewer.tool.keyboard')]]),
     ['keys', 'command', byDev('viewer.tip.keys.mac', 'viewer.tip.keys.win', 'viewer.tip.keys.device')],
     ...(macHost(S.host) ? [['mac-actions', 'mission', T('viewer.tip.macActions')]] : []),
-    ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'shared', T('viewer.tip.appleScreenSharing')]] : []),
+    ...(APP && !S.host?.code && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'shared', T('viewer.tip.appleScreenSharing')]] : []),
     ...(APP && S.hpMode && macHost(S.host) ? [['hp-info', 'monitor', hpInfoMode()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-quality', 'sparkle', hpQualityLabel(), hpQualityShown()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-curtain', 'lock', hpCurtainLabel(), hpCurtainShown()]] : []),
@@ -1649,7 +1649,7 @@ function renderTools() {
     ...(APP || S.viewOnly || !opt('clipboard', true) ? [] : [['clip', 'clip', T('viewer.tool.clip')]]),
     ['audio', S.audio ? 'sound' : 'mute', T(S.audio ? 'viewer.tip.soundOff' : 'viewer.tip.soundOn'), S.audio],
     ...(driveShared() ? [['drive-folder', 'folder', T('viewer.tip.driveFolder')]] : []),
-    ...(APP ? [['files', 'folder', T('viewer.tip.files')]] : []),
+    ...(APP && !S.host?.code ? [['files', 'folder', T('viewer.tip.files')]] : []),
     'sep',
     ...(relAvailable() ? [['mouse-lock', 'mouse', T(relLocked() ? 'viewer.tip.mouseUnlock' : 'viewer.tip.mouseLock'), relLocked()]] : []),
     ['monitors', 'monitors', T('viewer.tip.monitors')],

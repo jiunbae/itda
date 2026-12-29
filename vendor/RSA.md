@@ -26,3 +26,8 @@ Picky and SSPI pinned the 5.0.0-rc.1 / 3.0.0-rc.1 pre-releases of `curve25519-da
 `curve25519-dalek` 5.1.0, `ed25519-dalek` 3.0.0 and `x25519-dalek` 3.0.0, which address
 [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) (AVX-512 scalar
 multiplication bug).
+
+## aes-gcm 0.11
+
+Picky pinned the pre-release `aes-gcm` 0.11.0-rc.4. Its manifest here selects the stable
+0.11, because iroh (connect by code) needs that and Cargo allows only one 0.11 in a build.

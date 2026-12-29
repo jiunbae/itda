@@ -233,6 +233,8 @@ jobs:
         run: node scripts/editor-e2e.mjs
       - name: Mac screen onboarding and Nearby device actions
         run: node scripts/nearby-onboarding-e2e.mjs
+      - name: Connect by code (off until turned on)
+        run: node scripts/code-connect-e2e.mjs
       - name: Firewall notice on the Share page
         run: node scripts/share-firewall-e2e.mjs
       - name: Add this Mac for the phone

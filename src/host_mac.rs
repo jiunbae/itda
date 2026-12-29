@@ -319,12 +319,16 @@ fn a_question_is_taken_back() {
 
 /// The question on this Mac's screen: true for "Allow". It's taken back once `over` says so.
 pub(crate) fn ask_user(peer: &SocketAddr, over: impl Fn() -> bool + Send + 'static) -> bool {
-    let text = tr!("mac.consent.text", peer = peer.ip());
+    ask_text(&tr!("mac.consent.text", peer = peer.ip()), over)
+}
+
+/// `ask_user` with its own words.
+pub(crate) fn ask_text(text: &str, over: impl Fn() -> bool + Send + 'static) -> bool {
     // The answer names the button: matched with the same label the dialog shows.
     let (deny, allow) = (tr!("mac.consent.deny"), tr!("mac.consent.allow"));
     let script = format!(
         "display dialog {} with title {} buttons {{{}, {}}} default button {} giving up after {}",
-        applescript_string(&text), applescript_string(tr!("pcshare.askTitle")), applescript_string(deny), applescript_string(allow), applescript_string(allow), crate::server::ASK_TIME.as_secs()
+        applescript_string(text), applescript_string(tr!("pcshare.askTitle")), applescript_string(deny), applescript_string(allow), applescript_string(allow), crate::server::ASK_TIME.as_secs()
     );
     output_until(std::process::Command::new("/usr/bin/osascript").args(["-e", &script]), over)
         .is_some_and(|o| o.contains(&format!("button returned:{allow}")))
@@ -332,6 +336,11 @@ pub(crate) fn ask_user(peer: &SocketAddr, over: impl Fn() -> bool + Send + 'stat
 
 fn applescript_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Whether a viewer's mouse and keyboard work here (Accessibility; asks for nothing).
+pub(crate) fn can_control() -> bool {
+    permissions().1
 }
 
 pub(crate) fn clipboard_seq() -> u64 {

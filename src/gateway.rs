@@ -1235,6 +1235,10 @@ fn handle(
         }
         (_, "/api/hosts") if ok => {
             let mut hosts = hosts_json();
+            // (Only this computer's own windows show the one opened with a code.)
+            if let Some((list, h)) = hosts.as_array_mut().filter(|_| local).zip(crate::code::open()) {
+                list.push(json!({"id": h.id, "label": h.label(), "name": h.name, "host": "", "user": "", "kind": "vnc", "os": h.os, "has_pw": true, "opts": h.opts, "hp": h.hp, "code": true}));
+            }
             if let Some(list) = hosts.as_array_mut() {
                 list.retain(|host| host["id"].as_str().is_some_and(|id| web_device_allowed(policy, id)));
             }
@@ -1360,7 +1364,8 @@ fn proxy(c: TcpStream, id: &str, peer: SocketAddr, local: bool, size: Option<(u3
         let r = Err(io::Error::new(io::ErrorKind::ConnectionRefused, tr!("gw.noScreenSharing")));
         r
     } else {
-        let hosts = store::load_hosts();
+        let mut hosts = store::load_hosts();
+        hosts.extend(crate::code::open().filter(|_| local));
         let Some(host) = hosts.iter().find(|h| h.id == id && !h.is_files()) else {
             return fail(4004, tr!("gw.notFound").into());
         };

@@ -36,6 +36,10 @@ ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 unicode-normalization = "0.1"
+# Connect by code (code.rs): QUIC between two devices found by a one-time public key.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+n0-error = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -106,6 +110,10 @@ panic = "abort"
 strip = true
 
 # RDP login and protocol plumbing runs once per connection: favour size.
+# (Its slow hash, code.rs, takes 10 s and more unoptimised.)
+[profile.dev.package.ring]
+opt-level = 3
+
 [profile.release.package]
 sspi = { opt-level = "z" }
 picky = { opt-level = "z" }
