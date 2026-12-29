@@ -2334,6 +2334,7 @@ I18N.add('en', {
   'srv.hpScreenDenied': 'Screen Recording is off for Itda on the remote Mac. Allow it in Privacy & Security, then retry high-performance.',
   'srv.hpNoPassword': 'No high-performance sharing password is saved for this device',
   'srv.hpUnreachable': 'Couldn’t reach Itda’s high-performance sharing on the remote Mac',
+  'srv.hpSilent': 'Itda on the remote Mac isn’t responding. Set up high performance again to restart it',
   'srv.hpPasswordChanged': 'The remote Mac’s high-performance sharing password changed',
   'srv.hpLocked': 'That Mac’s screen is locked — reconnecting with standard Screen Sharing',
   'srv.hpOtherUser': 'Another user started using that Mac’s screen — reconnecting with standard Screen Sharing',

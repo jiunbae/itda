@@ -304,6 +304,20 @@ if ! mv "$new" "$dest/Itda.app"; then
 fi
 rm -rf "$old" || true"#;
 
+/// `quit_itda <app>`: asks first, and doesn't wait on one that is frozen (it neither answers nor
+/// takes an ordinary signal).
+const QUIT: &str = r#"quit_itda() {
+  gone() { for _ in $(seq 1 "$1"); do pgrep -f "$2/Contents/MacOS/" >/dev/null || return 0; sleep 0.5; done; return 1; }
+  gone 1 "$1" && return 0
+  osascript -e 'tell application id "dev.jiun.itda" to quit' >/dev/null 2>&1 & ask=$!
+  gone 10 "$1" && return 0
+  kill "$ask" 2>/dev/null || true
+  pkill -f "$1/Contents/MacOS/" || true
+  gone 6 "$1" && return 0
+  pkill -9 -f "$1/Contents/MacOS/" || true
+  gone 6 "$1" || true
+}"#;
+
 pub fn upgrade(cfg: &SshCfg, source: &Source, progress: &dyn Fn(&str)) -> io::Result<Ready> {
     progress(tr!("hp.stage.checking"));
     let probe = run(cfg, &format!(r#"
@@ -344,7 +358,8 @@ dest=/Applications
 [ -w /Applications ] || {{ dest="$HOME/Applications"; mkdir -p "$dest"; }}
 [ -n {app} ] && dest=$(dirname {app})
 {INSTALL_COPY}
-if pgrep -f "$dest/Itda.app/Contents/MacOS/" >/dev/null; then osascript -e 'tell application id "{BUNDLE_ID}" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -f "$dest/Itda.app/Contents/MacOS/" || true; fi
+{QUIT}
+quit_itda "$dest/Itda.app"
 {INSTALL_SWAP}
 echo "installed=$(defaults read "$dest/Itda.app/Contents/Info" CFBundleShortVersionString)"
 "#,
@@ -376,10 +391,10 @@ mkdir -p "$data"; echo 1 > "$data/hp-sharing"; since=$(mktemp /tmp/itda-hp-since
 app=""
 for a in /Applications/Itda.app "$HOME/Applications/Itda.app"; do [ -d "$a" ] && {{ app=$a; break; }}; done
 [ -n "$app" ] || {{ echo "error=not-installed"; exit 5; }}
-# A running Itda started before the switch doesn't serve yet: restart it, hidden.
-if pgrep -f "$app/Contents/MacOS/" >/dev/null && ! nc -z 127.0.0.1 5910 2>/dev/null; then
-  osascript -e 'tell application id "{BUNDLE_ID}" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -f "$app/Contents/MacOS/" || true
-fi
+{QUIT}
+# A running Itda started before the switch doesn't serve yet, and a frozen one takes connections
+# but no longer writes its status (every 2 s): restart it, hidden.
+if ! nc -z 127.0.0.1 5910 2>/dev/null || [ -z "$(find "$data/hp-status" -mtime -30s 2>/dev/null)" ]; then quit_itda "$app"; fi
 {BACKGROUND}
 pgrep -f "$app/Contents/MacOS/" >/dev/null || open -g -j "$app" $bg
 # A status written after this point: the serving Itda is alive (it rewrites it every 2 s).
@@ -438,6 +453,37 @@ mod tests {
         let (user,host)=spec.split_once('@').expect("user@ssh-alias");
         let cfg=SshCfg{host:host.into(),port:22,user:user.into(),pass:String::new(),vnc_port:crate::host_mac_port(),key:String::new(),key_pass:String::new(),key_alias:String::new()};
         println!("{:?}",status(&cfg).expect("read-only status"));
+    }
+
+    /// A frozen app is gone in seconds, an app elsewhere is left alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_frozen_itda_can_be_quit() {
+        use std::process::Command;
+        assert!(QUIT.contains(&format!("\"{BUNDLE_ID}\"")));
+        let script = QUIT.replace(BUNDLE_ID, "test.itda.none"); // (never the Itda in use here)
+        let root = std::env::temp_dir().join(format!("itda-hp-quit-test-{}", crate::store::new_id()));
+        let start = |name: &str| {
+            let bin = root.join(name).join("Contents/MacOS/itda");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::copy("/bin/sleep", &bin).unwrap();
+            assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&bin).stderr(Stdio::null()).status().unwrap().success());
+            Command::new(&bin).arg("60").spawn().unwrap()
+        };
+        let (mut frozen, mut other) = (start("Frozen.app"), start("Other.app"));
+        assert!(Command::new("/bin/kill").args(["-STOP", &frozen.id().to_string()]).status().unwrap().success());
+        let mut quit = Command::new("/bin/bash").args(["-c", &format!("set -e\n{script}\nquit_itda \"$1\"\necho went on"), "-"]).arg(root.join("Frozen.app")).stdout(Stdio::piped()).spawn().unwrap();
+        // (Waited for at once: an ended child of this test still counts as there until it is.)
+        let at = std::time::Instant::now();
+        let ended = frozen.wait().unwrap();
+        let took = at.elapsed();
+        let left = other.try_wait().unwrap().is_none();
+        let _ = (other.kill(), other.wait());
+        let mut said = String::new();
+        quit.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+        assert!(quit.wait().unwrap().success() && said.contains("went on"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!ended.success() && left && took < Duration::from_secs(30), "{ended} {left} {took:?}");
     }
 
     /// The remote install's file steps on scratch bundles (nothing is quit or launched).

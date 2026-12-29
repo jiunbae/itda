@@ -588,6 +588,7 @@ pub(super) const MESSAGES: &[(&str, &str)] = &[
     ("gw.lanSshOnly", "같은 네트워크 주소로는 SSH로만 연결합니다"),
     ("gw.hpNoPassword", "이 기기에 고성능 공유 암호가 없습니다"),
     ("gw.hpUnreachable", "원격 Mac의 Itda 고성능 공유에 연결하지 못했습니다"),
+    ("gw.hpSilent", "원격 Mac의 Itda가 응답하지 않습니다. 고성능 설정을 누르면 Itda를 다시 시작합니다"),
     ("gw.hpPasswordChanged", "원격 Mac의 고성능 공유 암호가 바뀌었습니다"),
     // host_mac.rs
     ("mac.screenNotAllowed", "이 Mac에서 화면 기록 권한이 아직 허용되지 않았습니다"),
