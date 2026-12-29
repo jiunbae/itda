@@ -1528,20 +1528,24 @@ function askDeleteAccount(id) {
 // What the connection editor asks for, per kind of device.
 // (The words are getters: they follow the current language.)
 const KINDS = {
-  mac: { kind: '', os: 'mac', label: 'Mac', get hint() { return T('kind.mac.hint'); }, hostPh: '192.168.0.10, mac-mini.local',
+  mac: { kind: '', os: 'mac', label: 'Mac', get sub() { return T('kind.mac.sub'); }, get need() { return [T('kind.mac.need.1'), T('kind.mac.need.2')]; }, hostPh: '192.168.0.10, mac-mini.local',
     get user() { return T('kind.mac.user'); }, get userPh() { return T('editor.user.ph.alex'); }, get userHint() { return T('kind.mac.userHint'); }, get pass() { return T('kind.mac.pass'); }, ssh: true },
-  windows: { kind: '', os: 'windows', label: 'Windows · Itda', get hint() { return `${T('kind.windows.hint')} ${T('kind.windows.monitors')}`; }, hostPh: 'STUDY-PC.local, 192.168.0.40',
+  windows: { kind: '', os: 'windows', label: 'Windows · Itda', get sub() { return T('kind.windows.sub'); }, get need() { return [T('onboard.win.a.step1'), T('onboard.win.a.step2'), T('kind.windows.need.3')]; }, get note() { return T('kind.windows.monitors'); }, hostPh: 'STUDY-PC.local, 192.168.0.40',
     user: null, get pass() { return T('kind.windows.pass'); }, get passHint() { return T('kind.windows.passHint'); }, ssh: false },
-  rdp: { kind: 'rdp', os: 'windows', get label() { return T('kind.rdp.label'); }, get hint() { return MAC ? `${T('kind.rdp.hint.mac')} ${T('kind.rdp.monitors.mac')}` : `${T('kind.rdp.hint.pc')} ${T('kind.rdp.monitors.pc')}`; }, hostPh: 'OFFICE-PC, 192.168.0.40',
+  rdp: { kind: 'rdp', os: 'windows', get label() { return T('kind.rdp.label'); }, get sub() { return T('kind.rdp.sub'); }, get need() { return [T('kind.rdp.need.1'), T('kind.rdp.need.2')]; }, get note() { return MAC ? T('kind.rdp.monitors.mac') : T('kind.rdp.monitors.pc'); }, hostPh: 'OFFICE-PC, 192.168.0.40',
     get user() { return T('kind.rdp.user'); }, get userPh() { return T('kind.rdp.userPh'); }, get userHint() { return T('kind.rdp.userHint'); },
     get pass() { return T('kind.rdp.pass'); }, get passHint() { return T('kind.rdp.passHint'); }, ssh: false },
-  linux: { kind: '', os: 'linux', get label() { return T('onboard.choice.linux'); }, get hint() { return T('kind.linux.hint'); }, hostPh: 'raspberrypi.local, 192.168.0.30:5901',
+  linux: { kind: '', os: 'linux', get label() { return T('onboard.choice.linux'); }, get sub() { return T('onboard.choice.linux.sub'); }, get need() { return [T('kind.linux.need.1'), T('kind.linux.need.2')]; }, hostPh: 'raspberrypi.local, 192.168.0.30:5901',
     get user() { return T('kind.linux.user'); }, get userPh() { return T('kind.linux.userPh'); }, get userHint() { return T('kind.linux.userHint'); }, get pass() { return T('row.vncPassword'); }, ssh: true },
   // No screen: only its files, over SSH (a headless server or NAS).
-  files: { kind: 'files', os: 'linux', get label() { return T('kind.files.label'); }, get hint() { return T('kind.files.hint'); }, hostPh: 'nas.local, 192.168.0.30:2222',
+  files: { kind: 'files', os: 'linux', get label() { return T('kind.files.label'); }, get sub() { return T('kind.files.sub'); }, get need() { return [T('kind.files.need.1')]; }, hostPh: 'nas.local, 192.168.0.30:2222',
     get user() { return T('kind.files.user'); }, get userPh() { return T('kind.files.userPh'); }, get userHint() { return T('kind.files.userHint'); },
     get pass() { return T('kind.files.pass'); }, get passHint() { return T('kind.files.passHint'); }, ssh: false, files: true },
 };
+// The order they are offered in: what needs nothing installed on the other device comes first.
+const KIND_ORDER = ['mac', 'rdp', 'windows', 'linux', 'files'];
+// What to do on the other device before connecting to it, under the chosen kind.
+const kindNeed = (d) => `<b>${T('editor.need')}</b><ol>${d.need.map((x) => `<li>${x}</li>`).join('')}</ol>${d.note ? `<p>${d.note}</p>` : ''}<p>${T('editor.need.away')}</p>`;
 const filesOnly = (h) => !!h && h.kind === 'files';
 // Which editor kind a saved host is; older hosts without `os` were Macs (or Itda PCs with no user).
 function kindOf(h) {
@@ -1585,20 +1589,21 @@ function openEdit(init = {}, mode = {}) {
       <div class="opt"><span class="hp-ico" aria-hidden="true">⚡</span><div class="txt"><b>${T('editor.hp.title')}</b><span id="hp-state">${hp.on ? T('editor.hp.stateOn') : T('editor.hp.stateOff')}</span></div>
         ${hp.on ? '<label class="switch"><input type="checkbox" id="f-hp" checked><span></span></label>' : (existing ? `<button type="button" class="btn sm" id="hp-enable">${T('editor.hp.enable')}</button>` : '')}</div>
       <span class="hint">${T('editor.hp.hint')}</span></div>` : '';
-  const general = `<div data-pane="general">
-      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="seg kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
-          ${Object.entries(KINDS).map(([k, d]) => `<button type="button" role="radio" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${d.label}</button>`).join('')}</div>
-        <span class="hint" id="kind-hint">${KD.hint}</span></div>`}
-      ${quick ? '' : `<div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>`}
-      ${quick ? '' : `<div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing || mode.self ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div>`}
-      ${groupField}
-      <div class="field"><label>${T('editor.login')}</label>
+  // Where the login comes from: asked before the login itself only if there is a saved account to pick.
+  const loginField = `<div class="field"><label>${T('editor.login')}</label>
         <select class="input" id="f-account">
           <option value="">${T('editor.login.own')}</option>
           ${S.accounts.map((a) => `<option value="${esc(a.id)}" ${h.account === a.id ? 'selected' : ''}>${T('editor.accountOption', { name: esc(a.name || a.user), user: esc(a.user) })}</option>`).join('')}
           <option value="__new">${T('editor.login.newAccount')}</option>
         </select>
-        <span class="hint" id="acct-hint">${h.account ? acctHint(h.account) : T('editor.accountHint')}</span></div>
+        <span class="hint" id="acct-hint">${h.account ? acctHint(h.account) : T('editor.accountHint')}</span></div>`;
+  const general = `<div data-pane="general">
+      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
+          ${KIND_ORDER.map((k) => [k, KINDS[k]]).map(([k, d]) => `<button type="button" role="radio" aria-labelledby="kind-${k}" aria-describedby="kind-${k}-sub" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${osIcon(d)}<span><b id="kind-${k}">${d.label}</b><small id="kind-${k}-sub">${d.sub}</small></span></button>`).join('')}</div>
+        <div class="kind-need" id="kind-hint">${kindNeed(KD)}</div></div>`}
+      ${quick ? '' : `<div class="row"><div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>
+        <div class="field"><label for="f-host">${T('editor.host')}</label><input class="input" id="f-host" value="${esc(h.host)}" placeholder="${KD.hostPh}" ${existing || mode.self ? '' : 'autofocus'}><span class="err" id="e-host" role="alert"></span></div></div>`}
+      ${S.accounts.length ? loginField : ''}
       <div id="own-creds" ${h.account ? 'hidden' : ''}>
         <div class="row">
           <div class="field" id="user-field" ${KD.user ? '' : 'hidden'}><label id="user-label" for="f-user">${KD.user || ''}</label><input class="input" id="f-user" value="${esc(h.user)}" placeholder="${KD.userPh || ''}" ${quick || existing ? 'autofocus' : ''}><span class="hint" id="user-hint">${KD.userHint || ''}</span><button type="button" class="btn sm subtle" id="account-name-help" data-act="account-name-help" ${K0 === 'mac' ? '' : 'hidden'}>${T('common.findAccountName')}</button></div>
@@ -1607,6 +1612,8 @@ function openEdit(init = {}, mode = {}) {
         <label class="check"><input type="checkbox" id="f-save" ${hasPw || !existing ? 'checked' : ''}>${T('common.savePassword')} <span style="color:var(--text-3);font-size:12px">${MAC ? T('editor.savePw.where.mac') : T('editor.savePw.where.pc')}</span></label>
       </div>
       <span class="hint" id="pass-hint" ${KD.passHint ? '' : 'hidden'}>${KD.passHint || ''}</span>
+      ${S.accounts.length ? '' : loginField}
+      ${groupField}
 ${quick ? sshBox : ''}
     </div>`;
   const o = h.opts || {};
@@ -1642,7 +1649,7 @@ ${quick ? sshBox : ''}
     ? `<button class="btn primary" data-x="save">${T('common.save')}</button>`
     : `<button class="btn" data-x="save">${T('common.save')}</button><button class="btn primary" data-x="connect">${I('E768')}${T('editor.saveConnect')}</button>`}`;
   const m = openModal('edit', `<div class="dialog wide"><div class="body"><h2>${title}</h2>
-      <p class="lead">${quick ? T('editor.lead.quick') : mode.self ? T('share.thisMac.lead') : T('editor.lead')}</p>
+      ${quick || mode.self ? `<p class="lead">${quick ? T('editor.lead.quick') : T('share.thisMac.lead')}</p>` : ''}
       ${tabs}${general}${quick ? '' : display + input + conn}
       <div role="alert" data-save-error></div></div>
     <div class="foot">${foot}</div></div>`);
@@ -1809,7 +1816,7 @@ ${quick ? sshBox : ''}
     if (!(hasPw && !h.account)) pass.placeholder = d.pass;
     m.querySelector('#pass-hint').hidden = !d.passHint;
     m.querySelector('#pass-hint').textContent = d.passHint || '';
-    m.querySelector('#kind-hint').textContent = d.hint;
+    m.querySelector('#kind-hint').innerHTML = kindNeed(d);
     m.querySelector('#f-host').placeholder = d.hostPh;
     const hpb = m.querySelector('.hp-box');
     if (hpb) hpb.hidden = d.kind === 'rdp' || d.os !== 'mac';

@@ -197,9 +197,9 @@ try {
   const macType = newTypes.getByRole('radio', { name: 'Mac', exact: true });
   assert(await macType.evaluate(radio => document.activeElement === radio), 'Tab did not enter the Type group on its selected option');
   await page.keyboard.press('ArrowRight');
-  await assertType(newTypes, 'Windows · Itda');
-  await page.keyboard.press('ArrowDown');
   await assertType(newTypes, 'Windows 원격 데스크톱');
+  await page.keyboard.press('ArrowDown');
+  await assertType(newTypes, 'Windows · Itda');
   await page.keyboard.press('ArrowRight');
   await assertType(newTypes, 'Linux · 기타 VNC');
   await newEditor.locator('[data-tab=conn]').click();
@@ -603,11 +603,12 @@ try {
           const field = document.querySelector('.kind-seg').parentElement.getBoundingClientRect();
           const hint = document.querySelector('#kind-hint').getBoundingClientRect();
           return [...document.querySelectorAll('.kind-seg button')].filter((button) => {
-            const range = document.createRange(); range.selectNodeContents(button);
-            const text = range.getBoundingClientRect(), box = button.getBoundingClientRect();
-            return range.getClientRects().length !== 1 || text.top < box.top || text.bottom > box.bottom || text.left < box.left || text.right > box.right || box.right > field.right || box.bottom > hint.top;
+            const range = document.createRange(); range.selectNodeContents(button.querySelector('b'));
+            const box = button.getBoundingClientRect(), text = button.querySelector('b').parentElement.getBoundingClientRect(), name = range.getBoundingClientRect();
+            return range.getClientRects().length !== 1 || name.right > box.right || text.top < box.top || text.bottom > box.bottom || text.left < box.left || text.right > box.right || box.right > field.right || box.bottom > hint.top;
           }).map((button) => button.textContent);
         });
+        assert(await narrow.locator('#kind-hint li').count() > 0, `${kind}: nothing says what the other device needs`);
         assert(!bad.length, `${lang}, ${width}px, ${kind} selected: type names overflow: ${bad.join(' | ')}`);
       }
     }
