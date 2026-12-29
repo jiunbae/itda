@@ -2671,6 +2671,7 @@ dependencies = [
  "sha2 0.10.9",
  "tao",
  "tokio",
+ "tokio-util",
  "unicode-normalization",
  "windows 0.62.2",
  "windows-core 0.62.2",

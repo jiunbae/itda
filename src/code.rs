@@ -9,13 +9,15 @@
 //! Finding each other needs somebody both can reach: the public servers of number 0 (n0), who
 //! make the library (iroh). They see both internet addresses, the one-time public keys and when;
 //! never the code, and what passes through them while the two sides meet is encrypted for the
-//! other side. The screen itself only goes over a direct path (`direct`): where none can be
-//! made the connection is refused, and while one is lost nothing more is sent.
+//! other side. That's only for meeting: once the two have a direct path, the way to those servers
+//! is shut for good (`Gate`), before anything of the screen is sent. Where no direct path can be
+//! made the connection is refused, and when one is lost it ends.
 //!
 //! One code lets one connection in, within LIFE. It ends with that connection.
 //!
 //! On the wire: QUIC. The first stream is a line of JSON from the viewer (its name) and one back
-//! (allowed or not, this computer's name, and a password made for this connection); each later
+//! (allowed or not, this computer's name, and a password made for this connection). It stays open
+//! as long as the connection: its end is how either side says goodbye (`Kept`). Each later
 //! stream is a zero byte from the viewer (a stream only exists for the other side once something
 //! is sent on it, and in RFB the server speaks first), then one RFB connection to the sharing
 //! server (server.rs).
@@ -40,6 +42,8 @@ pub const LIFE: Duration = Duration::from_secs(10 * 60);
 const ONLINE: Duration = Duration::from_secs(15);
 /// Finding the computer that shows the code.
 const FIND: Duration = Duration::from_secs(25);
+/// n0's address book, and where its relays are.
+const N0: [&str; 2] = [".iroh.link", ".iroh.network"];
 /// Making a direct path once the two have met.
 const DIRECT: Duration = Duration::from_secs(12);
 /// A direct path lost for this long ends the connection.
@@ -139,49 +143,174 @@ fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+/// The connection and this side's half of its first stream. QUIC's own goodbye goes out once, on
+/// the oldest path: the relay's, shut by then. So the first stream is ended instead, which goes
+/// the direct way and is made sure of.
+type Kept = Arc<Mutex<Option<(Connection, SendStream)>>>;
+
+async fn goodbye(kept: Kept) {
+    let Some((c, mut tx)) = kept.lock().unwrap().take() else { return };
+    let _ = tx.finish();
+    if c.close_reason().is_none() {
+        let _ = timeout(Duration::from_secs(1), tx.stopped()).await; // (heard)
+    }
+}
+
+/// The only way out to n0's servers: a proxy inside this program that everything iroh sends them
+/// over the web (address book, relays) has to go through. Shut, whatever iroh does later (a relay
+/// connection has no other end, and iroh would send the screen over it if the direct path went)
+/// nothing gets there.
+#[derive(Default)]
+struct Gate {
+    door: Option<std::net::TcpListener>,
+    /// The connection made, for a last word when it ends.
+    kept: Kept,
+    shut: tokio_util::sync::CancellationToken,
+}
+
+impl Gate {
+    fn new() -> io::Result<(Gate, SocketAddr)> {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        l.set_nonblocking(true)?;
+        let at = l.local_addr()?;
+        Ok((Gate { door: Some(l), kept: Kept::default(), shut: Default::default() }, at))
+    }
+
+    /// Let connections through until `shut`.
+    fn open(&mut self) -> io::Result<()> {
+        let Some(l) = self.door.take() else { return Ok(()) };
+        let (l, shut) = (tokio::net::TcpListener::from_std(l)?, self.shut.clone());
+        tokio::spawn(async move {
+            let mut open = tokio::task::JoinSet::new();
+            loop {
+                let s = tokio::select! {
+                    _ = shut.cancelled() => return, // (and `open` ends with it)
+                    s = l.accept() => s,
+                };
+                while open.try_join_next().is_some() {}
+                match s {
+                    Ok((s, _)) if open.len() < 64 => {
+                        open.spawn(async move {
+                            let _ = Gate::through(s).await;
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// One `CONNECT host:443`, to n0 only: another program here gets nowhere else with it.
+    async fn through(mut s: tokio::net::TcpStream) -> io::Result<()> {
+        let mut head = Vec::new();
+        timeout(HELLO, async {
+            while !head.ends_with(b"\r\n\r\n") {
+                if head.len() > 4096 {
+                    return Err(other("too long"));
+                }
+                head.push(s.read_u8().await?);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(other)??;
+        let Some(host) = Gate::allowed(&head) else {
+            return s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+        };
+        let mut to = timeout(HELLO, tokio::net::TcpStream::connect((host.as_str(), 443))).await.map_err(other)??;
+        let _ = (s.set_nodelay(true), to.set_nodelay(true));
+        s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+        tokio::io::copy_bidirectional(&mut s, &mut to).await.map(|_| ())
+    }
+
+    fn allowed(head: &[u8]) -> Option<String> {
+        let line = std::str::from_utf8(head).ok()?.lines().next()?;
+        let host = line.strip_prefix("CONNECT ")?.split(' ').next()?.strip_suffix(":443")?.trim_end_matches('.').to_ascii_lowercase();
+        (N0.iter().any(|n| host.ends_with(n)) && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')).then_some(host)
+    }
+
+    /// The two have met: nothing goes to n0 from here on.
+    async fn shut(&self, ep: &Endpoint) {
+        self.shut.cancel();
+        // (iroh would keep trying, and asks the relays over UDP too how this network looks.)
+        if let Ok(book) = ep.address_lookup() {
+            book.clear();
+        }
+        for relay in iroh::RelayMode::Default.relay_map().urls::<Vec<_>>() {
+            ep.remove_relay(&relay).await;
+        }
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.shut.cancel();
+    }
+}
+
 /// An endpoint that finds others through n0's servers. A computer that shows a code is written
 /// in their address book (`publish`) with the name of its relay, not its addresses. Nothing is
-/// asked of the router, and nothing of the internet provider's name server.
-fn through_n0(key: SecretKey, publish: bool) -> iroh::endpoint::Builder {
+/// asked of the router, and names are looked up the way this computer does it, nowhere else.
+fn through_n0(key: SecretKey, publish: bool, gate: SocketAddr) -> iroh::endpoint::Builder {
     use iroh::address_lookup::{PkarrPublisher, PkarrResolver};
+    let names = iroh::dns::DnsResolver::builder().with_system_defaults().disable_fallback().build();
     let b = Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(vec![ALPN.to_vec()])
         .relay_mode(iroh::RelayMode::Default)
+        .dns_resolver(names)
+        .proxy_url(format!("http://{gate}").parse().expect("an address"))
         .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
     if publish { b.address_lookup(PkarrPublisher::n0_dns()) } else { b.address_lookup(PkarrResolver::n0_dns()) }
 }
 
 /// Run `work` with the endpoint `make` describes (and the other side's public key), on a thread
 /// of its own, until it ends or `stop`; the other side is told either way.
-fn run<F>(stop: Arc<Stop>, make: impl FnOnce() -> (iroh::endpoint::Builder, EndpointId) + Send + 'static, work: impl FnOnce(Endpoint, EndpointId) -> F + Send + 'static, done: impl FnOnce(io::Result<()>) + Send + 'static)
+fn run<F>(stop: Arc<Stop>, make: impl FnOnce() -> io::Result<(iroh::endpoint::Builder, EndpointId, Gate)> + Send + 'static, work: impl FnOnce(Endpoint, EndpointId, Gate) -> F + Send + 'static, done: impl FnOnce(io::Result<()>) + Send + 'static)
 where
     F: Future<Output = io::Result<()>>,
 {
     std::thread::spawn(move || {
         // (The keys take a moment to make: here, not on the caller's thread.)
-        let (make, other_side) = make();
+        let made = make();
         let stop2 = stop.clone();
+        let (end, ended) = tokio::sync::oneshot::channel();
         let all = async move {
-            let ep = tokio::select! {
-                r = make.bind() => r.map_err(other)?,
-                _ = stop2.wake.notified() => return Ok(()),
-            };
-            let r = tokio::select! {
-                r = work(ep.clone(), other_side) => r,
-                _ = stop2.wake.notified() => Ok(()),
-            };
-            let _ = timeout(Duration::from_secs(3), ep.close()).await;
-            r
+            let mut ep = None;
+            let r = async {
+                let (make, other_side, mut gate) = made?;
+                gate.open()?;
+                let kept = gate.kept.clone();
+                let ep = ep.insert(tokio::select! {
+                    r = make.bind() => r.map_err(other)?,
+                    _ = stop2.wake.notified() => return Ok(()),
+                });
+                let r = tokio::select! {
+                    r = work(ep.clone(), other_side, gate) => r,
+                    _ = stop2.wake.notified() => Ok(()),
+                };
+                goodbye(kept).await;
+                r
+            }
+            .await;
+            stop2.on.store(true, Relaxed);
+            let _ = end.send(r);
+            // (Its own goodbyes have nowhere to go by now; nobody waits for them.)
+            if let Some(ep) = ep {
+                let _ = timeout(Duration::from_secs(3), ep.close()).await;
+            }
         };
-        let r = tokio::runtime::Builder::new_current_thread().enable_all().build().and_then(|rt| {
-            let r = rt.block_on(all);
-            // (An "allow?" question still up closes by itself; don't wait for it.)
-            rt.shutdown_background();
-            r
+        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt,
+            Err(e) => return done(Err(e)),
+        };
+        rt.block_on(async {
+            tokio::join!(all, async { done(ended.await.unwrap_or(Ok(()))) });
         });
-        stop.on.store(true, Relaxed);
-        done(r);
+        // (An "allow?" question still up closes by itself; don't wait for it.)
+        rt.shutdown_background();
     });
 }
 
@@ -202,17 +331,26 @@ fn direct(c: &Connection) -> bool {
 async fn becomes_direct(c: &Connection, within: Duration) -> bool {
     timeout(within, async {
         while !direct(c) {
+            if c.close_reason().is_some() {
+                return false;
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        true
     })
     .await
-    .is_ok()
+    .unwrap_or(false)
 }
 
-/// Ends when `c` closes, or has had no direct path for DIRECT_LOST.
-async fn ended(c: &Connection) -> io::Error {
+/// Ends when `c` closes, the other side says goodbye on the first stream, or there has been no
+/// direct path for DIRECT_LOST.
+async fn ended(c: &Connection, first: &mut RecvStream) -> io::Error {
+    let mut more = [0u8; 16];
     loop {
         tokio::select! {
+            r = first.read(&mut more) => if !matches!(r, Ok(Some(_))) {
+                return fail("lost", tr!("code.err.lost"));
+            },
             _ = c.closed() => return fail("lost", tr!("code.err.lost")),
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
@@ -274,15 +412,12 @@ async fn read_line(r: &mut RecvStream) -> io::Result<Hello> {
 }
 
 /// One RFB connection between a local socket and the other device, until either side ends.
-async fn pipe(c: Connection, tcp: tokio::net::TcpStream, mut tx: SendStream, mut rx: RecvStream) {
+async fn pipe(tcp: tokio::net::TcpStream, mut tx: SendStream, mut rx: RecvStream) {
     let _ = tcp.set_nodelay(true);
     let (mut from, mut to) = tcp.into_split();
     let out = async {
         let mut b = vec![0u8; 64 * 1024];
         while let Ok(n @ 1..) = from.read(&mut b).await {
-            while !direct(&c) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
             if tx.write_all(&b[..n]).await.is_err() {
                 break;
             }
@@ -333,36 +468,62 @@ fn peer(c: &Connection) -> Option<SocketAddr> {
     })
 }
 
-/// The one who typed the code, over a direct path, with their first line.
-async fn guest_in(ep: &Endpoint, guest: EndpointId) -> io::Result<(Connection, SendStream, Hello)> {
+/// A connection, its first stream, and what the viewer said on it.
+type Guest = (Connection, SendStream, RecvStream, Hello);
+
+/// The one who typed the code, over a direct path, with their first line. Several are heard at
+/// once, so one that stalls doesn't keep the right one out.
+async fn guest_in(ep: &Endpoint, guest: EndpointId) -> io::Result<Guest> {
+    let mut trying = tokio::task::JoinSet::new();
     loop {
-        let Some(i) = ep.accept().await else { return Err(fail("lost", tr!("code.err.lost"))) };
-        let Ok(Ok(c)) = timeout(HELLO, i).await else { continue };
-        if c.remote_id() != guest {
-            crate::log!("code: refused a device without the code");
-            c.close(1u32.into(), b"");
-            continue;
+        tokio::select! {
+            i = ep.accept() => {
+                let Some(i) = i else { return Err(fail("lost", tr!("code.err.lost"))) };
+                if trying.len() < 16 {
+                    trying.spawn(one_in(i, guest));
+                } else {
+                    i.refuse();
+                }
+            }
+            Some(r) = trying.join_next() => if let Ok(Some(found)) = r {
+                return Ok(found);
+            },
         }
-        if !becomes_direct(&c, DIRECT).await {
-            crate::log!("code: no direct path to the viewer");
-            c.close(2u32.into(), b"no direct path");
-            continue;
-        }
-        let hello = timeout(HELLO, async {
-            let (tx, mut rx) = c.accept_bi().await.map_err(other)?;
-            Ok::<_, io::Error>((tx, read_line(&mut rx).await?))
-        });
-        if let Ok(Ok((tx, h))) = hello.await {
-            return Ok((c, tx, h));
-        }
-        c.close(1u32.into(), b"");
     }
 }
 
-async fn host_on(ep: &Endpoint, guest: EndpointId, me: Hello, pc: Arc<dyn Computer>, life: Duration, stop: Arc<Stop>, tell: &(dyn Fn(Shown) + Send + Sync)) -> io::Result<()> {
+async fn one_in(i: iroh::endpoint::Incoming, guest: EndpointId) -> Option<Guest> {
+    let c = timeout(HELLO, i).await.ok()?.ok()?;
+    if c.remote_id() != guest {
+        crate::log!("code: refused a device without the code");
+        c.close(1u32.into(), b"");
+        return None;
+    }
+    if !becomes_direct(&c, DIRECT).await {
+        crate::log!("code: no direct path to the viewer");
+        c.close(2u32.into(), b"no direct path");
+        return None;
+    }
+    let hello = timeout(HELLO, async {
+        let (tx, mut rx) = c.accept_bi().await.map_err(other)?;
+        let h = read_line(&mut rx).await?;
+        Ok::<_, io::Error>((tx, rx, h))
+    });
+    match hello.await {
+        Ok(Ok((tx, rx, h))) => Some((c, tx, rx, h)),
+        _ => {
+            c.close(1u32.into(), b"");
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn host_on(ep: &Endpoint, gate: Gate, guest: EndpointId, me: Hello, pc: Arc<dyn Computer>, life: Duration, stop: Arc<Stop>, tell: &(dyn Fn(Shown) + Send + Sync)) -> io::Result<()> {
     tell(Shown::Ready);
     let Ok(r) = timeout(life, guest_in(ep, guest)).await else { return Err(fail("code_expired", tr!("code.err.expired"))) };
-    let (c, mut tx, hello) = r?;
+    let (c, mut tx, mut rx, hello) = r?;
+    gate.shut(ep).await;
     let from = peer(&c);
     let who = if hello.name.is_empty() { tr!("code.someone").to_string() } else { hello.name };
     tell(Shown::Asking(who.clone()));
@@ -373,6 +534,9 @@ async fn host_on(ep: &Endpoint, guest: EndpointId, me: Hello, pc: Arc<dyn Comput
     })
     .await
     .unwrap_or(false);
+    if c.close_reason().is_some() {
+        return Err(fail("lost", tr!("code.err.lost")));
+    }
     let mut answer = Hello { ok: yes, why: if yes { "" } else { "declined" }.into(), ..me };
     let screen = if yes { pc.ready() } else { Ok(()) };
     if screen.is_err() {
@@ -386,10 +550,9 @@ async fn host_on(ep: &Endpoint, guest: EndpointId, me: Hello, pc: Arc<dyn Comput
         answer.name.clear();
     }
     write_line(&mut tx, &answer).await?;
-    let _ = tx.finish();
+    // (The goodbye waits until the answer has arrived.)
+    *gate.kept.lock().unwrap() = Some((c.clone(), tx));
     if !answer.ok {
-        // Let the answer arrive before the connection goes.
-        let _ = timeout(Duration::from_secs(3), c.closed()).await;
         screen?;
         return Err(fail("code_declined", tr!("code.err.youDeclined")));
     }
@@ -406,10 +569,9 @@ async fn host_on(ep: &Endpoint, guest: EndpointId, me: Hello, pc: Arc<dyn Comput
             }
             match pc.screen(from, &pass).and_then(async_tcp) {
                 Ok(s) => {
-                    let c = c.clone();
                     open.spawn(async move {
                         let _place = place;
-                        pipe(c, s, tx, rx).await;
+                        pipe(s, tx, rx).await;
                     });
                 }
                 Err(e) => crate::log!("code: no screen: {e}"),
@@ -418,7 +580,7 @@ async fn host_on(ep: &Endpoint, guest: EndpointId, me: Hello, pc: Arc<dyn Comput
         std::future::pending::<()>().await
     };
     tokio::select! {
-        _ = ended(&c) => Ok(()), // (the viewer left: the usual end)
+        _ = ended(&c, &mut rx) => Ok(()), // (the viewer left: the usual end)
         _ = serve => Ok(()),
     }
 }
@@ -427,12 +589,12 @@ async fn host_on(ep: &Endpoint, guest: EndpointId, me: Hello, pc: Arc<dyn Comput
 pub fn host(code: Zeroizing<String>, me: Hello, pc: Arc<dyn Computer>, stop: Arc<Stop>, tell: impl Fn(Shown) + Send + Sync + 'static, done: impl FnOnce(io::Result<()>) + Send + 'static) {
     let flag = stop.clone();
     let make = move || {
-        let k = keys(&code);
-        (through_n0(k.host, true), k.guest.public())
+        let (k, (gate, at)) = (keys(&code), Gate::new()?);
+        Ok((through_n0(k.host, true, at), k.guest.public(), gate))
     };
-    run(stop, make, move |ep, guest| async move {
+    run(stop, make, move |ep, guest, gate| async move {
         online(&ep).await?;
-        host_on(&ep, guest, me, pc, LIFE, flag, &tell).await
+        host_on(&ep, gate, guest, me, pc, LIFE, flag, &tell).await
     }, done);
 }
 
@@ -454,7 +616,7 @@ pub enum Joining {
     Open(Joined),
 }
 
-async fn join_on(ep: &Endpoint, to: EndpointAddr, me: Hello, tell: &(dyn Fn(Joining) + Send + Sync)) -> io::Result<()> {
+async fn join_on(ep: &Endpoint, gate: Gate, to: EndpointAddr, me: Hello, tell: &(dyn Fn(Joining) + Send + Sync)) -> io::Result<()> {
     let c = match timeout(FIND, ep.connect(to, ALPN)).await {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
@@ -469,7 +631,7 @@ async fn join_on(ep: &Endpoint, to: EndpointAddr, me: Hello, tell: &(dyn Fn(Join
     }
     let (mut tx, mut rx) = c.open_bi().await.map_err(other)?;
     write_line(&mut tx, &me).await?;
-    let _ = tx.finish();
+    *gate.kept.lock().unwrap() = Some((c.clone(), tx));
     tell(Joining::Asking);
     let answer = timeout(crate::server::ASK_TIME + Duration::from_secs(15), read_line(&mut rx)).await;
     let answer = match answer {
@@ -480,6 +642,7 @@ async fn join_on(ep: &Endpoint, to: EndpointAddr, me: Hello, tell: &(dyn Fn(Join
         c.close(0u32.into(), b"");
         return Err(if answer.why == "screen" { fail("code_screen", tr!("code.err.screen")) } else { fail("code_declined", tr!("code.err.declined")) });
     }
+    gate.shut(ep).await;
     let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     tell(Joining::Open(Joined { port: l.local_addr()?.port(), pass: answer.pass, name: answer.name, os: answer.os }));
     let take = async {
@@ -497,13 +660,13 @@ async fn join_on(ep: &Endpoint, to: EndpointAddr, me: Hello, tell: &(dyn Fn(Join
             open.spawn(async move {
                 let Ok((mut tx, rx)) = c.open_bi().await else { return };
                 if tx.write_all(&[0]).await.is_ok() {
-                    pipe(c, s, tx, rx).await;
+                    pipe(s, tx, rx).await;
                 }
             });
         }
     };
     tokio::select! {
-        e = ended(&c) => Err(e),
+        e = ended(&c, &mut rx) => Err(e),
         _ = take => Ok(()),
     }
 }
@@ -511,12 +674,12 @@ async fn join_on(ep: &Endpoint, to: EndpointAddr, me: Hello, tell: &(dyn Fn(Join
 /// Open the computer showing `code`. Until `stop`, it answers at `Joined::port` here.
 pub fn join(code: Zeroizing<String>, me: Hello, stop: Arc<Stop>, tell: impl Fn(Joining) + Send + Sync + 'static, done: impl FnOnce(io::Result<()>) + Send + 'static) {
     let make = move || {
-        let k = keys(&code);
-        (through_n0(k.guest, false), k.host.public())
+        let (k, (gate, at)) = (keys(&code), Gate::new()?);
+        Ok((through_n0(k.guest, false, at), k.host.public(), gate))
     };
-    run(stop, make, move |ep, host| async move {
+    run(stop, make, move |ep, host, gate| async move {
         // (No waiting for a relay of its own: the other computer's is enough to reach it.)
-        let r = join_on(&ep, EndpointAddr::from(host), me, &tell).await;
+        let r = join_on(&ep, gate, EndpointAddr::from(host), me, &tell).await;
         match r {
             Err(e) if crate::rfb::classify(&e) == "code_none" && !is_online(&ep) => Err(fail("code_offline", tr!("code.err.offline"))),
             r => r,

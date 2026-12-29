@@ -1428,7 +1428,10 @@ fn on_ipc(v: Value) {
         "code_open" => code_open(&s(&v, "code")),
         "code_stop" => code_stop(),
         "code_info" => {
-            send(CODE_STATE.lock().unwrap().clone());
+            let now = CODE_STATE.lock().unwrap().clone();
+            if !now.is_null() {
+                send(now);
+            }
         }
         "web_info" => send(web_info()),
         // The Share page asks now and then: Windows' question about the app may be answered any time.
@@ -1456,7 +1459,12 @@ fn on_ipc(v: Value) {
             apply_share(&st);
         }
         #[cfg(windows)]
-        "share_kick" => crate::share::kick_all(),
+        "share_kick" => {
+            crate::share::kick_all();
+            // (Someone who came with a code would only come back.)
+            CODE_SHOWN.end();
+            send_code_shown(json!({"state": "idle"}));
+        }
         // "고성능 모드": set up Itda's own sharing on this Mac over SSH; the next connection
         // uses it. Progress and the outcome go to the pages as {type:"hp"}.
         "hp_upgrade" => hp_request(&id, HpAction::Upgrade),
@@ -1698,6 +1706,8 @@ fn code_open(typed: &str) {
                 let mut host = Host { id: store::new_id(), name, host: format!("127.0.0.1:{}", j.port), os: j.os, opts: st.defaults.clone(), ..Host::default() };
                 // (Its address here is new each time, so there is nothing to come back to later.)
                 host.opts.resize = false;
+                // (Whatever was copied here last isn't for a computer just met; the viewer's menu turns it on.)
+                host.opts.clipboard = false;
                 code::set_open(Some(host.clone()));
                 send_code_open(json!({"state": "open", "id": host.id, "name": host.name, "os": host.os}));
                 start_screen(ScreenStart { host, login: store::Login::default(), pass: j.pass, settings: st, hp: None, save_pw: None });
@@ -2010,6 +2020,7 @@ fn start_screen(start: ScreenStart) {
         Ok(p) => p,
         Err(e) => {
             send(json!({"type": "error", "id": id, "kind": "other", "msg": tr!("app.session.startFailed", error = e)}));
+            code_window_gone(id);
             return;
         }
     };

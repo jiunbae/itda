@@ -116,12 +116,12 @@ fn show(code: &str, pc: Arc<Echo>, life: Duration, stop: Arc<Stop>) -> (Endpoint
     let flag = stop.clone();
     let make = move || {
         let k = keys(&code);
-        (here(k.host), k.guest.public())
+        Ok((here(k.host), k.guest.public(), Gate::default()))
     };
-    run(stop, make, move |ep, guest| async move {
+    run(stop, make, move |ep, guest, gate| async move {
         let ip = ep.bound_sockets()[0];
         at.send(EndpointAddr::new(ep.id()).with_ip_addr(ip)).unwrap();
-        host_on(&ep, guest, Hello::new("Studio".into(), "mac"), pc, life, flag, &move |s| { let _ = tell.send(s); }).await
+        host_on(&ep, gate, guest, Hello::new("Studio".into(), "mac"), pc, life, flag, &move |s| { let _ = tell.send(s); }).await
     }, move |r| { let _ = done.send(r); });
     (at2.recv_timeout(Duration::from_secs(10)).unwrap(), told, ended)
 }
@@ -129,8 +129,8 @@ fn show(code: &str, pc: Arc<Echo>, life: Duration, stop: Arc<Stop>) -> (Endpoint
 fn type_in(key: SecretKey, to: EndpointAddr, stop: Arc<Stop>) -> (mpsc::Receiver<Joining>, Ended) {
     let ((tell, told), (done, ended)) = (mpsc::channel(), mpsc::channel());
     let host = to.id;
-    run(stop, move || (here(key), host), move |ep, _| async move {
-        join_on(&ep, to, Hello::new("Laptop".into(), "windows"), &move |s| { let _ = tell.send(s); }).await
+    run(stop, move || Ok((here(key), host, Gate::default())), move |ep, _, gate| async move {
+        join_on(&ep, gate, to, Hello::new("Laptop".into(), "windows"), &move |s| { let _ = tell.send(s); }).await
     }, move |r| { let _ = done.send(r); });
     (told, ended)
 }
@@ -246,6 +246,33 @@ fn only_the_newest_code_is_listened_to() {
     assert!(!s.is(b) && stop_b.stopped());
 }
 
+#[test]
+fn the_gate_only_leads_to_n0_and_nowhere_once_shut() {
+    let ok = |s: &str| Gate::allowed(format!("{s}\r\nHost: x\r\n\r\n").as_bytes());
+    assert_eq!(ok("CONNECT usw1-1.relay.n0.iroh.link.:443 HTTP/1.1").as_deref(), Some("usw1-1.relay.n0.iroh.link"));
+    assert_eq!(ok("CONNECT dns.iroh.link:443 HTTP/1.1").as_deref(), Some("dns.iroh.link"));
+    for s in ["CONNECT example.com:443 HTTP/1.1", "CONNECT dns.iroh.link:22 HTTP/1.1", "CONNECT eviliroh.link:443 HTTP/1.1", "CONNECT 127.0.0.1:443 HTTP/1.1", "GET http://dns.iroh.link/ HTTP/1.1", "CONNECT a@b.iroh.link:443 HTTP/1.1"] {
+        assert_eq!(ok(s), None, "{s}");
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let (mut gate, at) = Gate::new().unwrap();
+        gate.open().unwrap();
+        // One held open (its request unfinished), as a relay connection would be.
+        let mut held = tokio::net::TcpStream::connect(at).await.unwrap();
+        held.write_all(b"CONNECT ").await.unwrap();
+        let mut s = tokio::net::TcpStream::connect(at).await.unwrap();
+        s.write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await.unwrap();
+        let mut b = [0; 12];
+        s.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"HTTP/1.1 403");
+        gate.shut.cancel();
+        let end = timeout(Duration::from_secs(5), held.read(&mut b)).await.expect("still open");
+        assert!(matches!(end, Ok(0) | Err(_)));
+        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+    });
+}
+
 /// Through n0's real servers, with this computer on both sides and a made-up screen:
 /// `cargo test code::tests::real -- --ignored --nocapture`. Also checks what their address book
 /// is told (nothing but a relay's name).
@@ -273,6 +300,19 @@ fn real_servers() {
     let mut times: Vec<_> = (0..200).map(|_| { let t = Instant::now(); s.write_all(&[1]).unwrap(); s.read_exact(&mut b).unwrap(); t.elapsed() }).collect();
     times.sort();
     println!("round trip: middle {:.1?}, worst {:.1?}", times[100], times[199]);
+    // Longer than a path without a word lasts (15 s): the direct one stands on its own, and
+    // nothing here is connected to anything outside any more.
+    std::thread::sleep(Duration::from_secs(20));
+    s.write_all(&[1]).unwrap();
+    s.read_exact(&mut b).unwrap();
+    let web = std::process::Command::new("/usr/sbin/lsof").args(["-nP", "-a", "-iTCP", "-p", &std::process::id().to_string()]).output().unwrap().stdout;
+    let web = String::from_utf8_lossy(&web);
+    let out: Vec<_> = web.lines().filter(|l| l.contains(":443")).collect();
+    println!("connections to a web server 20 s later: {out:?}");
+    assert!(out.is_empty());
+    let t = Instant::now();
     stop.stop();
     assert!(host_end.recv_timeout(SOON).unwrap().is_ok());
+    println!("the other side knew it ended after {:.1?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(1));
 }

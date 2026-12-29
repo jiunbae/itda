@@ -13,7 +13,7 @@
     const list = (key, n) => `<ul>${Array.from({ length: n }, (_, i) => `<li>${T(`code.consent.${key}.${i + 1}`)}</li>`).join('')}</ul>`;
     const m = openModal('code-consent', `<div class="dialog code-box"><div class="body">
         <h2>${T('code.consent.title')}</h2><p class="lead">${T('code.consent.lead')}</p>
-        <div class="code-facts"><b>${T('code.consent.n0')}</b>${list('n0', 3)}<b>${T('code.consent.never')}</b>${list('never', 1)}<b>${T('code.consent.peer')}</b>${list('peer', 2)}</div>
+        <div class="code-facts"><b>${T('code.consent.n0')}</b>${list('n0', 3)}<b>${T('code.consent.never')}</b>${list('never', 1)}<b>${T('code.consent.peer')}</b>${list('peer', 3)}</div>
         <p class="note-line">${T('code.consent.when')}</p>
       </div><div class="foot"><button class="btn" data-x="no" autofocus>${T('common.cancel')}</button><button class="btn primary" data-x="yes">${T('code.consent.yes')}</button></div></div>`);
     m.querySelector('[data-x=no]').onclick = () => closeModal('code-consent');
@@ -49,7 +49,7 @@
       shareBox.addEventListener('click', (e) => {
         const x = e.target.closest('[data-x]')?.dataset.x;
         if (x === 'close') closeModal('code-share');
-        else if (x === 'new') make(false);
+        else if (x === 'new') make(!!shown.view_only);
         else if (x === 'stop') send('code_cancel');
         else if (x === 'copy') copy(shown.code);
       });
@@ -154,6 +154,8 @@
       if (m.type === 'code_shown') {
         // (A choice made meanwhile is newer than what this one says.)
         shown = { view_only: shown.view_only, ...m };
+        // (The page loaded anew: nobody sees this code.)
+        if (!shareBox && ['making', 'ready', 'asking'].includes(m.state)) send('code_cancel');
         drawShare();
         if (S.page === 'share') render();
         return true;
@@ -164,12 +166,14 @@
         if (openBox) { openBox.busy = false; closeModal('code-open'); }
         showConnecting(m.id);
       } else if (m.state === 'failed') {
-        opened = null;
+        // (Neither of these touches a computer already open.)
+        if (!['code_typo', 'code_busy'].includes(m.error?.kind)) opened = null;
         closeModal('connecting');
         if (openBox) drawOpen(m); else open(m.error);
       } else {
         if (m.state === 'idle') opened = null;
-        drawOpen(m);
+        // (Not over the reason the last one failed.)
+        if (m.state !== 'idle' || openBox?.busy) drawOpen(m);
       }
       return true;
     },
