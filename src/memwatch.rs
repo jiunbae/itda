@@ -55,6 +55,39 @@ pub fn footprint_mb() -> Option<u64> {
     }
 }
 
+/// macOS marks every app opened from the Finder or at login as one to suspend when the Mac runs
+/// out of swap, and nothing resumes it until someone sitting there does (in Force Quit). A
+/// suspended Itda still accepts connections, because the system does that for it, and then never
+/// answers: on one Mac that went on for five days. Itda is how people reach a Mac they aren't
+/// at, and it's small, so it asks not to be picked. Returns whether it was marked.
+#[cfg(target_os = "macos")]
+pub fn never_suspend() -> bool {
+    unsafe extern "C" {
+        fn proc_setpcontrol(control: i32) -> i32;
+    }
+    const PROC_SETPC_NONE: i32 = 0;
+    if suspend_when_low() != Some(true) {
+        return false;
+    }
+    let r = unsafe { proc_setpcontrol(PROC_SETPC_NONE) };
+    crate::log!("memory: macOS would suspend Itda when the Mac runs out of memory; asked it not to ({})", if r == 0 { "ok" } else { "refused" });
+    true
+}
+
+/// Whether macOS has marked this process as one to suspend (or end) when swap runs out.
+#[cfg(target_os = "macos")]
+fn suspend_when_low() -> Option<bool> {
+    unsafe extern "C" {
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut [u32; 34], size: i32) -> i32;
+    }
+    const PROC_PIDTBSDINFO: i32 = 3;
+    const PROC_FLAG_PC_MASK: u32 = 0x600;
+    // struct proc_bsdinfo: 136 bytes, pbi_flags first.
+    let mut b = [0u32; 34];
+    let size = size_of_val(&b) as i32;
+    (unsafe { proc_pidinfo(std::process::id() as i32, PROC_PIDTBSDINFO, 0, &mut b, size) } == size).then(|| b[0] & PROC_FLAG_PC_MASK != 0)
+}
+
 /// Why a reading goes to the log, if it does.
 #[derive(Debug, PartialEq)]
 enum Note {
@@ -104,6 +137,9 @@ pub fn start() {
             let mut w = Watch::default();
             let mut peak = 0;
             loop {
+                // (Set when the app launches, and checked here in case it is set again.)
+                #[cfg(target_os = "macos")]
+                never_suspend();
                 if let Some(mb) = footprint_mb() {
                     peak = peak.max(mb);
                     let viewers = crate::server::viewers().len();
@@ -130,6 +166,20 @@ mod tests {
     fn this_process_has_a_footprint() {
         let mb = footprint_mb().expect("readable");
         assert!(mb >= 1 && mb < 64 << 10, "{mb} MB");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_is_asked_not_to_suspend_it() {
+        unsafe extern "C" {
+            fn proc_setpcontrol(control: i32) -> i32;
+        }
+        // As macOS marks an app it opens (PROC_SETPC_SUSPEND).
+        assert_eq!(unsafe { proc_setpcontrol(2) }, 0);
+        assert_eq!(suspend_when_low(), Some(true));
+        assert!(never_suspend());
+        assert_eq!(suspend_when_low(), Some(false));
+        assert!(!never_suspend(), "nothing left to do");
     }
 
     #[test]

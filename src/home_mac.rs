@@ -1078,6 +1078,7 @@ pub fn run(quick: Option<String>) {
             // Launched: AppKit has installed its own quit handler by now; ours replaces it.
             TaoEvent::NewEvents(tao::event::StartCause::Init) => {
                 quit_event::install();
+                crate::memwatch::never_suspend();
                 let _ = crate::files::PROMISE_BUSY.set(native_files::promise_busy);
             }
             TaoEvent::LoopDestroyed => {
