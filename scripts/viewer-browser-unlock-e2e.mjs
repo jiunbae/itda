@@ -97,6 +97,8 @@ try{
  // The mode lookup has a deadline, and leaving aborts it without a late retry.
  const back=p.locator('#tools [data-t="back"]');
  for(const timeout of [true,false]){
+  // (The idle toolbar is away; the grip at the top edge brings it back.)
+  await p.locator('#toolsGrip').hover(); await p.clock.runFor(200);
   await back.click();
   await openHost.waitFor();
   const asked=modeAsked,aborted=modeAborted;

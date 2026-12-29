@@ -44,6 +44,8 @@ try{
   window.VideoDecoder=class {constructor(init){this.init=init;(window.decoders??=[]).push(this);window.fixtureDecoder=this;}fail(){this.init.error(new DOMException('Decoder failure','EncodingError'));}};
  });
  await p.goto(`http://127.0.0.1:${server.address().port}/?open=imac`);
+ // The picture's settings are in the toolbar's menu: open it first, as a person does.
+ const press=async l=>{if(!await l.isVisible())await l.page().locator('[data-t=more]').click();await l.click();};
  const hp=p.locator('[data-t=hp]');
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.classList.contains('on'));
  assert(!(await p.evaluate(()=>wsUrls[0])).includes('nohp'),'first attempt skipped high-performance');
@@ -54,7 +56,7 @@ try{
  assert((await p.evaluate(()=>wsUrls[1])).includes('nohp=1'),'did not reconnect through Screen Sharing');
  assert(!(await p.evaluate(()=>ipcEvents.some(m=>m.ev==='hp-off'))),'turned the saved high-performance choice off');
  await p.waitForFunction(()=>document.querySelector('[data-t=hp]')?.title.includes('다시 시도'));
- await p.locator('[data-t=hp-info]').click();
+ await press(p.locator('[data-t=hp-info]'));
  const details = p.locator('#sheet[data-kind=hp-info]');
  assert((await details.innerText()).includes('고성능 영상을 표시하지 못했습니다'),'decoder fallback lacks a persistent explanation');
  // Another decoder error now (no H.264 on Screen Sharing, but whatever it is) doesn't loop.

@@ -29,6 +29,8 @@ const P = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   mission: '<rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="4" width="8" height="7" rx="1"/><rect x="7" y="13" width="10" height="7" rx="1"/>',
   monitor: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
+  monitors: '<rect x="2.5" y="4" width="12" height="9" rx="1.5"/><path d="M17.5 8.5H20a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 9.5 16"/><path d="M13 20.5h5"/>',
+  shared: '<rect x="3" y="4.5" width="18" height="13" rx="2"/><path d="M12 14.5v-6M9.5 11 12 8.5l2.5 2.5M9 20.5h6"/>',
   bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
   sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/>',
   lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
@@ -38,6 +40,8 @@ const P = {
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
   mute: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  end: '<path d="M12 3.5v8"/><path d="M7 6.6a7.5 7.5 0 1 0 10 0"/>',
+  tune: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
   pc: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20M3 13h18"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5z"/>',
 };
@@ -1588,7 +1592,7 @@ const hpCurtainShown = () => S.hpCurtain === true;
 // Visible names under the toolbar icons (touch screens show no tooltips); the full
 // description stays the button's accessible name.
 const TOOL_NAME = { back: 'viewer.tool.back', keyboard: 'viewer.tool.keyboard', keys: 'viewer.tool.keys', 'mac-actions': 'viewer.tool.macActions', 'apple-screen-sharing': 'viewer.tool.appleScreenSharing',
-  'hp-quality': 'viewer.tool.hpQuality', 'hp-curtain': 'viewer.tool.hpCurtain', hp: 'viewer.tool.hp', 'hp-disable': 'viewer.tool.hpDisable', clip: 'viewer.tool.clip', 'mouse-lock': 'viewer.tool.mouseLock', audio: 'viewer.tool.audio', 'drive-folder': 'viewer.tool.driveFolder', monitors: 'viewer.tool.monitors', scale: () => (S.fit ? 'viewer.tool.actual' : 'viewer.tool.fit'), viewonly: 'viewer.tool.viewonly', full: 'viewer.tool.full' };
+  'hp-quality': 'viewer.tool.hpQuality', 'hp-curtain': 'viewer.tool.hpCurtain', hp: 'viewer.tool.hp', 'hp-disable': 'viewer.tool.hpDisable', clip: 'viewer.tool.clip', 'mouse-lock': 'viewer.tool.mouseLock', audio: 'viewer.tool.audio', 'drive-folder': 'viewer.tool.driveFolder', monitors: 'viewer.tool.monitors', scale: () => (S.fit ? 'viewer.tool.actual' : 'viewer.tool.fit'), viewonly: 'viewer.tool.viewonly', full: 'viewer.tool.full', files: 'viewer.tool.files', more: 'viewer.tool.more', end: 'viewer.tool.end' };
 const toolName = (t) => (typeof TOOL_NAME[t] === 'function' ? T(TOOL_NAME[t]()) : TOOL_NAME[t] ? T(TOOL_NAME[t]) : '');
 
 // A Remote Desktop opened from Itda on this Mac with its Itda folder shared: the PC's Itda drive
@@ -1614,15 +1618,29 @@ async function checkDrive(h, rfb, attempt) {
   } catch {} finally { clearTimeout(timeout); }
 }
 
+// In the app's window the picture's settings sit in one menu, so the bar keeps only what is
+// used again and again.
+const IN_MORE = new Set([ // in this order
+  'hp-info', 'hp', 'hp-disable', 'hp-quality', 'hp-curtain', 'scale', 'viewonly', 'apple-screen-sharing']);
+let moreOpen = false;
+// High-performance is chosen but this connection runs without it: the menu's button says so.
+const hpMissed = () => hpCapable() && !!S.host.hp?.on && !S.hpActual && !!S.hpMode && S.hpMode !== 'checking';
+function showMore(on) {
+  if (moreOpen === on) return;
+  moreOpen = on;
+  if (on) $('#sheet').hidden = true;
+  renderTools();
+}
+
 function renderTools() {
   const t = $('#tools');
   const focused = t.contains(document.activeElement) ? document.activeElement.dataset.t : null;
   const sh = $('#sheet');
-  t.innerHTML = [
+  const all = [
     ...(APP ? [] : [['back', 'back', T('viewer.status.list')], 'sep', ['keyboard', 'keyboard', T('viewer.tool.keyboard')]]),
     ['keys', 'command', byDev('viewer.tip.keys.mac', 'viewer.tip.keys.win', 'viewer.tip.keys.device')],
     ...(macHost(S.host) ? [['mac-actions', 'mission', T('viewer.tip.macActions')]] : []),
-    ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'monitor', T('viewer.tip.appleScreenSharing')]] : []),
+    ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'shared', T('viewer.tip.appleScreenSharing')]] : []),
     ...(APP && S.hpMode && macHost(S.host) ? [['hp-info', 'monitor', hpInfoMode()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-quality', 'sparkle', hpQualityLabel(), hpQualityShown()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-curtain', 'lock', hpCurtainLabel(), hpCurtainShown()]] : []),
@@ -1631,14 +1649,25 @@ function renderTools() {
     ...(APP || S.viewOnly || !opt('clipboard', true) ? [] : [['clip', 'clip', T('viewer.tool.clip')]]),
     ['audio', S.audio ? 'sound' : 'mute', T(S.audio ? 'viewer.tip.soundOff' : 'viewer.tip.soundOn'), S.audio],
     ...(driveShared() ? [['drive-folder', 'folder', T('viewer.tip.driveFolder')]] : []),
+    ...(APP ? [['files', 'folder', T('viewer.tip.files')]] : []),
     'sep',
     ...(relAvailable() ? [['mouse-lock', 'mouse', T(relLocked() ? 'viewer.tip.mouseUnlock' : 'viewer.tip.mouseLock'), relLocked()]] : []),
-    ['monitors', 'monitor', T('viewer.tip.monitors')],
+    ['monitors', 'monitors', T('viewer.tip.monitors')],
     ['scale', S.fit ? 'fit' : 'actual', T(S.fit ? 'viewer.tip.actual' : 'viewer.tip.fit')],
     ['viewonly', 'eye', T('viewer.tool.viewonly'), S.viewOnly],
+    ...(APP ? [['more', 'tune', hpMissed() ? `${T('viewer.tip.more')} · ${hpInfoMode()}` : T('viewer.tip.more'), moreOpen]] : []),
     ['full', 'full', T('viewer.tool.full')],
-  ].map((b) => (b === 'sep' ? '<span class="sep"></span>' : `<button data-t="${b[0]}" title="${esc(b[2])}" aria-label="${esc(b[2])}"${b[0] === 'hp-info' ? ` aria-controls="sheet" aria-expanded="${!sh.hidden && sh.dataset.kind === 'hp-info'}"` : ['viewonly', 'audio'].includes(b[0]) ? ` aria-pressed="${!!b[3]}"` : ''} class="${b[3] ? 'on' : ''}">${icon(b[1])}<span class="tl" aria-hidden="true">${b[0] === 'hp-info' ? esc(b[2]) : toolName(b[0])}</span></button>`)).join('');
-  if (focused) t.querySelector(`[data-t="${focused}"]`)?.focus();
+    ...(APP ? [['end', 'end', T('viewer.tip.end')]] : []),
+  ];
+  const draw = (b) => (b === 'sep' ? '<span class="sep"></span>' : `<button data-t="${b[0]}" title="${esc(b[2])}" aria-label="${esc(b[2])}"${b[0] === 'hp-info' ? ` aria-controls="sheet" aria-expanded="${!sh.hidden && sh.dataset.kind === 'hp-info'}"` : b[0] === 'more' ? ` aria-haspopup="true" aria-expanded="${moreOpen}"` : ['viewonly', 'audio'].includes(b[0]) ? ` aria-pressed="${!!b[3]}"` : ''} class="${b[3] ? 'on' : ''}${b[0] === 'more' && hpMissed() ? ' note' : ''}">${icon(b[1])}<span class="tl" aria-hidden="true">${b[0] === 'hp-info' ? esc(b[2]) : toolName(b[0])}</span></button>`);
+  // A row of the menu: its name, and what pressing it does or its state now.
+  const row = (b) => draw(b).replace('</button>', ['scale', 'viewonly'].includes(b[0]) ? '</button>'
+    : `<small aria-hidden="true">${b[0] === 'hp-info' ? `${T('viewer.hp.info.title')}${S.rfb?._fbWidth ? ` · ${S.rfb._fbWidth}×${S.rfb._fbHeight}` : ''}` : esc(b[2])}</small></button>`);
+  const more = APP ? all.filter((b) => IN_MORE.has(b[0])).sort((a, b) => [...IN_MORE].indexOf(a[0]) - [...IN_MORE].indexOf(b[0])) : [];
+  t.innerHTML = all.filter((b) => !more.includes(b)).map(draw).join('')
+    + (more.length ? `<div class="more"${moreOpen ? '' : ' hidden'}>${more.map(row).join('')}</div>` : '');
+  // A row of the menu that has just closed gives its focus to the menu's button.
+  if (focused) t.querySelector(`[data-t="${APP && !moreOpen && IN_MORE.has(focused) ? 'more' : focused}"]`)?.focus();
   if (!sh.hidden && sh.dataset.kind === 'hp-info') {
     if (S.rfb) renderHpInfo(sh);
     else sh.hidden = true;
@@ -1648,19 +1677,38 @@ function renderTools() {
 // Sheets open just below the toolbar, which wraps to two rows on a phone.
 new ResizeObserver(() => $('#view').style.setProperty('--tools-h', `${$('#tools').offsetHeight}px`)).observe($('#tools'));
 
-let dimTimer;
-function dimToolsSoon() {
+let dimTimer, toolsHovered = false;
+function dimToolsSoon(wait = 2500) {
   $('#tools').classList.remove('dim');
   clearTimeout(dimTimer);
-  dimTimer = setTimeout(() => { if ($('#sheet').hidden) $('#tools').classList.add('dim'); }, 3500);
+  dimTimer = setTimeout(() => {
+    // An open menu or sheet keeps the bar; look again, since not every way of closing one says so.
+    if (!$('#sheet').hidden || moreOpen) return dimToolsSoon(1000);
+    if (!toolsHovered) $('#tools').classList.add('dim');
+  }, wait);
 }
-$('#tools').addEventListener('pointerdown', dimToolsSoon);
+$('#tools').addEventListener('pointerdown', () => dimToolsSoon());
+// A mouse on the bar keeps it; leaving lets it go soon. Not for touches, which "leave" on lifting.
+$('#tools').addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { toolsHovered = true; dimToolsSoon(); } });
+$('#tools').addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { toolsHovered = false; dimToolsSoon(1000); } });
+// The menu closes on a press elsewhere (that press still reaches the remote screen) and on Escape.
+document.addEventListener('pointerdown', (e) => { if (moreOpen && !e.target.closest?.('#tools')) { showMore(false); dimToolsSoon(); } }, true);
+document.addEventListener('keydown', (e) => { if (moreOpen && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); showMore(false); $('#tools [data-t="more"]')?.focus(); } }, true);
+// Resting on the grip (or pressing it) shows the bar; passing over it, or dragging something, doesn't.
+let gripTimer;
+$('#toolsGrip').addEventListener('pointerenter', (e) => { clearTimeout(gripTimer); if (!e.buttons) gripTimer = setTimeout(() => dimToolsSoon(), 120); });
+$('#toolsGrip').addEventListener('pointerleave', () => clearTimeout(gripTimer));
+$('#toolsGrip').addEventListener('pointerdown', (e) => { e.preventDefault(); clearTimeout(gripTimer); dimToolsSoon(); });
 
 $('#tools').addEventListener('click', (e) => {
   const b = e.target.closest('[data-t]');
   if (!b) return;
   const r = S.rfb;
+  if (b.dataset.t === 'more') return showMore(!moreOpen);
+  if (moreOpen && !IN_MORE.has(b.dataset.t)) showMore(false);
   switch (b.dataset.t) {
+    case 'files': return post({ ev: 'files' });
+    case 'end': return post({ ev: 'close' });
     case 'back': return leave();
     case 'keyboard': return toggleKeyboard();
     case 'keys': return toggleSheet('keys');
@@ -1673,7 +1721,7 @@ $('#tools').addEventListener('click', (e) => {
       return;
     case 'hp': return hpToggle();
     case 'hp-disable': return hpDisable();
-    case 'hp-info': return toggleSheet('hp-info');
+    case 'hp-info': showMore(false); return toggleSheet('hp-info');
     case 'hp-quality': return changeHpQuality();
     case 'hp-curtain':
       if (S.hpCurtainBusy) return;
@@ -1799,6 +1847,7 @@ function sendCombo(keys) {
 }
 
 function toggleSheet(kind) {
+  showMore(false);
   const sh = $('#sheet');
   const infoButton = $('#tools [data-t="hp-info"]');
   if (!sh.hidden && sh.dataset.kind === kind) {

@@ -423,9 +423,19 @@ fieldset.web-devices { display: flex; flex-wrap: wrap; gap: 8px 16px; min-inline
 .viewers .i { color: var(--warn); }
 .viewers span { color: var(--text-2); font-size: 13px; }
 .viewers .btn { margin-left: auto; }
-/* Five names don't fit on one line of the dialog: whole names move to the next line, never half of one. */
-.kind-seg { width: fit-content; max-width: 100%; flex-wrap: wrap; }
-.kind-seg button { white-space: nowrap; }
+/* The kinds of device, each with what it takes; what to do on the other device is listed below. */
+.kind-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kind-seg button { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 12px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.kind-seg button:hover { background: var(--hover); }
+.kind-seg button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.kind-seg button > span:last-child { min-width: 0; display: grid; gap: 1px; }
+.kind-seg b { font-weight: 600; white-space: nowrap; }
+.kind-seg small { font-size: 12px; line-height: 1.35; color: var(--text-2); }
+.kind-need { padding: 10px 14px; border-radius: 8px; background: var(--surface-3); font-size: 13px; color: var(--text-2); }
+.kind-need > b { color: var(--text); }
+.kind-need ol { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 2px; }
+.kind-need p { margin: 6px 0 0; font-size: 12px; }
+@media (max-width: 560px) { .kind-seg { grid-template-columns: 1fr; } }
 .url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pin-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pin-row > span { color: var(--text-2); font-size: 13px; }

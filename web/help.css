@@ -38,7 +38,7 @@
 .hnote .i { color: var(--accent); margin-top: 2px; }
 .hnote.warn { background: var(--warn-soft); }
 .hnote.warn .i { color: var(--warn); }
-.mark { display: inline-grid; place-items: center; width: 19px; height: 19px; margin: 0 2px; border-radius: 50%; background: #ff5a36; color: #fff; font: 700 11px/1 "Segoe UI", -apple-system, sans-serif; vertical-align: 1px; box-shadow: 0 0 0 2px rgba(255, 90, 54, .25); }
+b.mark { display: inline-grid; place-items: center; width: 19px; height: 19px; margin: 0 2px; border-radius: 50%; background: #ff5a36; color: #fff; font: 700 11px/1 "Segoe UI", -apple-system, sans-serif; vertical-align: 1px; box-shadow: 0 0 0 2px rgba(255, 90, 54, .25); }
 
 /* real screenshots */
 .shot { margin: 0; display: block; min-width: 0; }

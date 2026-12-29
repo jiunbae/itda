@@ -51,15 +51,34 @@ try{
  await p.evaluate(()=>fixtureRfb.dispatchEvent(Object.assign(new Event('clipboard'),{detail:{text:'fixture'}})));
  assert(await p.evaluate(()=>ipcEvents.every(e=>e.ev!=='clip')),'disabled clipboard forwarded content');
  await p.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/api/mode/lan?')));
- await p.locator('[data-t=hp-info]').filter({hasText:'고성능'}).waitFor();
+ await p.locator('[data-t=hp-info]').filter({hasText:'고성능'}).waitFor({state:'attached'});
  assert(modes.length>0&&modes.every(m=>m==='lan'),'mode asked of the wrong profile: '+modes);
+ // The picture's settings are in the toolbar's menu: open it first, as a person does.
+ const press=async l=>{if(!await l.isVisible())await l.page().locator('[data-t=more]').click();await l.click();};
  const named=await browser.newPage({locale:'ko-KR'});named.on('pageerror',e=>errors.push(e.message));
  await named.addInitScript(()=>{window.ipc={postMessage:()=>{}};window.WebSocket=class extends EventTarget {constructor(url){super();this.url=url;}close(){}send(){}};});
  await named.goto(`http://127.0.0.1:${server.address().port}/?open=shared`);
  await named.waitForFunction(()=>[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('june')),null,{timeout:10000});
- await named.locator('[data-t=hp-info]').click();
+ await press(named.locator('[data-t=hp-info]'));
  const detail = await named.locator('#sheet[data-kind=hp-info]').innerText();
  assert(detail.includes('june') && detail.includes('화면으로 돌아오면'),'persistent other-account state did not say who and when it switches');
+ // The menu opens and closes; Files and Disconnect ask the app.
+ const bar=p.locator('#tools'),menu=p.locator('#tools .more');
+ const show=async()=>{await p.mouse.move(300,500);await p.locator('#toolsGrip').hover();await p.waitForFunction(()=>!document.querySelector('#tools').classList.contains('dim'));};
+ await show();await bar.locator('[data-t=more]').click();await menu.waitFor();
+ await p.keyboard.press('Escape');await menu.waitFor({state:'hidden'});
+ await bar.locator('[data-t=more]').click();await menu.waitFor();await p.mouse.click(200,500);await menu.waitFor({state:'hidden'});
+ // Closing the menu or a sheet late, away from the bar, still lets the bar go.
+ const goes=why=>p.waitForFunction(()=>document.querySelector('#tools').classList.contains('dim'),null,{timeout:5000}).catch(()=>{throw Error('the bar stayed after '+why);});
+ await show();await bar.locator('[data-t=more]').click();await p.mouse.move(200,500);await p.waitForTimeout(1300);await p.keyboard.press('Escape');await goes('the menu closed');
+ // The mode's details open from the menu by keyboard; focus stays on the bar.
+ await show();await bar.locator('[data-t=more]').click();await menu.locator('[data-t=hp-info]').press('Enter');
+ await p.locator('#sheet[data-kind=hp-info]').waitFor();
+ assert(await p.evaluate(()=>document.activeElement?.dataset.t)==='more','opening the mode details lost the keyboard focus');
+ await p.mouse.move(200,500);await p.waitForTimeout(1300);
+ await p.evaluate(()=>{document.activeElement.blur();document.querySelector('#sheet').hidden=true;});await goes('a sheet closed');
+ await show();await bar.locator('[data-t=files]').click();await bar.locator('[data-t=end]').click();
+ assert(await p.evaluate(()=>['files','close'].every(ev=>ipcEvents.some(m=>m.ev===ev))),'Files or Disconnect did not reach the app');
  assert(errors.length===0,errors.join('\n'));
  console.log('PASS: high-performance alias preserves profile identity, settings and diagnostic IDs; another account at the screen is named');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

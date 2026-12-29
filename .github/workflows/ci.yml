@@ -277,6 +277,8 @@ jobs:
         run: node scripts/double-click-connect-e2e.mjs
       - name: Phone web viewer (sign-in, lockout, expiry, login fix, toolbar)
         run: node scripts/viewer-phone-e2e.mjs
+      - name: Viewer toolbar with a mouse and on a touch screen
+        run: node scripts/viewer-toolbar-e2e.mjs
       - name: English interface (home, files, help, permissions, phone viewer)
         run: node scripts/i18n-en-e2e.mjs
       - name: Static landing page and quick-start guide

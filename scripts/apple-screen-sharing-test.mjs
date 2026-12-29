@@ -49,7 +49,7 @@ try{
       const option=page.locator('[data-t="apple-screen-sharing"]');
       const expected=localMac&&['mac','macos'].includes(kind);
       assert(await option.count()===(expected?1:0),`Viewer visibility wrong: ${localMac}/${kind}`);
-      if(expected){await option.click();assert(await page.evaluate(()=>messages.at(-1).ev==='apple-screen-sharing'&&Object.keys(messages.at(-1)).length===1),'Viewer supplied an address/credentials instead of bound session');}
+      if(expected){await page.locator('[data-t=more]').click();await option.click();assert(await page.evaluate(()=>messages.at(-1).ev==='apple-screen-sharing'&&Object.keys(messages.at(-1)).length===1),'Viewer supplied an address/credentials instead of bound session');}
       await page.close();
     }
     await context.close();
