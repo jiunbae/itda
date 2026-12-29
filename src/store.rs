@@ -449,6 +449,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Start Itda (in the notification area on Windows) when the person here logs in.
     pub login_start: bool,
+    /// Connect by code (code.rs): off until the person has read what it sends to whom.
+    pub code_connect: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -511,7 +513,7 @@ impl Default for Settings {
             share: Share::default(),
             announce: true,
             auto_update: true,
-            login_start: false,
+            login_start: false, code_connect: false,
         }
     }
 }

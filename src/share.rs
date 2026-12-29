@@ -35,6 +35,11 @@ pub(crate) fn ready() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether a viewer's mouse and keyboard work here.
+pub(crate) fn can_control() -> bool {
+    true
+}
+
 pub(crate) fn clipboard_seq() -> u64 {
     unsafe { GetClipboardSequenceNumber() as u64 }
 }
@@ -48,6 +53,11 @@ pub(crate) fn video(w: usize, h: usize, vw: usize, vh: usize) -> Option<crate::s
 /// The question on this PC's screen: true for "Yes". It's answered "No" once `over` says so
 /// (a message box has no time limit of its own).
 pub(crate) fn ask_user(peer: &SocketAddr, over: impl Fn() -> bool + Send + 'static) -> bool {
+    ask_text(&tr!("pcshare.askText", peer = peer.ip()), over)
+}
+
+/// `ask_user` with its own words.
+pub(crate) fn ask_text(text: &str, over: impl Fn() -> bool + Send + 'static) -> bool {
     /// Presses No on the thread's message box.
     unsafe extern "system" fn no(h: HWND, _: LPARAM) -> BOOL {
         let mut class = [0u16; 8];
@@ -57,7 +67,7 @@ pub(crate) fn ask_user(peer: &SocketAddr, over: impl Fn() -> bool + Send + 'stat
         }
         1
     }
-    let t = crate::ui::wide(&tr!("pcshare.askText", peer = peer.ip()));
+    let t = crate::ui::wide(text);
     let title = crate::ui::wide(tr!("pcshare.askTitle"));
     let asking = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     let (answered, answer) = std::sync::mpsc::channel::<()>();

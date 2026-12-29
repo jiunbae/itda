@@ -30,6 +30,8 @@ pub const fn host_mac_port() -> u16 {
 mod h264_e2e;
 mod autostart;
 mod capture_support;
+#[cfg(any(windows, target_os = "macos"))]
+mod code;
 mod demand;
 mod enc;
 mod files;

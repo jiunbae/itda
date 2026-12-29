@@ -197,6 +197,60 @@ pub fn open_local(peer: SocketAddr) -> io::Result<crate::rfb::Raw> {
     crate::rfb::open(&addr.to_string(), &crate::rfb::Creds { user: String::new(), pass })
 }
 
+/// This computer's screen for someone who came with a code (code.rs), whether or not it's
+/// shared otherwise.
+pub struct ByCode {
+    pub view_only: bool,
+    pub cmd_as_ctrl: bool,
+}
+
+/// Debug builds only: a made-up screen (a VNC server on this machine) shown in place of the real
+/// one, and nobody asked, so two test devices can go through the whole thing.
+#[cfg(debug_assertions)]
+fn test_screen() -> Option<String> {
+    std::env::var("ITDA_TEST_CODE_SCREEN").ok().filter(|_| std::env::var_os("ITDA_TEST_HTTP").is_some())
+}
+#[cfg(not(debug_assertions))]
+fn test_screen() -> Option<String> {
+    None
+}
+
+impl crate::code::Computer for ByCode {
+    fn ready(&self) -> io::Result<()> {
+        if test_screen().is_some() {
+            return Ok(());
+        }
+        platform::ready()
+    }
+    fn allow(&self, who: &str, from: Option<std::net::IpAddr>, over: Box<dyn Fn() -> bool + Send>) -> bool {
+        if test_screen().is_some() {
+            return true;
+        }
+        let from = from.map(|a| a.to_string()).unwrap_or_default();
+        platform::ask_text(&if self.view_only { tr!("code.ask.view", who = who, from = from) } else { tr!("code.ask.control", who = who, from = from) }, over)
+    }
+    fn screen(&self, from: Option<SocketAddr>, pass: &str) -> io::Result<TcpStream> {
+        if let Some(at) = test_screen() {
+            return TcpStream::connect(at);
+        }
+        static NEVER: AtomicBool = AtomicBool::new(false); // (it ends with its connection)
+        let cfg = Config { port: 0, password: pass.into(), ask: false, trust_near: false, cmd_as_ctrl: self.cmd_as_ctrl, view_only: self.view_only, local_only: true };
+        let l = TcpListener::bind(("127.0.0.1", 0))?;
+        let near_end = TcpStream::connect_timeout(&l.local_addr()?, Duration::from_secs(2))?;
+        // Another program here may have been quicker to connect: only our own end is served.
+        let me = near_end.local_addr()?;
+        let far_end = l.incoming().take(8).flatten().find(|s| s.peer_addr().is_ok_and(|a| a == me)).ok_or_else(|| io::Error::other("not connected"))?;
+        let peer = from.unwrap_or(me);
+        std::thread::Builder::new().spawn(move || {
+            let _pool = crate::pool::Pool::new();
+            if let Err(e) = serve(far_end, peer, &cfg, &NEVER, None) {
+                crate::log!("share {peer} (code): {e}");
+            }
+        })?;
+        Ok(near_end)
+    }
+}
+
 pub fn stop() {
     let r = RUNNING.lock().unwrap().take();
     if let Some(r) = r {

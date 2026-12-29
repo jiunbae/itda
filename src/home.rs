@@ -80,6 +80,8 @@ enum Event {
     /// A message for the page, produced off the UI thread.
     #[cfg_attr(windows, allow(dead_code))]
     Page(Value),
+    /// Work for the UI thread.
+    Run(Box<dyn FnOnce() + Send>),
     ConfigurationStop,
     /// A waited-for (or stopped) set of transfers ended, or this many are still ending; with
     /// the ticket of the quit it belongs to.
@@ -422,6 +424,8 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "hp-setup.js" => include_str!("../web/hp-setup.js"),
         "ssh-address.js" => include_str!("../web/ssh-address.js"),
         "remote-setup.js" => include_str!("../web/remote-setup.js"),
+        "code.js" => include_str!("../web/code.js"),
+        "code.css" => include_str!("../web/code.css"),
         "remote-setup.css" => include_str!("../web/remote-setup.css"),
         "permissions.html" => include_str!("../web/permissions.html"),
         "permissions.css" => include_str!("../web/permissions.css"),
@@ -1401,6 +1405,11 @@ fn on_ipc(v: Value) {
                     plat::apply_zoom(st.zoom);
                 }
                 send(json!({"type": "settings", "settings": st}));
+                if old.code_connect && !st.code_connect {
+                    CODE_SHOWN.end();
+                    send_code_shown(json!({"state": "idle"}));
+                    code_stop();
+                }
                 // Restart servers only when their own settings changed (restarts drop viewers).
                 if old.web != st.web {
                     apply_web(&st.web);
@@ -1413,6 +1422,13 @@ fn on_ipc(v: Value) {
                     announce();
                 }
             }
+        }
+        "code_new" => code_new(v["view_only"] == true),
+        "code_cancel" => { CODE_SHOWN.end(); send_code_shown(json!({"state": "idle"})) }
+        "code_open" => code_open(&s(&v, "code")),
+        "code_stop" => code_stop(),
+        "code_info" => {
+            send(CODE_STATE.lock().unwrap().clone());
         }
         "web_info" => send(web_info()),
         // The Share page asks now and then: Windows' question about the app may be answered any time.
@@ -1581,6 +1597,150 @@ fn share_info() -> Value {
 fn share_info() -> Value {
     let ts = TAILNET.lock().unwrap().clone().filter(|t| t.running).map(|t| t.me.dns).filter(|d| !d.is_empty());
     json!({"type": "share", "running": false, "builtin": true, "name": plat::computer_name(), "local_name": plat::local_name(), "user": std::env::var("USER").unwrap_or_default(), "tailscale": ts})
+}
+
+// ---------------------------------------------------------------- connect by code
+
+static CODE_SHOWN: crate::code::Slot = crate::code::Slot::new();
+static CODE_OPENED: crate::code::Slot = crate::code::Slot::new();
+/// What the page last heard of the code shown here (kept for a page that opens later).
+static CODE_STATE: Mutex<Value> = Mutex::new(Value::Null);
+
+fn send_code_shown(mut v: Value) {
+    v["type"] = json!("code_shown");
+    *CODE_STATE.lock().unwrap() = v.clone();
+    send(v);
+}
+
+fn send_code_open(mut v: Value) {
+    v["type"] = json!("code_open");
+    send(v);
+}
+
+/// `f` on the UI thread, if `slot` is still at `n` then (a late word from an ended one isn't).
+fn code_then(slot: &'static crate::code::Slot, n: u64, f: impl FnOnce() + Send + 'static) {
+    post(Event::Run(Box::new(move || {
+        if slot.is(n) {
+            f()
+        }
+    })));
+}
+
+fn code_me() -> crate::code::Hello {
+    crate::code::Hello::new(plat::computer_name(), if cfg!(windows) { "windows" } else { "mac" })
+}
+
+fn code_failed(e: &std::io::Error) -> Value {
+    json!({"kind": crate::rfb::classify(e), "msg": e.to_string()})
+}
+
+/// Make a code for this computer and wait for whoever types it.
+fn code_new(view_only: bool) {
+    use crate::code::{self, Shown};
+    let st = home(|m| m.settings.clone());
+    if !st.code_connect {
+        return;
+    }
+    let pc = crate::server::ByCode { view_only, cmd_as_ctrl: cfg!(windows) && st.share.cmd_as_ctrl };
+    // Said now rather than to someone who already typed the code.
+    if let Err(e) = code::Computer::ready(&pc) {
+        return send_code_shown(json!({"state": "ended", "error": {"kind": "code_ready", "msg": e.to_string()}}));
+    }
+    let code = match code::new_code() {
+        Ok(c) => c,
+        Err(e) => return send_code_shown(json!({"state": "ended", "error": code_failed(&e)})),
+    };
+    let (n, stop) = CODE_SHOWN.begin();
+    send_code_shown(json!({"state": "making"}));
+    let shown = zeroize::Zeroizing::new(code::shown(&code));
+    code::host(code, code_me(), Arc::new(pc), stop, move |now| {
+        let shown = shown.clone();
+        code_then(&CODE_SHOWN, n, move || send_code_shown(match now {
+            Shown::Ready => json!({"state": "ready", "code": shown.as_str(), "until": store::now() + code::LIFE.as_secs(), "view_only": view_only, "no_input": !crate::server::platform::can_control()}),
+            Shown::Asking(who) => json!({"state": "asking", "who": who}),
+            Shown::Live(who) => {
+                notify(tr!("app.notify.watching"), &tr!("app.notify.watchingText", peer = who));
+                json!({"state": "live", "who": who, "view_only": view_only})
+            }
+        }));
+    }, move |r| {
+        if let Err(e) = &r {
+            crate::log!("code: {e}");
+        }
+        code_then(&CODE_SHOWN, n, move || send_code_shown(match r {
+            Ok(()) => json!({"state": "ended"}),
+            Err(e) => json!({"state": "ended", "error": code_failed(&e)}),
+        }));
+    });
+}
+
+/// Open the computer showing `typed`.
+fn code_open(typed: &str) {
+    use crate::code::{self, Joining};
+    let st = home(|m| m.settings.clone());
+    if !st.code_connect {
+        return;
+    }
+    let Some(code) = code::typed(typed) else {
+        return send_code_open(json!({"state": "failed", "error": {"kind": "code_typo", "msg": ""}}));
+    };
+    if code::open().is_some() {
+        return send_code_open(json!({"state": "failed", "error": {"kind": "code_busy", "msg": ""}}));
+    }
+    let (n, stop) = CODE_OPENED.begin();
+    send_code_open(json!({"state": "finding"}));
+    code::join(code, code_me(), stop, move |now| {
+        let st = st.clone();
+        code_then(&CODE_OPENED, n, move || match now {
+            Joining::Asking => send_code_open(json!({"state": "asking"})),
+            Joining::Open(j) => {
+                let name = if j.name.is_empty() { tr!("code.computer").to_string() } else { j.name };
+                let mut host = Host { id: store::new_id(), name, host: format!("127.0.0.1:{}", j.port), os: j.os, opts: st.defaults.clone(), ..Host::default() };
+                // (Its address here is new each time, so there is nothing to come back to later.)
+                host.opts.resize = false;
+                code::set_open(Some(host.clone()));
+                send_code_open(json!({"state": "open", "id": host.id, "name": host.name, "os": host.os}));
+                start_screen(ScreenStart { host, login: store::Login::default(), pass: j.pass, settings: st, hp: None, save_pw: None });
+            }
+        });
+    }, move |r| {
+        code_then(&CODE_OPENED, n, move || {
+            let open = code::open();
+            CODE_OPENED.end();
+            code::set_open(None);
+            if let Some(h) = open {
+                stop_session(&h.id);
+                crate::gateway::set_typed(&h.id, None);
+                plat::show_home();
+            }
+            if let Err(e) = r {
+                crate::log!("code: {e}");
+                send_code_open(json!({"state": "failed", "error": code_failed(&e)}));
+            } else {
+                send_code_open(json!({"state": "idle"}));
+            }
+        });
+    });
+}
+
+fn code_stop() {
+    CODE_OPENED.end();
+    if let Some(h) = crate::code::open() {
+        stop_session(&h.id);
+        crate::gateway::set_typed(&h.id, None);
+        crate::code::set_open(None);
+    }
+    send_code_open(json!({"state": "idle"}));
+}
+
+/// The window on a computer opened with a code closed: so does the connection.
+fn code_window_gone(id: &str) {
+    if crate::code::is_open(id) {
+        CODE_OPENED.end();
+        crate::gateway::set_typed(id, None);
+        crate::code::set_open(None);
+        send_code_open(json!({"state": "idle"}));
+    }
 }
 
 // ---------------------------------------------------------------- web viewer
@@ -1879,7 +2039,7 @@ fn focus_session(id: &str) {
 }
 
 fn host_label(id: &str) -> String {
-    home(|m| m.hosts.iter().find(|x| x.id == id).map(|h| h.label().to_string())).unwrap_or_default()
+    home(|m| m.hosts.iter().find(|x| x.id == id).map(|h| h.label().to_string())).or_else(|| crate::code::open().filter(|h| h.id == id).map(|h| h.label().to_string())).unwrap_or_default()
 }
 
 /// A PNG data URL from the page, for a card thumbnail of the connection `id`.
@@ -1893,7 +2053,8 @@ fn thumb_png(id: &str, url: &str) -> Option<Vec<u8>> {
 
 /// Keep a session's last picture (a PNG data URL from the window) as the card thumbnail.
 fn save_thumb(id: &str, url: &str) -> bool {
-    home(|m| m.settings.thumbnails) && thumb_png(id, url).is_some_and(|png| std::fs::write(store::thumb_path(id), png).is_ok())
+    // (Nothing of a computer opened with a code is kept.)
+    !crate::code::is_open(id) && home(|m| m.settings.thumbnails) && thumb_png(id, url).is_some_and(|png| std::fs::write(store::thumb_path(id), png).is_ok())
 }
 
 /// All desktop high-performance actions share the screen connection's SSH trust prompt.
@@ -2098,6 +2259,7 @@ fn on_session(id: &str, v: Value) {
             }
             plat::show_home();
             send(json!({"type": "error", "id": id, "kind": kind, "msg": s(&v, "msg")}));
+            code_window_gone(id);
         }
         "reconnecting" => {
             home(|m| {
@@ -2137,7 +2299,7 @@ fn on_session(id: &str, v: Value) {
         }
         "closed" => {}
         // The toolbar's Files button: this device's file window.
-        "files" => plat::files_window(id, false),
+        "files" => if !crate::code::is_open(id) { plat::files_window(id, false) },
         // The connection's window asked to close (macOS).
         "close" => stop_session(id),
         e => crate::log!("session {id}: unknown event {e}"),
@@ -2154,12 +2316,14 @@ fn on_exit(id: &str) {
         }
     }
     send_session(id);
+    code_window_gone(id);
 }
 
 fn drain() {
     let evs = std::mem::take(&mut *QUEUE.lock().unwrap());
     for e in evs {
         match e {
+            Event::Run(f) => f(),
             Event::ConfigurationStop=>{ request_quit(QuitReason::Configuration); }
             Event::QuitDrained(reason, left, ticket) => quit_drained(reason, left, ticket),
             Event::QuitAsk(reason) => { request_quit(reason); }

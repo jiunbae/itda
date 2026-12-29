@@ -72,7 +72,7 @@ window.itda = { recv: (m) => onMessage(m) };
 // ---------------------------------------------------------------- helpers
 
 const label = (h) => h.name || h.host;
-const hostById = (id) => S.hosts.find((h) => h.id === id);
+const hostById = (id) => S.hosts.find((h) => h.id === id) || window.ItdaCode?.host(id);
 const hue = (id) => [...String(id)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const hk = () => (S.settings.hotkey === 'ctrl_shift' ? 'Ctrl+Shift' : 'Ctrl+Alt');
 
@@ -160,6 +160,7 @@ document.addEventListener('wheel', (e) => {
 function onMessage(m) {
   if (['state','hosts','session','online','found','tailnet'].includes(m.type)) queueMicrotask(() => window.ItdaFiles?.refreshNetwork());
   if (window.ItdaFiles && window.ItdaFiles.message(m)) return;
+  if (window.ItdaCode?.message(m)) return;
   switch (m.type) {
     case 'state':
       Object.assign(S, { accounts: m.accounts || [], hosts: m.hosts, settings: m.settings, sessions: m.sessions || {}, fileWindows: m.file_windows || [], online: m.online || {}, found: m.found || [], scanStatus: m.scan_status || null, version: m.version, sysDark: !!m.dark, sshOk: m.ssh_ok, tailnet: m.tailnet, update: m.update || null, loginItem: m.login_item || null });
@@ -654,6 +655,7 @@ function showOnboarding(step = 'welcome') {
         ${choice('phone', 'E8EA', MAC ? T('onboard.choice.phone.mac') : T('onboard.choice.phone.pc'), T('onboard.choice.phone.sub'))}
         ${choice('linux', 'E756', T('onboard.choice.linux'), T('onboard.choice.linux.sub'))}
         ${choice('files', 'E8B7', T('onboard.choice.files'), T('kind.files.hint'))}
+        ${choice('code', 'E8D7', T('code.row.open'), T('code.choice.sub'))}
       </div>
       <div class="foot"><span class="ob-dots"><i class="on"></i><i></i><i></i></span><button class="btn subtle" data-ob="skip">${T('onboard.skip')}</button></div>`,
     mac: () => `<div class="ob-body"><h2>${I('E7F4')} ${T('onboard.choice.mac')}</h2>
@@ -705,6 +707,7 @@ function showOnboarding(step = 'welcome') {
     else if (a === 'win-rdp') openEdit({ kind: 'rdp', os: 'windows' });
     else if (a === 'linux') openEdit({ os: 'linux' });
     else if (a === 'files') openEdit({ kind: 'files', os: 'linux' });
+    else if (a === 'code') ItdaCode.open();
     else if (a === 'phone-on') { go('share'); act('share-all-on', b); }
   }));
 }
@@ -957,6 +960,7 @@ function renderShare() {
     <div class="group-title" id="share-pc">${I('E7F8')} ${T('share.group.pc')}<a href="#" class="help-link" data-help="settings#share">${T('common.explain')}</a></div>
     ${setting('E7F8', T('share.pc.title'), T('share.pc.desc'), toggle('on', sh.on, 'share'), !sh.on)}
     ${sh.on ? sharePanel(sh) : ''}
+    ${ItdaCode.panel()}
   </div>`;
 }
 
@@ -994,6 +998,7 @@ function renderShareMac() {
         <span>${info.user ? T('share.mac.howto.user', { user: esc(info.user) }) : T('share.mac.howto.noUser')}</span>
         <div class="urls">${lan}${ts}</div>
         <span>${T('share.mac.howto.ssh')}</span></div></div>
+    ${ItdaCode.panel()}
   </div>`;
 }
 
@@ -1568,6 +1573,7 @@ function openEdit(init = {}, mode = {}) {
   const hasPw = existing && existing.has_pw;
   const ssh = h.ssh || { on: false, user: '', port: 0 };
   const title = quick ? T('common.connectTo', { name: esc(h.host) }) : existing ? T('editor.title.edit') : T('common.newConnection');
+  const byCodeHint = quick || existing || mode.self ? '' : `<p class="code-hint">${T('code.hint')} <button type="button" class="btn sm" id="by-code">${T('code.row.open')}</button></p>`;
   const tabs = quick ? '' : `<div class="tabs" role="tablist" aria-label="${T('editor.tabs')}">
       <button role="tab" aria-selected="true" class="on" data-tab="general">${T('editor.tab.general')}</button><button role="tab" aria-selected="false" tabindex="-1" data-tab="display">${T('editor.tab.display')}</button>${MAC ? '' : `<button role="tab" aria-selected="false" tabindex="-1" data-tab="input">${T('editor.tab.input')}</button>`}<button role="tab" aria-selected="false" tabindex="-1" data-tab="conn">${T('editor.tab.conn')}</button></div>`;
   const chipList = (gs) => gs.map((g) => `<span class="chip" data-chip="${esc(g)}">${esc(g)}<button type="button" class="chip-x" data-chip-x="${esc(g)}" aria-label="${esc(T('editor.group.remove', { group: g }))}">×</button></span>`).join('');
@@ -1650,7 +1656,7 @@ ${quick ? sshBox : ''}
     : `<button class="btn" data-x="save">${T('common.save')}</button><button class="btn primary" data-x="connect">${I('E768')}${T('editor.saveConnect')}</button>`}`;
   const m = openModal('edit', `<div class="dialog wide"><div class="body"><h2>${title}</h2>
       ${quick || mode.self ? `<p class="lead">${quick ? T('editor.lead.quick') : T('share.thisMac.lead')}</p>` : ''}
-      ${tabs}${general}${quick ? '' : display + input + conn}
+      ${byCodeHint}${tabs}${general}${quick ? '' : display + input + conn}
       <div role="alert" data-save-error></div></div>
     <div class="foot">${foot}</div></div>`);
 
@@ -1668,6 +1674,8 @@ ${quick ? sshBox : ''}
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     tabs[next].click(); tabs[next].focus();
   });
+  const byCode = m.querySelector('#by-code');
+  if (byCode) byCode.onclick = () => { closeModal(m.dataset.key); ItdaCode.open(); };
   const chips = m.querySelector('#group-chips');
   if (chips) {
     const gin = chips.querySelector('#f-group');
@@ -2162,6 +2170,7 @@ function advertisedMacScreen(h) {
 }
 
 function showError(id, kind, msg, canForgetSsh = true) {
+  if (window.ItdaCode?.error(id, kind, msg)) return;
   const h = hostById(id);
   const table = ERRORS();
   const sshHint = kind.startsWith('ssh_auth_');
@@ -2291,6 +2300,7 @@ function scan() {
 
 function act(a, el) {
   const id = el.dataset.id;
+  if (window.ItdaCode?.act(a)) return;
   switch (a) {
     case 'apple-screen-sharing':
       if (MAC && ['mac', 'macos'].includes(hostById(id)?.os) && hostById(id)?.kind !== 'rdp') send('apple_screen_sharing', { id });
