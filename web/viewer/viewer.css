@@ -176,15 +176,29 @@ body.local .bar { padding-top: 10px; }
 }
 .tools.dim { opacity: .28; }
 .tools:focus-within { opacity: 1; }
+/* With a mouse the idle bar goes away altogether, clicks included: it would cover the middle of the
+   remote computer's own menu bar. A small grip at the top edge brings it back. */
+.tools-grip { display: none; position: absolute; z-index: 4; left: 50%; transform: translateX(-50%); top: 0; width: 96px; height: 12px; }
+.tools-grip::before { content: ""; position: absolute; left: 20px; right: 20px; top: 3px; height: 5px; border-radius: 3px; background: rgba(28, 27, 44, .7); border: 1px solid rgba(255,255,255,.45); }
+@media (hover: hover) and (pointer: fine) {
+  .tools-grip { display: block; }
+  .tools { background: rgba(28, 27, 44, .96); }
+  .tools.dim:not(:focus-within) { opacity: 0; pointer-events: none; transform: translate(-50%, -8px); }
+}
 .tools button { border: 0; background: transparent; color: #f2f1fb; min-width: 48px; height: 50px; padding: 4px 4px 3px; border-radius: 10px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; flex: none; position: relative; }
 .tools .tl { font-size: 10.5px; line-height: 1.2; white-space: nowrap; color: #c9c7df; }
 .tools button.on .tl { color: inherit; }
-/* The Mac app's window has tooltips and a pointer: icons only, as before. */
-body.app .tools button { min-width: 42px; height: 40px; padding: 0; }
-body.app .tools .tl { display: none; }
-body.app .tools [data-t="hp-info"] { padding-inline: 8px; flex-direction: row; gap: 5px; }
-body.app .tools [data-t="hp-info"] .tl { display: inline; }
+/* The app's window has tooltips: in a narrow one, icons only. */
+@media (max-width: 859px) {
+  body.app .tools button { min-width: 42px; height: 40px; padding: 0; }
+  body.app .tools .tl { display: none; }
+}
+@media (min-width: 860px) { body.app .tools button { min-width: 58px; } }
+@media (max-width: 859px) {
+  body.app .tools [data-t="hp-info"] { padding-inline: 8px; flex-direction: row; gap: 5px; }
+  body.app .tools [data-t="hp-info"] .tl { display: inline; }
+}
 .sheet[data-kind="hp-info"] p { margin: 8px 0; line-height: 1.45; overflow-wrap: anywhere; }
 .sheet[data-kind="hp-info"] .row { flex-wrap: wrap; }
 .sheet[data-kind="hp-info"] button:disabled { opacity: .55; }

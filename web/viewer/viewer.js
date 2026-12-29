@@ -29,6 +29,8 @@ const P = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   mission: '<rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="4" width="8" height="7" rx="1"/><rect x="7" y="13" width="10" height="7" rx="1"/>',
   monitor: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
+  monitors: '<rect x="2.5" y="4" width="12" height="9" rx="1.5"/><path d="M17.5 8.5H20a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 9.5 16"/><path d="M13 20.5h5"/>',
+  shared: '<rect x="3" y="4.5" width="18" height="13" rx="2"/><path d="M12 14.5v-6M9.5 11 12 8.5l2.5 2.5M9 20.5h6"/>',
   bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
   sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/>',
   lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
@@ -1622,7 +1624,7 @@ function renderTools() {
     ...(APP ? [] : [['back', 'back', T('viewer.status.list')], 'sep', ['keyboard', 'keyboard', T('viewer.tool.keyboard')]]),
     ['keys', 'command', byDev('viewer.tip.keys.mac', 'viewer.tip.keys.win', 'viewer.tip.keys.device')],
     ...(macHost(S.host) ? [['mac-actions', 'mission', T('viewer.tip.macActions')]] : []),
-    ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'monitor', T('viewer.tip.appleScreenSharing')]] : []),
+    ...(APP && /Mac/.test(navigator.platform) && !IOS && ['mac', 'macos'].includes(S.host?.os) && S.host?.kind !== 'rdp' ? [['apple-screen-sharing', 'shared', T('viewer.tip.appleScreenSharing')]] : []),
     ...(APP && S.hpMode && macHost(S.host) ? [['hp-info', 'monitor', hpInfoMode()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-quality', 'sparkle', hpQualityLabel(), hpQualityShown()]] : []),
     ...(hpCapable() && S.hpActual ? [['hp-curtain', 'lock', hpCurtainLabel(), hpCurtainShown()]] : []),
@@ -1633,7 +1635,7 @@ function renderTools() {
     ...(driveShared() ? [['drive-folder', 'folder', T('viewer.tip.driveFolder')]] : []),
     'sep',
     ...(relAvailable() ? [['mouse-lock', 'mouse', T(relLocked() ? 'viewer.tip.mouseUnlock' : 'viewer.tip.mouseLock'), relLocked()]] : []),
-    ['monitors', 'monitor', T('viewer.tip.monitors')],
+    ['monitors', 'monitors', T('viewer.tip.monitors')],
     ['scale', S.fit ? 'fit' : 'actual', T(S.fit ? 'viewer.tip.actual' : 'viewer.tip.fit')],
     ['viewonly', 'eye', T('viewer.tool.viewonly'), S.viewOnly],
     ['full', 'full', T('viewer.tool.full')],
@@ -1648,13 +1650,21 @@ function renderTools() {
 // Sheets open just below the toolbar, which wraps to two rows on a phone.
 new ResizeObserver(() => $('#view').style.setProperty('--tools-h', `${$('#tools').offsetHeight}px`)).observe($('#tools'));
 
-let dimTimer;
-function dimToolsSoon() {
+let dimTimer, toolsHovered = false;
+function dimToolsSoon(wait = 2500) {
   $('#tools').classList.remove('dim');
   clearTimeout(dimTimer);
-  dimTimer = setTimeout(() => { if ($('#sheet').hidden) $('#tools').classList.add('dim'); }, 3500);
+  dimTimer = setTimeout(() => { if ($('#sheet').hidden && !toolsHovered) $('#tools').classList.add('dim'); }, wait);
 }
-$('#tools').addEventListener('pointerdown', dimToolsSoon);
+$('#tools').addEventListener('pointerdown', () => dimToolsSoon());
+// A mouse on the bar keeps it; leaving lets it go soon. Not for touches, which "leave" on lifting.
+$('#tools').addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { toolsHovered = true; dimToolsSoon(); } });
+$('#tools').addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { toolsHovered = false; dimToolsSoon(1000); } });
+// Resting on the grip (or pressing it) shows the bar; passing over it, or dragging something, doesn't.
+let gripTimer;
+$('#toolsGrip').addEventListener('pointerenter', (e) => { clearTimeout(gripTimer); if (!e.buttons) gripTimer = setTimeout(() => dimToolsSoon(), 120); });
+$('#toolsGrip').addEventListener('pointerleave', () => clearTimeout(gripTimer));
+$('#toolsGrip').addEventListener('pointerdown', (e) => { e.preventDefault(); clearTimeout(gripTimer); dimToolsSoon(); });
 
 $('#tools').addEventListener('click', (e) => {
   const b = e.target.closest('[data-t]');
