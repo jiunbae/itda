@@ -1,0 +1,29 @@
+name: Real windows
+on:
+  push:
+    branches: ["test/real-windows-*"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The built 1.0.49 and the public 1.0.48
+        shell: bash
+        run: |
+          gh run download 52560319269 -n itda-windows-x64 -D new
+          gh release download v1.0.48 -p itda.exe -D old
+          echo "4a80977d80f40a855f16e3813e4560db75ac658917c8e35a0935de3cbce4ad82  new/itda.exe" | sha256sum -c -
+          sha256sum old/itda.exe
+      - run: npm install --no-save --package-lock=false playwright@1.65.0
+      - run: node scripts/real/windows.mjs old/itda.exe new/itda.exe shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-windows
+          path: shots
