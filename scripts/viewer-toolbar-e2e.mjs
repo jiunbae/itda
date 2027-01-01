@@ -58,7 +58,7 @@ try {
     const full = page.locator('#tools [data-t="full"]');
     await page.evaluate(() => itdaFull(true));
     assert(await full.getAttribute("aria-label") === "Exit full screen", "in full screen the button still offers to enter it");
-    const top = () => page.evaluate(() => document.querySelector("#tools").getBoundingClientRect().top);
+    const top = () => page.evaluate(() => document.querySelector("#tools").offsetTop);
     assert(await top() < 20, "a browser's full screen has no title bar to leave room for");
     await page.evaluate(() => document.body.classList.add("app"));
     assert(await top() > 64, "the Mac's menu bar and title bar cover the toolbar in full screen");
