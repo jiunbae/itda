@@ -167,13 +167,16 @@ body.local .bar { padding-top: 10px; }
 #screen > div { background: #000 !important; }
 .tools {
   position: absolute; z-index: 5; left: 50%; transform: translateX(-50%);
-  top: max(8px, env(safe-area-inset-top));
+  top: var(--tools-top, max(8px, env(safe-area-inset-top)));
   display: flex; gap: 2px; padding: 4px; border-radius: 14px;
   background: rgba(28, 27, 44, .82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   box-shadow: 0 6px 22px rgba(0,0,0,.4); border: 1px solid rgba(255,255,255,.08);
   max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none;
   transition: opacity .2s, transform .2s;
 }
+/* A Mac window in full screen: the mouse at the top edge also brings down the menu bar and the
+   window's title bar, so the toolbar waits below them. */
+body.app.full { --tools-top: 70px; }
 .tools.dim { opacity: .28; }
 .tools:focus-within { opacity: 1; }
 /* With a mouse the idle bar goes away altogether, clicks included: it would cover the middle of the
@@ -223,7 +226,7 @@ body.app .tools .more .tl { display: block; font-size: 13.5px; color: inherit; w
 .tools .sep { width: 1px; margin: 8px 3px; background: rgba(255,255,255,.14); flex: none; }
 .sheet {
   position: absolute; z-index: 6; left: 50%; transform: translateX(-50%);
-  top: calc(max(8px, env(safe-area-inset-top)) + var(--tools-h, 48px) + 6px);
+  top: calc(var(--tools-top, max(8px, env(safe-area-inset-top))) + var(--tools-h, 48px) + 6px);
   width: min(380px, calc(100% - 16px)); max-height: 60vh; overflow: auto;
   background: rgba(28, 27, 44, .96); color: #f2f1fb; border-radius: 16px; padding: 12px;
   box-shadow: 0 12px 36px rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.08);

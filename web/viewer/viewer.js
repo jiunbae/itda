@@ -2034,6 +2034,7 @@ $('#screen').addEventListener('pointerleave', () => { edgePan = null; });
 window.itdaFull = (on) => {
   if (!!S.full === on) return;
   S.full = on;
+  document.body.classList.toggle('full', on);
   renderTools();
 };
 // Full screen in a browser that has the Keyboard Lock API (Chrome, Edge): ⌘/Ctrl+W, Alt+Tab,
