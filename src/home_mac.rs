@@ -428,6 +428,17 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
                 }
                 return;
             }
+            // The page gets no answer from this app. Its connection still open here: only busy.
+            if v["ev"] == "link-stuck" {
+                if v["attempt"].as_str().is_some_and(|a| !a.is_empty() && !crate::gateway::attempt_open(a)) && is_current_window(&sid, window_id) {
+                    SESSIONS.with(|all| {
+                        if let Some(p) = all.borrow().get(&sid) {
+                            replace_web_network(&sid, &p.view);
+                        }
+                    });
+                }
+                return;
+            }
             if v["ev"] == "fullscreen" {
                 TO_FULL.with(|f| f.borrow_mut().push(sid.clone()));
                 return wake();
@@ -533,6 +544,24 @@ fn close_monitor(owner: &str, screen: u32) {
     drop(removed);
     if HIDDEN_OWNERS.with(|h| h.borrow().contains(owner)) && !MONITOR_PANES.with(|p| p.borrow().keys().any(|(id,_)| id==owner)) {
         TO_CLOSE.with(|q| q.borrow_mut().push(owner.to_string()));
+    }
+}
+
+/// End WebKit's network process, which every window here shares; WebKit starts another at the next
+/// request. On a Mac that ran out of memory it can hang for good: a connection that is over stays
+/// open to its page, and nothing the page asks gets out. WebKit has no public call for this.
+fn replace_web_network(id: &str, view: &wry::WebView) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    let webview = view.webview();
+    unsafe {
+        let config: *mut AnyObject = msg_send![&*webview, configuration];
+        let store: *mut AnyObject = msg_send![config, websiteDataStore];
+        let can: bool = msg_send![store, respondsToSelector: sel!(_terminateNetworkProcess)];
+        crate::log!("window {id}: its connection is over and WebKit's network process doesn't answer; {}", if can { "replacing it" } else { "this WebKit can't replace it" });
+        if can {
+            let _: () = msg_send![store, _terminateNetworkProcess];
+        }
     }
 }
 

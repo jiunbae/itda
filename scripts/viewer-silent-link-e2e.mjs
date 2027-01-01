@@ -8,7 +8,8 @@
 //  - appClosed: the relay has ended and the window wasn't told (WebKit, on a Mac that ran out of
 //    memory): it reconnects by itself;
 //  - appStill: a screen that doesn't change stays, and nothing reconnects;
-//  - appBusy: the app doesn't answer for a while: the window stays, and nothing reconnects.
+//  - appBusy: no answer for a while: the window stays, nothing reconnects, and the app is told which
+//    connection it is (it replaces WebKit's network process if that one is over: home_mac.rs).
 // No real host, account or network. ENGINE=webkit runs it in WebKit.
 //   PLAYWRIGHT=/path/to/playwright/index.mjs [ENGINE=webkit] node scripts/viewer-silent-link-e2e.mjs
 import http from 'node:http';
@@ -102,7 +103,7 @@ async function watching(app = false) {
   // (A context each: a hidden tab doesn't ask.)
   const page = await (await browser.newContext({ locale: 'en-US', viewport: { width: 420, height: 800 }, serviceWorkers: 'block' })).newPage();
   page.on('pageerror', (e) => errors.push(e.message));
-  if (app) await page.addInitScript(() => { window.sent = []; window.ipc = { postMessage: (m) => { try { window.sent.push(JSON.parse(m).ev); } catch { /* not an event */ } } }; });
+  if (app) await page.addInitScript(() => { window.sent = []; window.ipc = { postMessage: (m) => { try { const v = JSON.parse(m); window.sent.push(v.ev); if (v.ev === 'link-stuck') window.stuck = v.attempt; } catch { /* not an event */ } } }; });
   await page.goto(app ? `${g.url}&open=pc` : g.url);
   if (!app) await page.locator('.host .open').first().click();
   await page.waitForFunction(() => document.querySelector('#screen canvas')?.width === 64 && document.querySelector('#status').hidden, null, { timeout: 15000 });
@@ -148,7 +149,9 @@ const cases = {
   async appBusy() {
     const { g, page, card } = await watching(true);
     g.mute = true;
-    await until('the app asked', () => g.held.length >= 3, 40000);
+    await until('the app told', () => page.evaluate(() => !!window.stuck), 40000);
+    assert.ok(g.held.length >= 3, `told after ${g.held.length} unanswered`);
+    assert.ok(g.open.has(await page.evaluate(() => window.stuck)), 'another connection was named');
     assert.equal(await card(), '', 'a busy app was called lost');
     g.mute = false;
     for (const r of g.held.splice(0)) r.destroy();

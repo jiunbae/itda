@@ -980,8 +980,10 @@ function endRecovery() {
 // whether this connection is open there. Closed there, or no answer twice: it is a drop like
 // any other.
 // The app's own windows ask too: the relay notices a device that vanished (src/keepalive.rs) and
-// closes its end, but on a Mac that ran out of memory WebKit never told the page, and the window
-// stayed black for good. What they ask is this same app, so no answer only means it is busy.
+// closes its end, but on a Mac that ran out of memory WebKit's network process hung and the page
+// was never told, so the window stayed black for good. What they ask is this same app, so no
+// answer isn't a drop: the app is told, and replaces that process if this connection is over
+// (home_mac.rs). The page's socket closes with it, and the window reconnects as after any drop.
 const LINK_QUIET = 10000;
 const LINK_ANSWER = 5000;
 function watchLink(rfb, ws, attempt) {
@@ -1006,7 +1008,8 @@ function watchLink(rfb, ws, attempt) {
     // (Hidden meanwhile: the browser may have held the request back.)
     if (S.rfb !== rfb || heard !== before || document.hidden) return;
     if (open) { heard = Date.now(); missed = 0; return; }
-    if (open === null && (APP || ++missed < 2)) return;
+    if (open === null && ++missed < (APP ? 3 : 2)) return;
+    if (open === null && APP) { missed = 0; life('no answer: telling the app'); return post({ ev: 'link-stuck', attempt }); }
     life(`silent link: ${open === null ? 'no answer' : 'closed there'}`);
     clearInterval(timer);
     rfb.disconnect();
