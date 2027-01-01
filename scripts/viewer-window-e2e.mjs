@@ -115,6 +115,10 @@ try{
   p.pointer.length=0;await page.mouse.click(60,600);
   await until('the press that closes the panel',()=>p.pointer.some(m=>m[0]===1));
   assert.equal(await sheet.isVisible(),false,'the panel stays over the screen');
+  // This server has no sound: the button doesn't stay on.
+  const sound=page.locator('[data-t="audio"]');await sound.evaluate(el=>el.click());
+  assert.equal(await sound.getAttribute('aria-pressed'),'true');
+  await page.waitForFunction(()=>document.querySelector('[data-t="audio"]').getAttribute('aria-pressed')==='false',null,{timeout:8000});
   await page.context().close();
  }
  const phone=await connect({viewport:{width:390,height:800},hasTouch:true,isMobile:true},{actual:true});
@@ -123,6 +127,6 @@ try{
  await touch('touchStart',300,500);for(let x=280;x>=100;x-=20)await touch('touchMove',x,500);await touch('touchEnd');
  const moved=await at(phone);assert(moved.x>100,`a finger did not move the view: ${JSON.stringify(moved)}`);
  assert.deepEqual(errors,[]);
- console.log('PASS: typing, held keys and the panel; at actual size a mouse at an edge and a finger move the view, and mouse drags stay the remote computer\'s');
+ console.log('PASS: typing, held keys, the panel and a missing sound; at actual size a mouse at an edge and a finger move the view, and mouse drags stay the remote computer\'s');
 }catch(e){console.error(e);process.exitCode=1;}
 finally{if(browser)await browser.close();for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));}

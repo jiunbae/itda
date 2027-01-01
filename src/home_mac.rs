@@ -93,6 +93,8 @@ thread_local! {
     /// Windows to open (id, URL, title, options) and to close once the current event is handled.
     static TO_OPEN: RefCell<Vec<(String, String, String, HostOpts)>> = const { RefCell::new(Vec::new()) };
     static TO_CLOSE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Windows last seen in full screen.
+    static WAS_FULL: RefCell<HashSet<WindowId>> = RefCell::new(HashSet::new());
     static TO_FULL: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Open sessions with clipboard sharing enabled.
     static CLIP_SESSIONS: RefCell<HashMap<String, SessionClipboard>> = RefCell::new(HashMap::new());
@@ -596,6 +598,35 @@ pub(super) fn session_eval(id: &str, js: &str) {
             let _ = p.view.evaluate_script(js);
         }
     });
+}
+
+/// Run `f` on the pane whose window is `id`, whichever kind it is.
+fn with_pane(id: WindowId, f: impl FnOnce(&Pane)) {
+    fn find<K>(all: &HashMap<K, Pane>, id: WindowId) -> Option<&Pane> {
+        all.values().find(|p| p.window.id() == id)
+    }
+    let mut f = Some(f);
+    HOME_PANE.with(|p| if let Some(p) = p.borrow().as_ref().filter(|p| p.window.id() == id) { if let Some(f) = f.take() { f(p) } });
+    for panes in [&SESSIONS, &FILE_PANES] {
+        panes.with(|p| if let Some(p) = find(&p.borrow(), id) { if let Some(f) = f.take() { f(p) } });
+    }
+    MONITOR_PANES.with(|p| if let Some(p) = find(&p.borrow(), id) { if let Some(f) = f.take() { f(p) } });
+}
+
+/// A window that leaves full screen gets its title bar back from Tao, which then hands the
+/// keyboard to its own view, in the main queue: what is typed next would be lost. Give it back to
+/// the page after that.
+fn page_keeps_keyboard(id: WindowId) {
+    let mut left = false;
+    with_pane(id, |p| {
+        let full = p.window.fullscreen().is_some();
+        left = WAS_FULL.with(|w| if full { w.borrow_mut().insert(id); false } else { w.borrow_mut().remove(&id) });
+    });
+    if left {
+        dispatch2::DispatchQueue::main().exec_async(move || with_pane(id, |p| {
+            let _ = p.view.focus();
+        }));
+    }
 }
 
 /// Tell connection `id`'s page whether its window is full screen (however it got there: its
@@ -1223,7 +1254,10 @@ pub fn run(quick: Option<String>) {
                     }
                     WindowEvent::Focused(false) if is_home => crate::home::home_focus(false),
                     WindowEvent::Focused(false) if sid.is_some() || mid.is_some() => *FRONT_SESSION.lock().unwrap() = None,
-                    WindowEvent::Resized(_) => if let Some(id) = sid { tell_full(&id) },
+                    WindowEvent::Resized(_) => {
+                        page_keeps_keyboard(window_id);
+                        if let Some(id) = sid { tell_full(&id) }
+                    }
                     WindowEvent::ThemeChanged(_) if is_home => send(json!({"type": "system_theme", "dark": system_dark()})),
                     _ => {}
                 }

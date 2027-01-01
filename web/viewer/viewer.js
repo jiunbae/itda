@@ -1787,12 +1787,23 @@ function audioToggle() {
   // No confirmation from the server: it isn't Itda's sharing (Screen Sharing, a Remote Desktop
   // without sound). After a reopen, counted from that connection's start.
   S.audioCheckOnConnect = reopen;
-  if (S.audio && r && !reopen) audioCheckSoon(r);
+  if (S.audio && r && !reopen) audioCheckSoon(r, true);
   renderTools();
 }
-function audioCheckSoon(r) {
+// No sound to be had: the button doesn't stay on. Pressed just now, the choice goes too; one made
+// before is kept for a connection that can (this device's high-performance mode).
+function audioCheckSoon(r, pressed = false) {
   clearTimeout(S.audioCheck);
-  S.audioCheck = setTimeout(() => { if (S.rfb === r && S.audio && !r._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, 4000);
+  S.audioCheck = setTimeout(() => {
+    if (S.rfb !== r || !S.audio || r._itdaAudioServer) return;
+    if (pressed) {
+      S.audio = false;
+      r.itdaAudio?.(false);
+      monitors.persist({ audio: false });
+      renderTools();
+    }
+    toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device'));
+  }, 4000);
 }
 // Sound remembered as on, in a page nobody has clicked yet: the button says on, yet the browser
 // keeps it silent.
