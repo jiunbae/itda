@@ -428,6 +428,17 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
                 }
                 return;
             }
+            // The page gets no answer from this app. Its connection still open here: only busy.
+            if v["ev"] == "link-stuck" {
+                if v["attempt"].as_str().is_some_and(|a| !a.is_empty() && !crate::gateway::attempt_open(a)) && is_current_window(&sid, window_id) {
+                    SESSIONS.with(|all| {
+                        if let Some(p) = all.borrow().get(&sid) {
+                            replace_web_network(&sid, &p.view);
+                        }
+                    });
+                }
+                return;
+            }
             if v["ev"] == "fullscreen" {
                 TO_FULL.with(|f| f.borrow_mut().push(sid.clone()));
                 return wake();
@@ -534,6 +545,36 @@ fn close_monitor(owner: &str, screen: u32) {
     if HIDDEN_OWNERS.with(|h| h.borrow().contains(owner)) && !MONITOR_PANES.with(|p| p.borrow().keys().any(|(id,_)| id==owner)) {
         TO_CLOSE.with(|q| q.borrow_mut().push(owner.to_string()));
     }
+}
+
+/// End WebKit's network process, which every window here shares; WebKit starts another at the next
+/// request. On a Mac that ran out of memory it can hang for good: a connection that is over stays
+/// open to its page, and nothing the page asks gets out. WebKit has no public call for this, and its
+/// own one only asks the process to exit, which a hung one may never do: so it is killed.
+fn replace_web_network(id: &str, view: &wry::WebView) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    let webview = view.webview();
+    let done = unsafe {
+        let config: *mut AnyObject = msg_send![&*webview, configuration];
+        let store: *mut AnyObject = msg_send![config, websiteDataStore];
+        let knows: bool = msg_send![store, respondsToSelector: sel!(_networkProcessIdentifier)];
+        let pid: i32 = if knows { msg_send![store, _networkProcessIdentifier] } else { 0 };
+        let can: bool = msg_send![store, respondsToSelector: sel!(_terminateNetworkProcess)];
+        if pid > 1 && kill(pid, SIGKILL) == 0 {
+            "killed it"
+        } else if can {
+            let _: () = msg_send![store, _terminateNetworkProcess];
+            "asked it to exit"
+        } else {
+            "this WebKit can't replace it"
+        }
+    };
+    crate::log!("window {id}: its connection is over and WebKit's network process doesn't answer; {done}");
 }
 
 /// Run `js` in connection `id`'s window (its web viewer).

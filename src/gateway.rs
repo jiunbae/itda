@@ -146,6 +146,11 @@ impl Drop for Viewing {
         VIEWING.lock().unwrap().retain(|(ticket, _)| *ticket != self.0);
     }
 }
+/// Whether that attempt's connection is still open here (the app's own windows, by way of the app).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn attempt_open(attempt: &str) -> bool {
+    VIEWING.lock().unwrap().iter().any(|(_, x)| x == attempt)
+}
 /// The attempt named in a request, if it could be one.
 fn attempt_of(query: &str) -> Option<String> {
     let a: String = query.split('&').find_map(|kv| kv.strip_prefix("attempt="))?.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
@@ -1230,7 +1235,7 @@ fn handle(
             });
             // Whether that attempt's connection is still open here (said to a session past its
             // 12 hours too: its open screens go on).
-            let viewing = attempt_of(&req.query).map(|a| VIEWING.lock().unwrap().iter().any(|(_, x)| *x == a));
+            let viewing = attempt_of(&req.query).map(|a| attempt_open(&a));
             json_resp(&mut c, if ok { "200 OK" } else { "401 Unauthorized" }, json!({"ok": ok, "local": local, "scroll": scroll, "secure": secure, "viewing": viewing}))
         }
         (_, "/api/hosts") if ok => {
