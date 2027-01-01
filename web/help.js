@@ -523,7 +523,9 @@ function helpKeysMac() {
     <table class="shortcuts"><tr><td>${T('help.keys.special')}</td><td>Mac: ⌘ Space, ⌘ Tab, ⌥⌘ Esc, ⌃⌘ Q … · Windows: Ctrl Alt Del, Alt Tab, ⊞ …</td></tr>
       <tr><td>${T('help.keys.fit')}</td><td>${T('help.keys.fit.desc')}</td></tr><tr><td>${T('settings.keys.viewOnly')}</td><td>${T('help.keys.viewOnly.desc')}</td></tr><tr><td>${T('settings.keys.fullscreen')}</td><td>${T('help.keys.fullscreen.desc')}</td></tr></table>
     <h3 class="hsec">${T('help.keys.windows')}</h3>
-    <table class="shortcuts"><tr><td>⌘ Command</td><td><kbd>${T('help.keys.winKey')}</kbd></td></tr><tr><td>⌥ Option</td><td><kbd>Alt</kbd></td></tr><tr><td>⌃ Control</td><td><kbd>Ctrl</kbd> ${T('help.keys.ctrlCopy')}</td></tr></table>`;
+    <table class="shortcuts"><tr><td>⌘ Command</td><td><kbd>${T('help.keys.winKey')}</kbd></td></tr><tr><td>⌥ Option</td><td><kbd>Alt</kbd></td></tr><tr><td>⌃ Control</td><td><kbd>Ctrl</kbd> ${T('help.keys.ctrlCopy')}</td></tr></table>
+    <h3 class="hsec">${T('help.keys.linux')}</h3>
+    <table class="shortcuts"><tr><td>⌘ Command</td><td><kbd>Alt</kbd></td></tr><tr><td>⌃ Control</td><td><kbd>Ctrl</kbd> ${T('help.keys.ctrlCopy')}</td></tr></table>`;
 }
 
 function helpKeys() {

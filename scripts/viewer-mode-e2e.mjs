@@ -354,7 +354,7 @@ try{
  assert(await p.evaluate(() => ipcEvents.some(m=>m.ev==='hp-permissions' && m.permission==='access')),'Accessibility action did not open remote settings');
 
  await showMode({hp:true});
- assert((await info.locator('.tl').textContent()).includes('고성능') && !await p.locator('[data-t=more].note').count(),'the menu does not name the actual mode, or still marks a problem');
+ assert((await info.locator('small').textContent()).includes('고성능') && (await info.locator('.tl').textContent())==='연결 모드' && !await p.locator('[data-t=more].note').count(),'the menu does not name the actual mode, or still marks a problem');
  let qualityReq = await p.evaluate(() => ipcEvents.filter(m=>m.ev==='hp-status').at(-1).req);
  await sendStatus(qualityReq,{quality:'native',quality_selected:'points',capture_width:2880,capture_height:1800});
  const values = () => panel.locator('dd').allTextContents();

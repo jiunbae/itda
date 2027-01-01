@@ -152,6 +152,22 @@ try {
     await page.waitForFunction(() => document.activeElement && document.activeElement.closest(".dialog"));
     await page.waitForTimeout(150);
   };
+  // A saved device opens at its title and tabs, also where the dialog has to scroll.
+  await page.setViewportSize({ width: 1024, height: 640 });
+  for (const [h, remoteDesktop] of [[mac, false], [{ kind: 'rdp', os: 'windows', name: 'RDP' }, true]]) {
+    await page.evaluate(h => openEdit(h), h);
+    await settled();
+    const body = page.locator('[data-key="edit"] .body');
+    if (h.id) {
+      assert(await body.evaluate(b => b.scrollHeight > b.clientHeight), 'fixture: the editor fits without scrolling');
+      assert(await body.evaluate(b => b.scrollTop) === 0, `${h.name}: the editor opened with its title and tabs scrolled away`);
+    }
+    await page.locator('[data-tab=display]').click();
+    assert(await page.locator('.rdp-resize').isVisible() === remoteDesktop, `${h.name}: Remote Desktop option shown: ${!remoteDesktop}`);
+    await page.evaluate(() => closeModal('edit'));
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.evaluate(h => openEdit(h), mac);
   await settled();
   // A keyboard-only user must stay in the modal, including reverse traversal and
   // nested confirmations; closing restores the actual trigger rather than <body>.

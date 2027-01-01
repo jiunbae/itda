@@ -650,7 +650,7 @@ function showOnboarding(step = 'welcome') {
         <p>${MAC ? T('onboard.welcome.text.mac') : T('onboard.welcome.text.pc')}<br>${T('onboard.welcome.ask')}</p></div>
       <div class="ob-choices">
         ${choice('mac', 'E7F4', T('onboard.choice.mac'), T('onboard.choice.mac.sub'))}
-        ${choice('win', 'E7F8', T('onboard.choice.win'), T('onboard.choice.win.sub'))}
+        ${choice('win', 'E7F8', (MAC ? T('onboard.choice.win.mac') : T('onboard.choice.win')), T('onboard.choice.win.sub'))}
         ${choice('phone', 'E8EA', MAC ? T('onboard.choice.phone.mac') : T('onboard.choice.phone.pc'), T('onboard.choice.phone.sub'))}
         ${choice('linux', 'E756', T('onboard.choice.linux'), T('onboard.choice.linux.sub'))}
         ${choice('files', 'E8B7', T('onboard.choice.files'), T('kind.files.hint'))}
@@ -665,7 +665,7 @@ function showOnboarding(step = 'welcome') {
         </ol><div class="ob-art">${typeof macWindow === 'function' ? macWindow('general', T('onboard.mac.artSharing'), macSharing('screen')) : ''}</div></div></div>
       <div class="foot">${back}<span class="ob-dots"><i></i><i class="on"></i><i></i></span>
         <button class="btn" data-ob="mac-manual">${T('onboard.mac.manual')}</button><button class="btn primary" data-ob="mac-nearby">${I('E701')}${T('onboard.mac.nearby')}</button></div>`,
-    win: () => `<div class="ob-body"><h2>${I('E7F8')} ${T('onboard.choice.win')}</h2>
+    win: () => `<div class="ob-body"><h2>${I('E7F8')} ${(MAC ? T('onboard.choice.win.mac') : T('onboard.choice.win'))}</h2>
         <div class="ob-two">
           <div class="ob-card"><b>${T('onboard.win.a.title')} <span class="pill ok">${T('onboard.win.a.pill')}</span></b>
             <ol class="ob-list">${check(1, T('onboard.win.a.step1'))}${check(2, T('onboard.win.a.step2'))}${check(3, T('onboard.win.a.step3'))}</ol>
@@ -1378,6 +1378,11 @@ function openModal(key, html, opts = {}) {
     if (topModal() !== scrim) return;
     const first = scrim.querySelector('[autofocus]');
     (first && modalFocusable(scrim).includes(first) ? first : modalFocusable(scrim)[0] || dialog).focus();
+    // Focusing scrolls a field to the middle: keep the title and tabs in view if the field fits with them.
+    const body = scrim.querySelector('.dialog > .body');
+    const at = document.activeElement;
+    if (body?.scrollTop && body.contains(at)
+      && at.getBoundingClientRect().bottom + body.scrollTop <= body.getBoundingClientRect().bottom) body.scrollTop = 0;
   }, 30);
   return scrim;
 }
@@ -1567,7 +1572,7 @@ function openEdit(init = {}, mode = {}) {
   const quick = !!mode.quick;
   const hasPw = existing && existing.has_pw;
   const ssh = h.ssh || { on: false, user: '', port: 0 };
-  const title = quick ? T('common.connectTo', { name: esc(h.host) }) : existing ? T('editor.title.edit') : T('common.newConnection');
+  const title = quick ? T('common.connectTo', { name: esc(h.host) }) : existing ? T('editor.title.edit') : mode.self ? T('share.thisMac.add') : T('common.newConnection');
   const tabs = quick ? '' : `<div class="tabs" role="tablist" aria-label="${T('editor.tabs')}">
       <button role="tab" aria-selected="true" class="on" data-tab="general">${T('editor.tab.general')}</button><button role="tab" aria-selected="false" tabindex="-1" data-tab="display">${T('editor.tab.display')}</button>${MAC ? '' : `<button role="tab" aria-selected="false" tabindex="-1" data-tab="input">${T('editor.tab.input')}</button>`}<button role="tab" aria-selected="false" tabindex="-1" data-tab="conn">${T('editor.tab.conn')}</button></div>`;
   const chipList = (gs) => gs.map((g) => `<span class="chip" data-chip="${esc(g)}">${esc(g)}<button type="button" class="chip-x" data-chip-x="${esc(g)}" aria-label="${esc(T('editor.group.remove', { group: g }))}">×</button></span>`).join('');
@@ -1598,7 +1603,7 @@ function openEdit(init = {}, mode = {}) {
         </select>
         <span class="hint" id="acct-hint">${h.account ? acctHint(h.account) : T('editor.accountHint')}</span></div>`;
   const general = `<div data-pane="general">
-      ${quick ? '' : `<div class="field"><label id="f-kind-title">${T('editor.kind')}</label><div class="kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
+      ${quick ? '' : `<div class="field" ${mode.self ? 'hidden' : ''}><label id="f-kind-title">${T('editor.kind')}</label><div class="kind-seg" role="radiogroup" aria-labelledby="f-kind-title" aria-describedby="kind-hint">
           ${KIND_ORDER.map((k) => [k, KINDS[k]]).map(([k, d]) => `<button type="button" role="radio" aria-labelledby="kind-${k}" aria-describedby="kind-${k}-sub" data-kind="${k}" class="${k === K0 ? 'on' : ''}" aria-checked="${k === K0}" tabindex="${k === K0 ? 0 : -1}">${osIcon(d)}<span><b id="kind-${k}">${d.label}</b><small id="kind-${k}-sub">${d.sub}</small></span></button>`).join('')}</div>
         <div class="kind-need" id="kind-hint">${kindNeed(KD)}</div></div>`}
       ${quick ? '' : `<div class="row"><div class="field"><label>${T('editor.name')}</label><input class="input" id="f-name" value="${esc(h.name)}" placeholder="${T('editor.name.ph')}"></div>
@@ -1606,7 +1611,7 @@ function openEdit(init = {}, mode = {}) {
       ${S.accounts.length ? loginField : ''}
       <div id="own-creds" ${h.account ? 'hidden' : ''}>
         <div class="row">
-          <div class="field" id="user-field" ${KD.user ? '' : 'hidden'}><label id="user-label" for="f-user">${KD.user || ''}</label><input class="input" id="f-user" value="${esc(h.user)}" placeholder="${KD.userPh || ''}" ${quick || existing ? 'autofocus' : ''}><span class="hint" id="user-hint">${KD.userHint || ''}</span><button type="button" class="btn sm subtle" id="account-name-help" data-act="account-name-help" ${K0 === 'mac' ? '' : 'hidden'}>${T('common.findAccountName')}</button></div>
+          <div class="field" id="user-field" ${KD.user ? '' : 'hidden'}><label id="user-label" for="f-user">${KD.user || ''}</label><input class="input" id="f-user" value="${esc(h.user)}" placeholder="${KD.userPh || ''}" ${quick ? 'autofocus' : ''}><span class="hint" id="user-hint">${KD.userHint || ''}</span><button type="button" class="btn sm subtle" id="account-name-help" data-act="account-name-help" ${K0 === 'mac' ? '' : 'hidden'}>${T('common.findAccountName')}</button></div>
           <div class="field"><label id="pass-label" for="f-pass">${KD.pass}</label><div class="input-wrap"><input class="input" id="f-pass" type="password" placeholder="${hasPw && !h.account ? T('common.pwSavedPh') : KD.pass}" ${mode.self ? 'autofocus' : ''}><button class="reveal i" tabindex="-1" title="${T('common.showPassword')}">&#xE7B3;</button></div></div>
         </div>
         <label class="check"><input type="checkbox" id="f-save" ${hasPw || !existing ? 'checked' : ''}>${T('common.savePassword')} <span style="color:var(--text-3);font-size:12px">${MAC ? T('editor.savePw.where.mac') : T('editor.savePw.where.pc')}</span></label>
@@ -1623,7 +1628,7 @@ ${quick ? sshBox : ''}
       ${optRow('monitor_fullscreen', T('editor.opt.monitorFullscreen'), T('editor.opt.monitorFullscreen.desc'), o.monitor_fullscreen)}
       ${optRow('actual', T('editor.opt.actual'), T('editor.opt.actual.desc'), o.actual)}
       ${optRow('fullscreen', T('editor.opt.fullscreen'), '', o.fullscreen)}
-      ${optRow('resize', T('editor.opt.resize'), MAC ? T('editor.opt.resize.desc.mac') : T('editor.opt.resize.desc.pc'), o.resize !== false)}
+      <div class="rdp-resize" ${K0 === 'rdp' ? '' : 'hidden'}>${optRow('resize', T('editor.opt.resize'), MAC ? T('editor.opt.resize.desc.mac') : T('editor.opt.resize.desc.pc'), o.resize !== false)}</div>
       ${optRow('view_only', T('settings.keys.viewOnly'), T('editor.opt.viewOnly.desc'), o.view_only)}
       ${MAC ? '' : optRow('stats', T('settings.keys.stats'), T('editor.opt.stats.desc'), o.stats)}
     </div>`;
@@ -1650,6 +1655,7 @@ ${quick ? sshBox : ''}
     : `<button class="btn" data-x="save">${T('common.save')}</button><button class="btn primary" data-x="connect">${I('E768')}${T('editor.saveConnect')}</button>`}`;
   const m = openModal('edit', `<div class="dialog wide"><div class="body"><h2>${title}</h2>
       ${quick || mode.self ? `<p class="lead">${quick ? T('editor.lead.quick') : T('share.thisMac.lead')}</p>` : ''}
+      ${mode.self ? `<div class="kind-need" id="self-need"><p>${T('share.thisMac.need')}</p></div>` : ''}
       ${tabs}${general}${quick ? '' : display + input + conn}
       <div role="alert" data-save-error></div></div>
     <div class="foot">${foot}</div></div>`);
@@ -1822,6 +1828,7 @@ ${quick ? sshBox : ''}
     if (hpb) hpb.hidden = d.kind === 'rdp' || d.os !== 'mac';
     const rdpDrive = m.querySelector('.rdp-drive');
     if (rdpDrive) rdpDrive.hidden = d.kind !== 'rdp';
+    m.querySelector('.rdp-resize').hidden = d.kind !== 'rdp';
     screenParts(d);
   }));
   m.querySelector('.kind-seg')?.addEventListener('keydown', (e) => {
