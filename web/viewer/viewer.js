@@ -187,7 +187,7 @@ const viewerTrace = (() => {
     },
   };
 })();
-const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:()=>{releaseRelativePointer();clearPendingPaste();}});
+const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:()=>{endHeld();releaseRelativePointer();clearPendingPaste();}});
 const opt = (k, dflt) => (S.host && S.host.opts && k in S.host.opts ? S.host.opts[k] : dflt);
 const hpExpected = (h) => !!(h?.hp?.on || h?.hp_via);
 // What to call the remote device in messages: the key for a Mac, a PC or another device.
@@ -1598,7 +1598,7 @@ const hpCurtainShown = () => S.hpCurtain === true;
 // Visible names under the toolbar icons (touch screens show no tooltips); the full
 // description stays the button's accessible name.
 const TOOL_NAME = { back: 'viewer.tool.back', keyboard: 'viewer.tool.keyboard', keys: 'viewer.tool.keys', 'mac-actions': 'viewer.tool.macActions', 'apple-screen-sharing': 'viewer.tool.appleScreenSharing',
-  'hp-quality': 'viewer.tool.hpQuality', 'hp-curtain': 'viewer.tool.hpCurtain', hp: 'viewer.tool.hp', 'hp-disable': 'viewer.tool.hpDisable', clip: 'viewer.tool.clip', 'mouse-lock': 'viewer.tool.mouseLock', audio: 'viewer.tool.audio', 'drive-folder': 'viewer.tool.driveFolder', monitors: 'viewer.tool.monitors', scale: () => (S.fit ? 'viewer.tool.actual' : 'viewer.tool.fit'), viewonly: 'viewer.tool.viewonly', full: 'viewer.tool.full', files: 'viewer.tool.files', more: 'viewer.tool.more', end: 'viewer.tool.end' };
+  'hp-quality': 'viewer.tool.hpQuality', 'hp-curtain': 'viewer.tool.hpCurtain', hp: 'viewer.tool.hp', 'hp-disable': 'viewer.tool.hpDisable', clip: 'viewer.tool.clip', 'mouse-lock': 'viewer.tool.mouseLock', audio: 'viewer.tool.audio', 'drive-folder': 'viewer.tool.driveFolder', monitors: 'viewer.tool.monitors', scale: () => (S.fit ? 'viewer.tool.actual' : 'viewer.tool.fit'), viewonly: 'viewer.tool.viewonly', full: () => (S.full ? 'viewer.tool.fullExit' : 'viewer.tool.full'), files: 'viewer.tool.files', more: 'viewer.tool.more', end: 'viewer.tool.end' };
 const toolName = (t) => (typeof TOOL_NAME[t] === 'function' ? T(TOOL_NAME[t]()) : TOOL_NAME[t] ? T(TOOL_NAME[t]) : '');
 
 // A Remote Desktop opened from Itda on this Mac with its Itda folder shared: the PC's Itda drive
@@ -1662,13 +1662,14 @@ function renderTools() {
     ['scale', S.fit ? 'fit' : 'actual', T(S.fit ? 'viewer.tip.actual' : 'viewer.tip.fit')],
     ['viewonly', 'eye', T('viewer.tool.viewonly'), S.viewOnly],
     ...(APP ? [['more', 'tune', hpMissed() ? `${T('viewer.tip.more')} · ${hpInfoMode()}` : T('viewer.tip.more'), moreOpen]] : []),
-    ['full', 'full', T('viewer.tool.full')],
+    ['full', 'full', T(S.full ? 'viewer.tool.fullExit' : 'viewer.tool.full')],
     ...(APP ? [['end', 'end', T('viewer.tip.end')]] : []),
   ];
-  const draw = (b) => (b === 'sep' ? '<span class="sep"></span>' : `<button data-t="${b[0]}" title="${esc(b[2])}" aria-label="${esc(b[2])}"${b[0] === 'hp-info' ? ` aria-controls="sheet" aria-expanded="${!sh.hidden && sh.dataset.kind === 'hp-info'}"` : b[0] === 'more' ? ` aria-haspopup="true" aria-expanded="${moreOpen}"` : ['viewonly', 'audio'].includes(b[0]) ? ` aria-pressed="${!!b[3]}"` : ''} class="${b[3] ? 'on' : ''}${b[0] === 'more' && hpMissed() ? ' note' : ''}">${icon(b[1])}<span class="tl" aria-hidden="true">${b[0] === 'hp-info' ? esc(b[2]) : toolName(b[0])}</span></button>`);
+  const draw = (b) => (b === 'sep' ? '<span class="sep"></span>' : `<button data-t="${b[0]}" title="${esc(b[2])}" aria-label="${esc(b[2])}"${b[0] === 'hp-info' ? ` aria-controls="sheet" aria-expanded="${!sh.hidden && sh.dataset.kind === 'hp-info'}"` : b[0] === 'more' ? ` aria-haspopup="true" aria-expanded="${moreOpen}"` : ['viewonly', 'audio'].includes(b[0]) ? ` aria-pressed="${!!b[3]}"` : ''} class="${b[3] ? 'on' : ''}${b[0] === 'more' && hpMissed() ? ' note' : ''}">${icon(b[1])}<span class="tl" aria-hidden="true">${b[0] === 'hp-info' ? T('viewer.hp.info.title') : toolName(b[0])}</span></button>`);
   // A row of the menu: its name, and what pressing it does or its state now.
-  const row = (b) => draw(b).replace('</button>', ['scale', 'viewonly'].includes(b[0]) ? '</button>'
-    : `<small aria-hidden="true">${b[0] === 'hp-info' ? `${T('viewer.hp.info.title')}${S.rfb?._fbWidth ? ` · ${S.rfb._fbWidth}×${S.rfb._fbHeight}` : ''}` : esc(b[2])}</small></button>`);
+  const note = (b) => (b[0] === 'hp-info' ? `${esc(b[2])}${S.rfb?._fbWidth ? ` · ${S.rfb._fbWidth}×${S.rfb._fbHeight}` : ''}`
+    : b[0] === 'scale' ? T(S.fit ? 'viewer.note.actual' : 'viewer.note.fit') : esc(b[2]));
+  const row = (b) => draw(b).replace('</button>', b[0] === 'viewonly' ? '</button>' : `<small aria-hidden="true">${note(b)}</small></button>`);
   const more = APP ? all.filter((b) => IN_MORE.has(b[0])).sort((a, b) => [...IN_MORE].indexOf(a[0]) - [...IN_MORE].indexOf(b[0])) : [];
   t.innerHTML = all.filter((b) => !more.includes(b)).map(draw).join('')
     + (more.length ? `<div class="more"${moreOpen ? '' : ' hidden'}>${more.map(row).join('')}</div>` : '');
@@ -1683,14 +1684,14 @@ function renderTools() {
 // Sheets open just below the toolbar, which wraps to two rows on a phone.
 new ResizeObserver(() => $('#view').style.setProperty('--tools-h', `${$('#tools').offsetHeight}px`)).observe($('#tools'));
 
-let dimTimer, toolsHovered = false;
+let dimTimer, toolsHovered = false, gripHovered = false;
 function dimToolsSoon(wait = 2500) {
   $('#tools').classList.remove('dim');
   clearTimeout(dimTimer);
   dimTimer = setTimeout(() => {
     // An open menu or sheet keeps the bar; look again, since not every way of closing one says so.
     if (!$('#sheet').hidden || moreOpen) return dimToolsSoon(1000);
-    if (!toolsHovered) $('#tools').classList.add('dim');
+    if (!toolsHovered && !gripHovered) $('#tools').classList.add('dim');
   }, wait);
 }
 $('#tools').addEventListener('pointerdown', () => dimToolsSoon());
@@ -1700,10 +1701,11 @@ $('#tools').addEventListener('pointerleave', (e) => { if (e.pointerType === 'mou
 // The menu closes on a press elsewhere (that press still reaches the remote screen) and on Escape.
 document.addEventListener('pointerdown', (e) => { if (moreOpen && !e.target.closest?.('#tools')) { showMore(false); dimToolsSoon(); } }, true);
 document.addEventListener('keydown', (e) => { if (moreOpen && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); showMore(false); $('#tools [data-t="more"]')?.focus(); } }, true);
-// Resting on the grip (or pressing it) shows the bar; passing over it, or dragging something, doesn't.
+// Resting on the grip (or pressing it) shows the bar, for as long as the mouse stays there; passing over
+// it, or dragging something, doesn't.
 let gripTimer;
-$('#toolsGrip').addEventListener('pointerenter', (e) => { clearTimeout(gripTimer); if (!e.buttons) gripTimer = setTimeout(() => dimToolsSoon(), 120); });
-$('#toolsGrip').addEventListener('pointerleave', () => clearTimeout(gripTimer));
+$('#toolsGrip').addEventListener('pointerenter', (e) => { gripHovered = e.pointerType === 'mouse'; clearTimeout(gripTimer); if (!e.buttons) gripTimer = setTimeout(() => dimToolsSoon(), 120); });
+$('#toolsGrip').addEventListener('pointerleave', () => { clearTimeout(gripTimer); if (gripHovered) { gripHovered = false; if (!$('#tools').classList.contains('dim')) dimToolsSoon(); } });
 $('#toolsGrip').addEventListener('pointerdown', (e) => { e.preventDefault(); clearTimeout(gripTimer); dimToolsSoon(); });
 
 $('#tools').addEventListener('click', (e) => {
@@ -1740,9 +1742,9 @@ $('#tools').addEventListener('click', (e) => {
     case 'clip': return toggleSheet('clip');
     case 'scale':
       S.fit = !S.fit;
-      if (r) { r.scaleViewport = S.fit; r.clipViewport = !S.fit; r.dragViewport = !S.fit && !monitors.selected; monitors.apply(); }
+      if (r) { r.scaleViewport = S.fit; r.clipViewport = !S.fit; monitors.apply(); }
       syncViewScale();
-      toast(T(S.fit ? 'viewer.tip.fit' : 'viewer.toast.actual'));
+      toast(T(S.fit ? 'viewer.tip.fit' : matchMedia('(pointer: coarse)').matches ? 'viewer.toast.actual' : 'viewer.toast.actualMouse'));
       return renderTools();
     case 'mouse-lock':
       rel.auto = false;
@@ -1784,13 +1786,24 @@ function audioToggle() {
   toast(T(reopen ? 'viewer.toast.rdpSoundReconnect' : S.audio ? 'viewer.toast.soundOn' : 'viewer.toast.soundOff'));
   // No confirmation from the server: it isn't Itda's sharing (Screen Sharing, a Remote Desktop
   // without sound). After a reopen, counted from that connection's start.
-  S.audioCheckOnConnect = reopen;
-  if (S.audio && r && !reopen) audioCheckSoon(r);
+  S.audioCheckOnConnect = reopen || (S.audio && !!r && r._rfbConnectionState !== 'connected');
+  if (S.audio && r?._rfbConnectionState === 'connected' && !reopen) audioCheckSoon(r, true);
   renderTools();
 }
-function audioCheckSoon(r) {
+// No sound to be had: the button doesn't stay on. Pressed just now, the choice goes too; one made
+// before is kept for a connection that can (this device's high-performance mode).
+function audioCheckSoon(r, pressed = false) {
   clearTimeout(S.audioCheck);
-  S.audioCheck = setTimeout(() => { if (S.rfb === r && S.audio && !r._itdaAudioServer) toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device')); }, 4000);
+  S.audioCheck = setTimeout(() => {
+    if (S.rfb !== r || !S.audio || r._itdaAudioServer) return;
+    if (pressed) {
+      S.audio = false;
+      r.itdaAudio?.(false);
+      monitors.persist({ audio: false });
+      renderTools();
+    }
+    toast(byDev('viewer.toast.noRemoteSound.mac', 'viewer.toast.noRemoteSound.pc', 'viewer.toast.noRemoteSound.device'));
+  }, 4000);
 }
 // Sound remembered as on, in a page nobody has clicked yet: the button says on, yet the browser
 // keeps it silent.
@@ -1919,6 +1932,39 @@ $('#sheet').addEventListener('click', async (e) => {
   }
 });
 
+// A button pressed with the mouse leaves the keyboard with the remote screen: typing goes on there.
+for (const id of ['#tools', '#sheet']) $(id).addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+// A press on the remote screen closes an open panel (and still reaches the screen), unless text
+// waits there to be sent.
+document.addEventListener('pointerdown', (e) => {
+  const sh = $('#sheet');
+  if (sh.hidden || e.pointerType !== 'mouse' || !e.target.closest?.('#screen') || $('#clipOut')?.value) return;
+  sh.hidden = true;
+  $('#tools [data-t="hp-info"]')?.setAttribute('aria-expanded', 'false');
+  dimToolsSoon();
+}, true);
+// The panel's "Hold" keys with a real keyboard: down just before the next key, up after it.
+let heldFor = null; // { code, keys, rfb }
+function endHeld() {
+  if (!heldFor) return;
+  const { keys, rfb } = heldFor;
+  heldFor = null;
+  if (S.rfb === rfb) for (const k of keys.reverse()) rfb.sendKey(k, null, false);
+}
+document.addEventListener('keydown', (e) => {
+  const r = S.rfb;
+  if (!S.mods.size || heldFor || !r || S.viewOnly || e.target !== r._canvas || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
+  heldFor = { code: e.code, keys: [...S.mods].map((m) => XK[m]), rfb: r };
+  S.mods.clear();
+  document.querySelectorAll('[data-mod]').forEach((b) => b.classList.remove('on'));
+  for (const k of heldFor.keys) r.sendKey(k, null, true);
+  if (e.metaKey) setTimeout(endHeld);
+}, true);
+// After noVNC has sent that key's own release. A Mac tells of no release for a key let go while ⌘ is
+// down (noVNC sends both at once then).
+document.addEventListener('keyup', (e) => { if (heldFor?.code === e.code || e.key === 'Meta') setTimeout(endHeld); }, true);
+window.addEventListener('blur', endHeld);
+
 // ---------------------------------------------------------------- phone keyboard
 
 const kbd = $('#kbd');
@@ -1965,9 +2011,52 @@ kbd.addEventListener('keydown', (e) => {
   }
 });
 
+// At actual size the window shows part of the screen. A finger drags it around; with a mouse,
+// whose drags belong to the remote screen (selecting text), pointing at an edge moves it.
+const EDGE = 28;
+let edgePan = null; // { dx, dy, at }: px per ms while the mouse rests at an edge, and when it last moved
+function panBy(r, dx, dy) {
+  // One of several monitors is laid out whole and scrolls in its box; otherwise noVNC clips.
+  if (r._itdaRect) r._screen.scrollBy(dx, dy);
+  else r._display.viewportChangePos(dx, dy);
+}
+function edgeStep(now) {
+  const r = S.rfb;
+  if (!edgePan || !r || S.fit || relLocked() || !document.hasFocus()) { edgePan = null; return; }
+  const ms = Math.min(100, Math.max(0, now - edgePan.at));
+  const dx = Math.round(edgePan.dx * ms), dy = Math.round(edgePan.dy * ms);
+  if (dx || dy) { panBy(r, dx, dy); edgePan.at = now; }
+  requestAnimationFrame(edgeStep);
+}
+$('#screen').addEventListener('pointerdown', (e) => {
+  if (S.rfb && MIRROR === null) S.rfb.dragViewport = e.pointerType !== 'mouse' && !S.fit && !S.rfb._itdaRect;
+}, true);
+$('#screen').addEventListener('pointermove', (e) => {
+  if (MIRROR !== null || e.pointerType !== 'mouse' || S.fit) { edgePan = null; return; }
+  const b = $('#screen').getBoundingClientRect();
+  // After a quarter of a second there, not in passing; faster the closer to the edge, up to a pixel a millisecond.
+  const push = (at, from, to) => (at < from + EDGE ? at - from - EDGE : at > to - EDGE ? at - to + EDGE : 0) / EDGE;
+  const dx = push(e.clientX, b.left, b.right), dy = push(e.clientY, b.top, b.bottom);
+  const moving = !!edgePan;
+  edgePan = dx || dy ? { dx, dy, at: edgePan?.at ?? performance.now() + 250 } : null;
+  if (edgePan && !moving) requestAnimationFrame(edgeStep);
+}, true);
+$('#screen').addEventListener('pointerleave', () => { edgePan = null; });
+// The corner being dragged to resize the window is an edge too.
+window.addEventListener('resize', () => { edgePan = null; });
+// Whether this window is full screen, so the button names what it does: the Mac app says so
+// for its own windows (the page can't tell), a browser through fullscreenchange.
+window.itdaFull = (on) => {
+  // A monitor's own window has its own buttons.
+  if (MIRROR !== null || !!S.full === on) return;
+  S.full = on;
+  document.body.classList.toggle('full', on);
+  renderTools();
+};
 // Full screen in a browser that has the Keyboard Lock API (Chrome, Edge): ⌘/Ctrl+W, Alt+Tab,
 // Esc and the like go to the remote device instead of the browser (hold Esc to leave).
 document.addEventListener('fullscreenchange', () => {
+  window.itdaFull(!!document.fullscreenElement);
   const k = navigator.keyboard;
   if (!k || !k.lock) return;
   if (document.fullscreenElement) k.lock().catch(() => {});
