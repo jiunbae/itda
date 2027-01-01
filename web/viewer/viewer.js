@@ -1683,14 +1683,14 @@ function renderTools() {
 // Sheets open just below the toolbar, which wraps to two rows on a phone.
 new ResizeObserver(() => $('#view').style.setProperty('--tools-h', `${$('#tools').offsetHeight}px`)).observe($('#tools'));
 
-let dimTimer, toolsHovered = false;
+let dimTimer, toolsHovered = false, gripHovered = false;
 function dimToolsSoon(wait = 2500) {
   $('#tools').classList.remove('dim');
   clearTimeout(dimTimer);
   dimTimer = setTimeout(() => {
     // An open menu or sheet keeps the bar; look again, since not every way of closing one says so.
     if (!$('#sheet').hidden || moreOpen) return dimToolsSoon(1000);
-    if (!toolsHovered) $('#tools').classList.add('dim');
+    if (!toolsHovered && !gripHovered) $('#tools').classList.add('dim');
   }, wait);
 }
 $('#tools').addEventListener('pointerdown', () => dimToolsSoon());
@@ -1700,10 +1700,11 @@ $('#tools').addEventListener('pointerleave', (e) => { if (e.pointerType === 'mou
 // The menu closes on a press elsewhere (that press still reaches the remote screen) and on Escape.
 document.addEventListener('pointerdown', (e) => { if (moreOpen && !e.target.closest?.('#tools')) { showMore(false); dimToolsSoon(); } }, true);
 document.addEventListener('keydown', (e) => { if (moreOpen && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); showMore(false); $('#tools [data-t="more"]')?.focus(); } }, true);
-// Resting on the grip (or pressing it) shows the bar; passing over it, or dragging something, doesn't.
+// Resting on the grip (or pressing it) shows the bar, for as long as the mouse stays there; passing over
+// it, or dragging something, doesn't.
 let gripTimer;
-$('#toolsGrip').addEventListener('pointerenter', (e) => { clearTimeout(gripTimer); if (!e.buttons) gripTimer = setTimeout(() => dimToolsSoon(), 120); });
-$('#toolsGrip').addEventListener('pointerleave', () => clearTimeout(gripTimer));
+$('#toolsGrip').addEventListener('pointerenter', (e) => { gripHovered = e.pointerType === 'mouse'; clearTimeout(gripTimer); if (!e.buttons) gripTimer = setTimeout(() => dimToolsSoon(), 120); });
+$('#toolsGrip').addEventListener('pointerleave', () => { clearTimeout(gripTimer); if (gripHovered) { gripHovered = false; if (!$('#tools').classList.contains('dim')) dimToolsSoon(); } });
 $('#toolsGrip').addEventListener('pointerdown', (e) => { e.preventDefault(); clearTimeout(gripTimer); dimToolsSoon(); });
 
 $('#tools').addEventListener('click', (e) => {

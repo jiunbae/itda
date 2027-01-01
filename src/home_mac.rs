@@ -365,11 +365,22 @@ pub fn reap(p: Proc) -> bool {
     false
 }
 
+/// A new window's size: what was asked for, or what this screen has room for. macOS shrinks a window
+/// that is too big when it first shows it, but may give it the old size back later, partly off screen.
+fn size_on_screen(width: f64, height: f64) -> LogicalSize<f64> {
+    const TITLE_BAR: f64 = 32.0;
+    let room = objc2::MainThreadMarker::new().and_then(objc2_app_kit::NSScreen::mainScreen).map(|s| s.visibleFrame().size);
+    match room {
+        Some(r) if r.width > 0.0 && r.height > TITLE_BAR => LogicalSize::new(width.min(r.width), height.min(r.height - TITLE_BAR)),
+        _ => LogicalSize::new(width, height),
+    }
+}
+
 fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, title: String, opts: HostOpts) {
     let window = match WindowBuilder::new()
         .with_title(&title)
         .with_fullscreen(opts.fullscreen.then_some(Fullscreen::Borderless(None)))
-        .with_inner_size(LogicalSize::new(1280.0, 800.0))
+        .with_inner_size(size_on_screen(1280.0, 800.0))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .build(target)
     {
@@ -1087,7 +1098,7 @@ pub fn run(quick: Option<String>) {
         || (crate::host_mac::enabled() && permission_guide::pending_recently());
     let window = WindowBuilder::new()
         .with_title(crate::APP)
-        .with_inner_size(LogicalSize::new(1080.0, 720.0))
+        .with_inner_size(size_on_screen(1080.0, 720.0))
         .with_min_inner_size(LogicalSize::new(720.0, 500.0))
         .with_visible(!background)
         .build(&event_loop)

@@ -47,6 +47,8 @@ try {
     assert(gone(await state(page)), "pointing at the remote menu bar brought the toolbar back");
     await page.mouse.move(640, 5);
     await until(page, shown, "the grip didn't bring the bar back");
+    await page.waitForTimeout(3500);
+    assert((await state(page)).opacity === 1, "the bar went away with the mouse still on the grip");
     await page.mouse.move(640, 30); await page.waitForTimeout(3500);
     assert(shown(await state(page)), "the bar went away under the mouse");
     await page.mouse.move(300, 500);
