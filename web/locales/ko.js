@@ -1277,6 +1277,7 @@ I18N.add('ko', {
   'files.network.scan': '기기 찾기',
   'files.network.finderLocations': 'Finder 연결 폴더',
   'files.network.noDevices': '저장된 기기가 없습니다. 새 기기를 추가하거나 주변 기기를 찾아보세요.',
+  'files.network.noMatch': '검색한 내용과 맞는 저장된 기기가 없습니다.',
   'files.network.nearby': '주변 Itda 기기',
   'files.network.tailscale': 'Tailscale 기기',
   'files.network.hint': '파일은 화면 공유를 켜지 않아도 연결할 수 있습니다. Finder·탐색기로 열려면 상대 기기의 파일 공유가 켜져 있어야 합니다.',

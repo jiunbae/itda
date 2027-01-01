@@ -2034,14 +2034,16 @@ $('#screen').addEventListener('pointerdown', (e) => {
 $('#screen').addEventListener('pointermove', (e) => {
   if (MIRROR !== null || e.pointerType !== 'mouse' || S.fit) { edgePan = null; return; }
   const b = $('#screen').getBoundingClientRect();
-  // Faster the closer to the edge, up to a pixel a millisecond.
+  // After a quarter of a second there, not in passing; faster the closer to the edge, up to a pixel a millisecond.
   const push = (at, from, to) => (at < from + EDGE ? at - from - EDGE : at > to - EDGE ? at - to + EDGE : 0) / EDGE;
   const dx = push(e.clientX, b.left, b.right), dy = push(e.clientY, b.top, b.bottom);
   const moving = !!edgePan;
-  edgePan = dx || dy ? { dx, dy, at: edgePan?.at ?? performance.now() } : null;
+  edgePan = dx || dy ? { dx, dy, at: edgePan?.at ?? performance.now() + 250 } : null;
   if (edgePan && !moving) requestAnimationFrame(edgeStep);
 }, true);
 $('#screen').addEventListener('pointerleave', () => { edgePan = null; });
+// The corner being dragged to resize the window is an edge too.
+window.addEventListener('resize', () => { edgePan = null; });
 // Whether this window is full screen, so the button names what it does: the Mac app says so
 // for its own windows (the page can't tell), a browser through fullscreenchange.
 window.itdaFull = (on) => {

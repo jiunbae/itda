@@ -1277,6 +1277,7 @@ I18N.add('en', {
   'files.network.scan': 'Find devices',
   'files.network.finderLocations': 'Finder connections',
   'files.network.noDevices': 'No saved devices. Add a new device or look for devices nearby.',
+  'files.network.noMatch': 'No saved devices match your search.',
   'files.network.nearby': 'Nearby Itda devices',
   'files.network.tailscale': 'Tailscale devices',
   'files.network.hint': 'Files connect even when screen sharing is off. To open them in Finder or File Explorer, file sharing must be on for the other device.',

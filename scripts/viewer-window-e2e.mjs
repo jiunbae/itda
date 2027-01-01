@@ -87,9 +87,11 @@ try{
   await page.mouse.down();await page.mouse.move(600,400,{steps:4});await page.mouse.up();
   await until('the drag reached the remote computer',()=>p.pointer.some(m=>m[0]===1&&m[1]>550));
   assert.equal((await at(page)).x,0,'a mouse drag moved the view');
-  await page.mouse.move(895,320);await settle(page);
+  await page.mouse.move(895,320);await page.waitForTimeout(100);await page.mouse.move(450,320);await page.waitForTimeout(300);
+  assert.equal((await at(page)).x,0,'passing an edge moved the view');
+  await page.mouse.move(895,320);await page.waitForTimeout(400);await settle(page);
   const right=await at(page);assert.equal(right.x+right.w,1600,'the right edge did not come into view');
-  await page.mouse.move(450,636);await settle(page);
+  await page.mouse.move(450,636);await page.waitForTimeout(400);await settle(page);
   const bottom=await at(page);assert.equal(bottom.y+bottom.h,1000,'the bottom did not come into view');
   await page.mouse.move(450,320);await page.waitForTimeout(100);const rest=await at(page);await page.waitForTimeout(300);
   assert.deepEqual(await at(page),rest,'kept moving after the mouse left the edge');
