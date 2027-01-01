@@ -465,6 +465,7 @@ fn open_window(target: &EventLoopWindowTarget<Wake>, id: String, url: String, ti
             // Text copied before connecting: its window came forward before there was a page
             // to take it.
             if v["ev"] == "connected" && is_current_window(&sid, window_id) {
+                tell_full(&sid);
                 CLIP_SEEN.with(|c| c.borrow_mut().connected(&sid));
                 if is_front_session(&sid) {
                     offer_clipboard(&sid);
@@ -593,6 +594,16 @@ pub(super) fn session_eval(id: &str, js: &str) {
     SESSIONS.with(|s| {
         if let Some(p) = s.borrow().get(id) {
             let _ = p.view.evaluate_script(js);
+        }
+    });
+}
+
+/// Tell connection `id`'s page whether its window is full screen (however it got there: its
+/// button, the green one, or the option to start so); the page ignores what it already knows.
+fn tell_full(id: &str) {
+    SESSIONS.with(|s| {
+        if let Some(p) = s.borrow().get(id) {
+            let _ = p.view.evaluate_script(&format!("window.itdaFull&&itdaFull({})", p.window.fullscreen().is_some()));
         }
     });
 }
@@ -1212,6 +1223,7 @@ pub fn run(quick: Option<String>) {
                     }
                     WindowEvent::Focused(false) if is_home => crate::home::home_focus(false),
                     WindowEvent::Focused(false) if sid.is_some() || mid.is_some() => *FRONT_SESSION.lock().unwrap() = None,
+                    WindowEvent::Resized(_) => if let Some(id) = sid { tell_full(&id) },
                     WindowEvent::ThemeChanged(_) if is_home => send(json!({"type": "system_theme", "dark": system_dark()})),
                     _ => {}
                 }

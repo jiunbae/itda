@@ -15,14 +15,16 @@ const server = http.createServer((req, res) => {
   const file = ["web/viewer" + (p === "/" ? "/index.html" : p), "web" + p].map((f) => path.join(repo, f)).find((f) => fs.existsSync(f) && fs.statSync(f).isFile());
   if (!file) { res.writeHead(404); return res.end(); }
   let data = fs.readFileSync(file);
-  if (p === "/viewer.js") data += "\nwindow.testTools = () => { $('#login') && ($('#login').hidden = true); $('#view').hidden = false; S.host = { id: 'a', label: 'Studio', os: 'mac', kind: 'vnc' }; renderTools(); dimToolsSoon(); };";
+  if (p === "/viewer.js") data += "\nwindow.testTools = () => { $('#login') && ($('#login').hidden = true); $('#view').hidden = false; S.host = { id: 'a', label: 'Studio', os: 'mac', kind: 'vnc' }; renderTools(); dimToolsSoon(); }; window.testNoHost = () => { S.host = null; };";
   res.writeHead(200, { "Content-Type": file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html" });
   res.end(data);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const browser = await pw.chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
+const failures = [];
 const open = async (options) => {
   const page = await (await browser.newContext(options)).newPage();
+  page.on("pageerror", (e) => failures.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/?lang=en`);
   await page.waitForFunction(() => window.testTools);
   await page.evaluate(() => testTools());
@@ -53,6 +55,14 @@ try {
     assert(shown(await state(page)), "the bar went away under the mouse");
     await page.mouse.move(300, 500);
     await until(page, gone, "the bar stayed after the mouse left");
+    const full = page.locator('#tools [data-t="full"]');
+    await page.evaluate(() => itdaFull(true));
+    assert(await full.getAttribute("aria-label") === "Exit full screen", "in full screen the button still offers to enter it");
+    await page.evaluate(() => itdaFull(false));
+    assert(await full.getAttribute("aria-label") === "Full screen", "the button didn't go back after full screen");
+    await page.evaluate(() => { testNoHost(); itdaFull(true); });
+    assert(!failures.length, `full screen before a connection: ${failures}`);
+    await page.evaluate(() => testTools());
     await page.locator("#tools button").first().focus();
     await until(page, shown, "keyboard focus doesn't show the bar");
   })(), (async () => {

@@ -1572,7 +1572,7 @@ function openEdit(init = {}, mode = {}) {
   const quick = !!mode.quick;
   const hasPw = existing && existing.has_pw;
   const ssh = h.ssh || { on: false, user: '', port: 0 };
-  const title = quick ? T('common.connectTo', { name: esc(h.host) }) : existing ? T('editor.title.edit') : T('common.newConnection');
+  const title = quick ? T('common.connectTo', { name: esc(h.host) }) : existing ? T('editor.title.edit') : mode.self ? T('share.thisMac.add') : T('common.newConnection');
   const tabs = quick ? '' : `<div class="tabs" role="tablist" aria-label="${T('editor.tabs')}">
       <button role="tab" aria-selected="true" class="on" data-tab="general">${T('editor.tab.general')}</button><button role="tab" aria-selected="false" tabindex="-1" data-tab="display">${T('editor.tab.display')}</button>${MAC ? '' : `<button role="tab" aria-selected="false" tabindex="-1" data-tab="input">${T('editor.tab.input')}</button>`}<button role="tab" aria-selected="false" tabindex="-1" data-tab="conn">${T('editor.tab.conn')}</button></div>`;
   const chipList = (gs) => gs.map((g) => `<span class="chip" data-chip="${esc(g)}">${esc(g)}<button type="button" class="chip-x" data-chip-x="${esc(g)}" aria-label="${esc(T('editor.group.remove', { group: g }))}">×</button></span>`).join('');

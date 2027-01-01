@@ -67,6 +67,7 @@ try {
     assert.match(await page.evaluate(() => sent.at(-1).url), /Sharing-Settings/);
     await card.locator('[data-act="add-this-mac"]').click();
     const box = page.locator('.dialog.wide');
+    assert.match(await box.innerText(), lang === 'ko' ? /^\s*이 Mac 추가/ : /^\s*Add this Mac/, 'the dialog is not named after what was pressed');
     assert.equal(await box.locator('#f-name').inputValue(), 'Demo Mac');
     assert.equal(await box.locator('#f-host').inputValue(), '127.0.0.1');
     assert.equal(await box.locator('#f-user').inputValue(), 'alex');
