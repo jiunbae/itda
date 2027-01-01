@@ -4,6 +4,11 @@
 //  - still: the screen just doesn't change for 26 s; the viewer stays, and nothing reconnects;
 //  - closed: the gateway has given the connection up, the page wasn't told: it reconnects;
 //  - gone: nothing answers any more: the page says so, and reopens the screen once it does.
+// And the app's own window (?open=), whose gateway is the app itself:
+//  - appClosed: the relay has ended and the window wasn't told (WebKit, on a Mac that ran out of
+//    memory): it reconnects by itself;
+//  - appStill: a screen that doesn't change stays, and nothing reconnects;
+//  - appBusy: the app doesn't answer for a while: the window stays, and nothing reconnects.
 // No real host, account or network. ENGINE=webkit runs it in WebKit.
 //   PLAYWRIGHT=/path/to/playwright/index.mjs [ENGINE=webkit] node scripts/viewer-silent-link-e2e.mjs
 import http from 'node:http';
@@ -92,13 +97,14 @@ async function until(what, ok, ms) {
 }
 const browser = await pw[engine].launch(executablePath ? { executablePath } : {});
 const gateways = [], errors = [];
-async function watching() {
+async function watching(app = false) {
   const g = await gateway(); gateways.push(g);
   // (A context each: a hidden tab doesn't ask.)
   const page = await (await browser.newContext({ locale: 'en-US', viewport: { width: 420, height: 800 }, serviceWorkers: 'block' })).newPage();
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(g.url);
-  await page.locator('.host .open').first().click();
+  if (app) await page.addInitScript(() => { window.sent = []; window.ipc = { postMessage: (m) => { try { window.sent.push(JSON.parse(m).ev); } catch { /* not an event */ } } }; });
+  await page.goto(app ? `${g.url}&open=pc` : g.url);
+  if (!app) await page.locator('.host .open').first().click();
   await page.waitForFunction(() => document.querySelector('#screen canvas')?.width === 64 && document.querySelector('#status').hidden, null, { timeout: 15000 });
   assert.equal(g.links, 1);
   return { g, page, card: async () => (await page.locator('#status').isVisible()) ? page.locator('#status').innerText() : '' };
@@ -124,6 +130,31 @@ const cases = {
     g.mute = false; g.open.clear();
     for (const r of g.held.splice(0)) r.destroy();
     await until('the screen reopened by itself', async () => g.links === 2 && (await card()) === '', 20000);
+  },
+  async appClosed() {
+    const { g, page, card } = await watching(true);
+    g.open.clear();
+    await until('a new connection', () => g.links === 2, 22000);
+    await until('the screen again', async () => (await card()) === '' && await page.evaluate(() => window.sent.includes('reconnected')), 5000);
+    assert.ok(!await page.evaluate(() => window.sent.includes('error')), 'the window gave up');
+  },
+  async appStill() {
+    const { g, card } = await watching(true);
+    await pause(26000);
+    assert.equal(g.links, 1, 'a still screen was reconnected');
+    assert.equal(await card(), '', 'a still screen was called lost');
+    assert.ok(g.asked >= 1 && g.asked <= 3, `asked ${g.asked} times in 26 s`);
+  },
+  async appBusy() {
+    const { g, page, card } = await watching(true);
+    g.mute = true;
+    await until('the app asked', () => g.held.length >= 3, 40000);
+    assert.equal(await card(), '', 'a busy app was called lost');
+    g.mute = false;
+    for (const r of g.held.splice(0)) r.destroy();
+    await until('asked again and answered', () => g.asked >= 1, 10000);
+    assert.equal(g.links, 1, 'a busy app was reconnected');
+    assert.ok(!await page.evaluate(() => window.sent.includes('reconnecting')), 'a drop was reported');
   },
 };
 try {

@@ -880,7 +880,7 @@ function open(h, { rdpKey = '', recovering = false } = {}) {
     // unlocked, as in the app.
     else if (hpExpected(S.host) && macHost(S.host)) refreshBrowserHpMode(h, rfb, attempt);
     endRecovery(); // a working connection: the next drop starts from a 2 s wait
-    if (!APP) watchLink(rfb, ws, attempt);
+    watchLink(rfb, ws, attempt);
     if (!APP) return toast(T('viewer.toast.connected', { name: h.label }));
     post(S.tries ? { ev: 'reconnected' } : { ev: 'connected', name, w: rfb._fbWidth || 0, h: rfb._fbHeight || 0 });
     S.ever = true;
@@ -976,9 +976,12 @@ function endRecovery() {
 
 // A link can also end without a word: a network gone for a while, a computer that slept. The
 // browser is told nothing, so the last picture stayed up and nothing typed arrived, for minutes.
-// (The app's own windows have the relay's check for this: src/keepalive.rs.) After LINK_QUIET
-// without anything from the computer, which a still screen is too, ask it whether this
-// connection is open there. Closed there, or no answer twice: it is a drop like any other.
+// After LINK_QUIET without anything from the computer, which a still screen is too, ask it
+// whether this connection is open there. Closed there, or no answer twice: it is a drop like
+// any other.
+// The app's own windows ask too: the relay notices a device that vanished (src/keepalive.rs) and
+// closes its end, but on a Mac that ran out of memory WebKit never told the page, and the window
+// stayed black for good. What they ask is this same app, so no answer only means it is busy.
 const LINK_QUIET = 10000;
 const LINK_ANSWER = 5000;
 function watchLink(rfb, ws, attempt) {
@@ -1003,7 +1006,7 @@ function watchLink(rfb, ws, attempt) {
     // (Hidden meanwhile: the browser may have held the request back.)
     if (S.rfb !== rfb || heard !== before || document.hidden) return;
     if (open) { heard = Date.now(); missed = 0; return; }
-    if (open === null && ++missed < 2) return;
+    if (open === null && (APP || ++missed < 2)) return;
     life(`silent link: ${open === null ? 'no answer' : 'closed there'}`);
     clearInterval(timer);
     rfb.disconnect();
