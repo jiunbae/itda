@@ -112,6 +112,14 @@ try{
   assert.equal(await sheet.locator('.mods .on').count(),0,'Ctrl still shown as held');
   p.keys.length=0;await page.keyboard.press('b');await until('b',()=>p.keys.length===2);
   assert(!p.keys.some(k=>k[1]===0xffe3),'Ctrl went with a second key');
+  // With a real ⌘ held too, a Mac never tells that the letter was let go; and view only cuts a hold short.
+  const mod=sheet.locator('[data-mod="shift"]'),shift=down=>p.keys.some(k=>k[0]===+down&&k[1]===0xffe1);
+  await mod.click();p.keys.length=0;
+  await page.evaluate(()=>document.querySelector('#screen canvas').dispatchEvent(new KeyboardEvent('keydown',{key:'z',code:'KeyZ',metaKey:true,bubbles:true})));
+  await until('Shift down and up again with the Meta key',()=>shift(true)&&shift(false));
+  await mod.click();p.keys.length=0;await page.keyboard.down('c');await until('Shift down',()=>shift(true));
+  await page.locator('[data-t="viewonly"]').evaluate(el=>el.click());await until('Shift let go before view only',()=>shift(false));
+  await page.keyboard.up('c');await page.locator('[data-t="viewonly"]').evaluate(el=>el.click());
   p.pointer.length=0;await page.mouse.click(60,600);
   await until('the press that closes the panel',()=>p.pointer.some(m=>m[0]===1));
   assert.equal(await sheet.isVisible(),false,'the panel stays over the screen');

@@ -187,7 +187,7 @@ const viewerTrace = (() => {
     },
   };
 })();
-const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:()=>{releaseRelativePointer();clearPendingPaste();}});
+const monitors = new MonitorController({S,app:APP,post,api,render:renderTools,toast,close:leave,shutdown,visibility:()=>syncBackground(),beforeViewOnly:()=>{endHeld();releaseRelativePointer();clearPendingPaste();}});
 const opt = (k, dflt) => (S.host && S.host.opts && k in S.host.opts ? S.host.opts[k] : dflt);
 const hpExpected = (h) => !!(h?.hp?.on || h?.hp_via);
 // What to call the remote device in messages: the key for a Mac, a PC or another device.
@@ -1786,8 +1786,8 @@ function audioToggle() {
   toast(T(reopen ? 'viewer.toast.rdpSoundReconnect' : S.audio ? 'viewer.toast.soundOn' : 'viewer.toast.soundOff'));
   // No confirmation from the server: it isn't Itda's sharing (Screen Sharing, a Remote Desktop
   // without sound). After a reopen, counted from that connection's start.
-  S.audioCheckOnConnect = reopen;
-  if (S.audio && r && !reopen) audioCheckSoon(r, true);
+  S.audioCheckOnConnect = reopen || (S.audio && !!r && r._rfbConnectionState !== 'connected');
+  if (S.audio && r?._rfbConnectionState === 'connected' && !reopen) audioCheckSoon(r, true);
   renderTools();
 }
 // No sound to be had: the button doesn't stay on. Pressed just now, the choice goes too; one made
@@ -1958,9 +1958,11 @@ document.addEventListener('keydown', (e) => {
   S.mods.clear();
   document.querySelectorAll('[data-mod]').forEach((b) => b.classList.remove('on'));
   for (const k of heldFor.keys) r.sendKey(k, null, true);
+  if (e.metaKey) setTimeout(endHeld);
 }, true);
-// After noVNC has sent that key's own release.
-document.addEventListener('keyup', (e) => { if (heldFor?.code === e.code) setTimeout(endHeld); }, true);
+// After noVNC has sent that key's own release. A Mac tells of no release for a key let go while ⌘ is
+// down (noVNC sends both at once then).
+document.addEventListener('keyup', (e) => { if (heldFor?.code === e.code || e.key === 'Meta') setTimeout(endHeld); }, true);
 window.addEventListener('blur', endHeld);
 
 // ---------------------------------------------------------------- phone keyboard
@@ -2027,10 +2029,10 @@ function edgeStep(now) {
   requestAnimationFrame(edgeStep);
 }
 $('#screen').addEventListener('pointerdown', (e) => {
-  if (S.rfb) S.rfb.dragViewport = e.pointerType === 'touch' && !S.fit && !S.rfb._itdaRect;
+  if (S.rfb && MIRROR === null) S.rfb.dragViewport = e.pointerType !== 'mouse' && !S.fit && !S.rfb._itdaRect;
 }, true);
 $('#screen').addEventListener('pointermove', (e) => {
-  if (e.pointerType !== 'mouse' || S.fit) { edgePan = null; return; }
+  if (MIRROR !== null || e.pointerType !== 'mouse' || S.fit) { edgePan = null; return; }
   const b = $('#screen').getBoundingClientRect();
   // Faster the closer to the edge, up to a pixel a millisecond.
   const push = (at, from, to) => (at < from + EDGE ? at - from - EDGE : at > to - EDGE ? at - to + EDGE : 0) / EDGE;
@@ -2043,7 +2045,8 @@ $('#screen').addEventListener('pointerleave', () => { edgePan = null; });
 // Whether this window is full screen, so the button names what it does: the Mac app says so
 // for its own windows (the page can't tell), a browser through fullscreenchange.
 window.itdaFull = (on) => {
-  if (!!S.full === on) return;
+  // A monitor's own window has its own buttons.
+  if (MIRROR !== null || !!S.full === on) return;
   S.full = on;
   document.body.classList.toggle('full', on);
   renderTools();
